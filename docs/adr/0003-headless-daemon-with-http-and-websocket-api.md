@@ -1,6 +1,6 @@
 # ADR-0003: Headless daemon with an HTTP and WebSocket API
 
-- **Status:** Accepted
+- **Status:** Accepted (amended by [ADR-0015](0015-mesh-of-offices-for-roaming.md): one daemon per office, one mesh per company)
 - **Date:** 2026-12-30
 - **Deciders:** project maintainers
 
