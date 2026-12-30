@@ -1,0 +1,128 @@
+# Directorate
+
+> An autonomous-agent platform modeled on a real company: departments of agents, C-level directors, and shared institutional memory.
+
+![Status: design phase](https://img.shields.io/badge/status-design%20phase-orange)
+![License: MIT](https://img.shields.io/badge/license-MIT-blue)
+
+**Status: design phase.** There is no runnable code yet. This repository currently holds the vision, architecture and decision records. Everything below describes what Directorate *will* be; nothing here should be read as "works today". See the [roadmap](docs/ROADMAP.md).
+
+## What is Directorate?
+
+Directorate is a local-first platform for running teams of AI agents the way a well-run company runs teams of people.
+
+Most agent frameworks give you one assistant, or a swarm of interchangeable workers with no shared past. Directorate gives you an **organization**:
+
+- **Departments** (Engineering, Design/UX, QA, Security, Documentation, Research, ...) that groups of agents belong to.
+- **Directors** (CEO, CTO, CFO, CISO, CKO) who turn high-level instructions into plans, make sure work actually gets finished, and are the only ones who can **hire** new agents.
+- **Shared institutional memory**: a common history every agent can search, plus the ability to **ask each other questions** to probe for knowledge instead of guessing.
+- **Standards and review gates**: each department owns living standards (a design system, API conventions, a security baseline). Work is not "done" until the owning department signs off.
+- **You as the Board**: you set the mission, approve the big decisions, and can step in anywhere. An autonomy dial controls how hands-on you want to be.
+
+### Why a company?
+
+Imagine you are building a suite of tools and want the UX and the backends to stay consistent across all of them. With isolated agents, every agent reinvents conventions and forgets yesterday's decisions. In Directorate, the Design department publishes the design system, Engineering publishes API conventions, and every agent working on any tool reads and is checked against them. When an agent is unsure why something was built a certain way, it asks the agent (or the knowledge base) that knows.
+
+Real organizations solved coordination, accountability and knowledge-sharing long ago. Directorate borrows those solutions: hierarchy, escalation, standards, reviews, memos, meetings, decision records, budgets and retrospectives.
+
+## Core ideas
+
+| Idea | In one line |
+|---|---|
+| **Company** | An isolated instance with its own org, memory, budget and config. One install can host many companies. |
+| **Org structure** | Three tiers: directors → department heads → individual contributors (ICs). |
+| **Work model** | Goal → Initiative → Task, each with a written definition of done. |
+| **Completion guarantees** | Definition of done, review gates, heartbeats and stall detection with escalation, director audit, optional human sign-off. |
+| **Shared memory** | Private, department, company and project memory layers over an append-only event log, a git-versioned markdown wiki and a vector index. |
+| **Knowledge probing** | Agents ask via the knowledge base, an expert directory, a department ask board, or direct messages. Answers become candidate knowledge that the CKO curates. |
+| **Governance** | Autonomy dial, approval policies, tiered budgets enforced by the CFO, security review by the CISO, tamper-evident audit log. |
+| **Local-first, provider-agnostic** | Runs on your machine with SQLite and plain files. Any LLM, including local models, via pluggable adapters. |
+
+## How it fits together
+
+```mermaid
+flowchart TD
+    Board["Board (you)"]
+    subgraph Directors
+        CEO
+        CTO
+        CFO
+        CISO
+        CKO
+    end
+    Board --> CEO
+    CEO --> CTO & CFO & CISO & CKO
+    CTO --> Eng["Engineering head"] & Design["Design/UX head"] & QA["QA head"]
+    CISO --> Sec["Security head"]
+    CKO --> Docs["Documentation head"]
+    CEO --> Res["Research head"]
+    Eng --> E1["ICs"]
+    Design --> D1["ICs"]
+    QA --> Q1["ICs"]
+    Sec --> S1["ICs"]
+    Docs --> Do1["ICs"]
+    Res --> R1["ICs"]
+```
+
+*Reporting lines shown are the proposed defaults of the starter "software studio" template; departments and reporting lines are defined in config.*
+
+**A goal's life, end to end:**
+
+1. You (the Board) give the CEO a goal.
+2. The CEO decomposes it into initiatives, each with a definition of done, and assigns them to department heads.
+3. Department heads break initiatives into tasks for their ICs. If a team lacks capacity or skills, a director hires (with your approval, depending on the autonomy dial).
+4. ICs work, asking colleagues and the knowledge base when they need context. Everything is recorded in the event log.
+5. Finished work passes **review gates** owned by the relevant departments (for example Design, QA, Security).
+6. If work stalls, heartbeats trigger escalation up the chain of command.
+7. Directors audit completed initiatives; you sign off on goals if configured to.
+8. Retrospectives feed lessons back to the CKO, who curates them into the company wiki.
+
+## What it might look like
+
+> Illustrative only. Command names and output are not final and nothing is implemented yet.
+
+```text
+$ directorate company create acme --template software-studio
+$ directorate goal set "Ship v1 of the habit tracker with one consistent design system"
+$ directorate status
+$ directorate approvals            # hires, spend, risky actions waiting on you
+$ directorate ask "Why did Engineering pick SQLite for the mobile cache?"
+```
+
+## Planned technology
+
+- **TypeScript** on Node.js (current LTS), in a **pnpm monorepo**.
+- A headless **daemon** with an HTTP + WebSocket API. Every client is a thin client of that API.
+- **Clients**, in delivery order: CLI, TUI, web UI, Electron desktop app, then chat gateways (Slack, Discord, Telegram).
+- **SQLite** via `better-sqlite3` behind storage ports, with `sqlite-vec` for vector search.
+- **Markdown** company repo (wiki, agent definitions, standards), automatically versioned with git.
+- **MCP** client/server support, sandboxed tool execution, and a hybrid agent runtime (a native agent loop plus pluggable external workers such as Claude Code, Codex or Copilot CLI).
+- **Vitest** for tests, **Biome** for lint and format.
+
+See [ARCHITECTURE](docs/ARCHITECTURE.md) for the details and [ADRs](docs/adr/README.md) for why each choice was made.
+
+## Documentation
+
+| Document | Purpose |
+|---|---|
+| [VISION](docs/VISION.md) | The problem, the idea, goals and non-goals |
+| [ARCHITECTURE](docs/ARCHITECTURE.md) | Components, data flow, storage, security, deployment |
+| [DOMAIN-MODEL](docs/DOMAIN-MODEL.md) | Entities, state machines and the event catalog |
+| [GLOSSARY](docs/GLOSSARY.md) | Shared vocabulary |
+| [ROADMAP](docs/ROADMAP.md) | Phases, MVP scope and open design questions |
+| [ADRs](docs/adr/README.md) | Architecture decision records |
+| [CONTRIBUTING](CONTRIBUTING.md) | How to take part |
+| [SECURITY](SECURITY.md) | Threat model summary and vulnerability reporting |
+| [CODE_OF_CONDUCT](CODE_OF_CONDUCT.md) | Community expectations |
+
+## Contributing
+
+Directorate is public from day one and contributions are welcome. While the project is in its design phase, the most valuable contributions are **issues and discussions** that challenge the design. Read [CONTRIBUTING](CONTRIBUTING.md) first.
+
+## Inspiration
+
+Directorate is inspired by always-on personal-agent frameworks such as Hermes, OpenClaw and Grokbot, and extends the idea from one assistant to a whole organization with shared memory and accountability.
+
+## License
+
+[MIT](LICENSE)
