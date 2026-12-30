@@ -1,0 +1,7 @@
+node_modules/
+dist/
+*.tsbuildinfo
+coverage/
+.directorate-dev/
+*.log
+.DS_Store

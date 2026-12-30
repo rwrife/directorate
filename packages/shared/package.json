@@ -1,0 +1,16 @@
+{
+  "name": "@directorate/shared",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Schemas, ids, encodings and the event envelope shared by the daemon and every client.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ]
+}
