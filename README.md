@@ -2,10 +2,10 @@
 
 > An autonomous-agent platform modeled on a real company: departments of agents, C-level directors, and shared institutional memory.
 
-![Status: design phase](https://img.shields.io/badge/status-design%20phase-orange)
+![Status: early development](https://img.shields.io/badge/status-early%20development-orange)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 
-**Status: design phase.** There is no runnable code yet. This repository currently holds the vision, architecture and decision records. Everything below describes what Directorate *will* be; nothing here should be read as "works today". See the [roadmap](docs/ROADMAP.md).
+**Status: early development.** Phase 1, the walking skeleton, is done: a local daemon and CLI that create a company from the starter template and record its history in a signed, per-office ledger. **Agents do not run yet.** Most of this README describes what Directorate *will* be; [Try it](#try-it) shows what works today, and the [roadmap](docs/ROADMAP.md) shows what comes next.
 
 ## What is Directorate?
 
@@ -90,9 +90,31 @@ A company is not tied to one computer. Each machine you enroll becomes an **offi
 
 A company on a single machine is simply a mesh of one. See [MESH](docs/MESH.md) for the full design.
 
+## Try it
+
+What works today: run the daemon, create a company from the `software-studio` template, inspect its departments and agents, change its autonomy level, and watch its event log. You need **Node.js 24 or later** and **pnpm** (`npm install -g pnpm`).
+
+```text
+git clone https://github.com/rwrife/directorate.git
+cd directorate
+pnpm install
+pnpm build
+
+node apps/cli/dist/main.js daemon start --detach
+node apps/cli/dist/main.js company create "Acme Studio"
+node apps/cli/dist/main.js company show acme-studio
+node apps/cli/dist/main.js company autonomy acme-studio supervised
+node apps/cli/dist/main.js events acme-studio --follow     # Ctrl+C to stop
+node apps/cli/dist/main.js daemon stop
+```
+
+State lives in `~/.directorate` (or `$DIRECTORATE_HOME`); add `--home <dir>` to any command to use a throwaway folder instead. Each company is a folder of plain files under `companies/<slug>/`, with its ledger in `.directorate/state.db`. Run `node apps/cli/dist/main.js --help` for every command, and add `--json` for machine-readable output.
+
+The daemon listens only on `127.0.0.1` (port 7357 by default) and requires a bearer token, which it writes to `daemon.json` in the home folder for the CLI to find.
+
 ## What it might look like
 
-> Illustrative only. Command names and output are not final and nothing is implemented yet.
+> Illustrative only. Apart from the commands in [Try it](#try-it), command names and output are not final and nothing here is implemented yet.
 
 ```text
 $ directorate company create acme --template software-studio
@@ -134,7 +156,7 @@ See [ARCHITECTURE](docs/ARCHITECTURE.md) for the details and [ADRs](docs/adr/REA
 
 ## Contributing
 
-Directorate is public from day one and contributions are welcome. While the project is in its design phase, the most valuable contributions are **issues and discussions** that challenge the design. Read [CONTRIBUTING](CONTRIBUTING.md) first.
+Directorate is public from day one and contributions are welcome. **Issues and discussions** that challenge the design are still the most valuable contributions; code contributions are welcome for work on the [roadmap](docs/ROADMAP.md) once it has been discussed. Read [CONTRIBUTING](CONTRIBUTING.md) first.
 
 ## Inspiration
 

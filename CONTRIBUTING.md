@@ -1,18 +1,19 @@
 # Contributing to Directorate
 
-Thanks for your interest. Directorate is public from day one and contributions are welcome. The project is in its **design phase**, so how you can help depends on what you want to do.
+Thanks for your interest. Directorate is public from day one and contributions are welcome. The project is in **early development**: the design is written down and Phase 1, the walking skeleton, is built. How you can help depends on what you want to do.
 
-## Where to start (design phase)
+## Where to start
 
 1. **Read** the [README](README.md), [VISION](docs/VISION.md) and [ARCHITECTURE](docs/ARCHITECTURE.md).
-2. **Open an issue or discussion** to challenge, extend or question the design. This is the most useful contribution right now. Good topics:
+2. **Open an issue or discussion** to challenge, extend or question the design. This is still the most useful contribution. Good topics:
    - a gap or contradiction in the docs,
    - a failure mode we have not considered (runaway loops, deadlocks, cost blowups, prompt injection),
    - an open question listed in the [ROADMAP](docs/ROADMAP.md),
    - a real-world organizational practice we should borrow (or avoid).
 3. **Propose a significant change as a pull request** that adds or amends an [ADR](docs/adr/README.md). Small doc fixes can go straight to a PR.
+4. **Pick up code** from the current [roadmap](docs/ROADMAP.md) phase. Open an issue first for anything larger than a bug fix, so the approach can be agreed before you write it.
 
-Please do not open large code pull requests before the relevant design is accepted. The repository will be scaffolded in [Phase 1](docs/ROADMAP.md).
+Please do not open large code pull requests for designs that have not been accepted.
 
 ## How decisions are made
 
@@ -33,29 +34,55 @@ Proposals and code should be consistent with these (see [ARCHITECTURE](docs/ARCH
 7. **Least privilege.** Agents get the minimum tools, budget and memory access for their role. Tool and web content is untrusted input.
 8. **Assume offices come and go.** Design for disconnection, reordering and duplicate delivery. State must converge by deterministic merge, never depend on a central coordinator for correctness, and be testable under the network simulator.
 
-## Development setup (planned)
-
-The tooling below is decided; scripts will exist once the repo is scaffolded.
+## Development setup
 
 | Concern | Choice |
 |---|---|
-| Runtime | Node.js, current LTS |
-| Package manager | pnpm (workspaces) |
-| Language | TypeScript (strict) |
+| Runtime | Node.js 24 or later (CI runs 24 and 26 on Linux and Windows) |
+| Package manager | pnpm 11 with workspaces (`npm install -g pnpm`) |
+| Language | TypeScript (strict, ESM) |
 | Tests | Vitest |
 | Lint and format | Biome |
 | Commits | Conventional Commits |
 
-Expected workflow once code exists:
-
 ```text
 pnpm install
+pnpm format      # biome check --write: format and apply safe fixes
 pnpm lint        # biome check
-pnpm test        # vitest
-pnpm build
+pnpm typecheck   # tsc over every package's sources and tests
+pnpm test        # vitest run (pnpm test:watch while developing)
+pnpm build       # tsc -b: emits each package's dist/
+pnpm check       # lint, typecheck, test and build, as CI does
 ```
 
-These commands are placeholders and may change when the scaffold lands.
+Tests import workspace packages from source, so they do not need a build first. To try the daemon and CLI by hand, build and then use a throwaway home (`.directorate-dev/` is git-ignored) so your real `~/.directorate` is untouched:
+
+```text
+pnpm build
+node apps/cli/dist/main.js daemon start --home .directorate-dev --port 0
+node apps/cli/dist/main.js company create "Test Co" --home .directorate-dev
+```
+
+### Repository layout
+
+| Path | What it holds |
+|---|---|
+| `packages/shared` | Schemas and types shared by everything: ids, the signed event envelope, event payloads, company file formats and the `/v1` API contract. |
+| `packages/core` | Domain logic with no I/O: hybrid logical clock, office keys, the ledger, projections, company definitions and the LLM port. Test helpers live in `@directorate/core/testing`. |
+| `packages/storage-sqlite` | The SQLite event store (`better-sqlite3`). |
+| `packages/providers` | LLM provider adapters; currently the deterministic mock. |
+| `packages/daemon` | `directoratd`: the composition root, HTTP and WebSocket API. |
+| `apps/cli` | `directorate`: the command-line client and a typed API client. |
+| `templates/` | Company templates; see [templates/README.md](templates/README.md). |
+| `docs/` | Design documents and [ADRs](docs/adr/README.md). |
+
+### Code conventions
+
+- **Dependency rules** ([ARCHITECTURE section 4](docs/ARCHITECTURE.md#4-layers-and-packages-proposed)): `core` imports only `shared` and does no I/O; adapters depend on `core` and `shared`; only `daemon` wires adapters together; apps talk to the daemon over its API and never import `core`. `core` also does not depend on `zod` directly; use the helpers `shared` exports.
+- **ESM with NodeNext resolution:** relative imports end in `.js`.
+- **Tests sit next to the code** as `*.test.ts`. An adapter proves itself by running the matching contract suite from `@directorate/core/testing` (for example `describeEventStoreContract`).
+- **Deterministic by default:** use `VirtualClock`, `seededRandom`, `SimulatedNetwork` and `MockProvider` rather than real time, randomness, networks or models.
+- **Adding a package:** give it `package.json` exports pointing at `dist/`, a `tsconfig.json` with `composite` and references to the packages it uses, add it to `tsconfig.build.json`, then run `pnpm install`.
 
 ## Commit messages
 
