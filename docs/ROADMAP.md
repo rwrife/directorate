@@ -7,14 +7,16 @@ Directorate is in its **design phase**. This roadmap is a plan, not a promise; p
 ### Phase 0: Design (current)
 
 - Vision, architecture, domain model, glossary, security model and initial ADRs. ✅
+- Roaming design: [MESH](MESH.md) and ADRs 0015 to 0022. ✅
 - Resolve the [open design questions](#open-design-questions) that block Phase 1.
 - Detailed design of the next layer (see [Next design steps](#next-design-steps)).
 
 ### Phase 1: Walking skeleton
 
 - pnpm + TypeScript monorepo with Biome, Vitest and CI.
-- `shared` (schemas, ids, event envelope), `core` ports, `storage-sqlite` event store with hash chain and rebuildable projections.
-- Deterministic mock LLM provider and virtual clock.
+- `shared` (schemas, ids, event envelope **including the mesh fields** `office`, `office_seq`, `hlc`, `parents` and `sig`), `core` ports, `storage-sqlite` event store with per-office signed hash-linked log and rebuildable, rewindable projections.
+- Office key generation and local signing, so a single-machine company is already **a mesh of one**.
+- Deterministic mock LLM provider, virtual clock and the first cut of the network simulator.
 - Daemon with a minimal HTTP/WS API; CLI that creates a company from the `software-studio` template and reads the event stream.
 
 ### Phase 2: Org and agent runtime
@@ -53,6 +55,20 @@ Directorate is in its **design phase**. This roadmap is a plan, not a promise; p
 - Budgets pause work at 100%, approvals gate the listed actions, stalled tasks escalate.
 - Agents measurably reuse wiki knowledge instead of re-asking.
 
+### Phase 7: Roaming (mesh), after v0.1
+
+Builds the [mesh](MESH.md) on the Phase 1 foundations. Order approximate:
+
+1. **Test first:** the network simulator and convergence property tests, with the mesh invariants as assertions.
+2. **Trust:** office and Board keys, trust list, pairing-code enrollment, revocation, key epochs.
+3. **Sync:** anti-entropy engine and the v1 transports (LAN discovery, overlay, git relay), all behind the transport port.
+4. **Overseer:** membership, fenced leases, deterministic placement fallback, capabilities and the CEO `place` tool.
+5. **Repair:** checkpoints with quorum co-signing, reconcile-first, conflict records and the resolution ladder.
+6. **Money and work:** per-office allowances, failover with workspace branches, the content-addressed store.
+7. **Views:** office map, lease holders, conflict queue, partition indicator, per-office cost and placement views.
+
+**Definition of done:** a simulated three-office company survives partitions, offline gaps and a revoked office in CI, converging to identical projections with every mesh invariant holding; then the same scenario runs across real machines.
+
 ### After v0.1 (order approximate)
 
 1. **TUI** (position to confirm) and richer CLI.
@@ -75,6 +91,8 @@ The remaining design work, in the order we plan to tackle it:
 5. **Communication protocols:** meetings, memos/RFCs, standups and retros in detail.
 6. **Workspaces and deliverables:** where agents produce real artifacts and how they relate to the company repo.
 7. **UX design:** CLI grammar, TUI and web information architecture, approvals experience.
+8. **Mesh protocol:** the lease and checkpoint algorithms, the sync wire format, the git relay layout, and the network simulator design.
+9. **Key management:** key generation, rotation, wrapping, and recovery if every Board device is lost.
 
 ## Open design questions
 
@@ -112,6 +130,20 @@ These are open on purpose. Raise answers or alternatives in issues and discussio
 19. **Real time vs. simulated time:** do companies have business hours or pacing, and how does the virtual clock extend beyond tests?
 20. What is the **template format** and how are templates shared?
 21. Naming: the CLI binary (`directorate`, a short alias?) and the daemon (`directoratd`).
+
+**Roaming (mesh)** (detail in [MESH](MESH.md#17-open-questions))
+
+22. **Checkpoint quorum:** is a majority of enrolled, non-retired offices right? How does the Board retire an office that is gone for good? Two offices means finality pauses during any partition.
+23. **Lease TTLs and clock tolerance:** default lease lengths, renewal cadence and the HLC future-drift tolerance.
+24. **Duplicate work:** is "contribution reviewed by the department head" right, or should some work be discarded automatically?
+25. **Honest events from a revoked office:** is there a review-and-readmit path if a lost laptop is found?
+26. **Secondment mechanics:** how an agent's memory and context reach the visited office, and what limits apply.
+27. **Git relay layout:** bundle format, compaction on the remote, size and rate limits.
+28. **Content-addressed store:** garbage collection, and key management for per-document ACL encryption.
+29. **Transport selection and reach:** preference order when several work, and NAT traversal beyond a LAN or overlay.
+30. **Private agent memory placement:** which offices may hold an agent's private memory, and how it is encrypted for them.
+31. **Roaming wake cost:** the cost of context re-assembly when a roaming agent wakes on a different office.
+32. **Human presence:** how "the Board is physically at this office" is detected reliably and privately.
 
 ## How to influence the roadmap
 
