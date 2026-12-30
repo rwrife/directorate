@@ -1,0 +1,4 @@
+// Test helpers for adapters and simulations. Import from `@directorate/core/testing`, never from
+// production code: it depends on vitest.
+export * from './event-store-contract.js';
+export * from './fixtures.js';

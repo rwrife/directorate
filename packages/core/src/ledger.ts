@@ -1,0 +1,330 @@
+import {
+  ENVELOPE_VERSION,
+  type EventDraft,
+  type JsonValue,
+  type SignedEvent,
+  type UnsignedEvent,
+} from '@directorate/shared';
+import type { Clock } from './clock.js';
+import type { EventStore, OfficeHead } from './event-store.js';
+import { checkEventIntegrity, signEvent, verifyEventSignature } from './events.js';
+import { compareHlc, decodeHlc, encodeHlc, type Hlc, HybridClock } from './hlc.js';
+import type { OfficeKeys } from './keys.js';
+
+/** Resolves an office's signing key from the trust list. */
+export interface TrustResolver {
+  publicKeyFor(office: string): string | undefined;
+}
+
+export interface LedgerOptions {
+  company: string;
+  keys: OfficeKeys;
+  store: EventStore;
+  clock: Clock;
+  trust: TrustResolver;
+  keyEpoch?: number;
+  /** Remote entries further than this in the future are deferred. Default 5 minutes. */
+  maxDriftMs?: number;
+  /** Entries waiting on missing predecessors are kept in memory up to this many. Default 10 000. */
+  maxPending?: number;
+  /** Called when a subscriber throws. Defaults to rethrowing asynchronously so bugs surface. */
+  onListenerError?: (error: unknown) => void;
+}
+
+export type EventOrigin = 'local' | 'remote';
+export type LedgerListener = (events: readonly SignedEvent[], origin: EventOrigin) => void;
+
+export interface IngestReport {
+  accepted: SignedEvent[];
+  duplicates: string[];
+  /** Not accepted yet but may be later (missing predecessors, unknown office, clock drift). */
+  deferred: { id: string; reason: string }[];
+  /** Never acceptable. `security` marks forgery or equivocation that the Board should see. */
+  rejected: { id: string | null; reason: string; security: boolean }[];
+}
+
+type Outcome =
+  | { status: 'accepted' }
+  | { status: 'duplicate' }
+  | { status: 'deferred'; reason: string }
+  | { status: 'rejected'; reason: string; security: boolean };
+
+/**
+ * The office's view of the company ledger (docs/MESH.md section 6).
+ *
+ * Local writes are signed and appended to this office's own log, linking to its previous entry and
+ * to the newest heads of other offices it has seen. Entries from other offices are verified before
+ * they are stored: integrity, company, trust list signature, per-office chain continuity,
+ * equivocation, causal parents and clock drift. Writes and ingests are serialized.
+ */
+export class Ledger {
+  readonly company: string;
+  readonly #keys: OfficeKeys;
+  readonly #store: EventStore;
+  readonly #clock: Clock;
+  readonly #trust: TrustResolver;
+  readonly #hlc: HybridClock;
+  readonly #keyEpoch: number;
+  readonly #maxDriftMs: number;
+  readonly #maxPending: number;
+  readonly #onListenerError: (error: unknown) => void;
+  readonly #heads: Map<string, OfficeHead>;
+  readonly #lastReferenced = new Map<string, string>();
+  readonly #pending = new Map<string, SignedEvent>();
+  readonly #listeners = new Set<LedgerListener>();
+  #queue: Promise<unknown> = Promise.resolve();
+
+  private constructor(options: LedgerOptions, heads: Map<string, OfficeHead>, last: Hlc) {
+    this.company = options.company;
+    this.#keys = options.keys;
+    this.#store = options.store;
+    this.#clock = options.clock;
+    this.#trust = options.trust;
+    this.#keyEpoch = options.keyEpoch ?? 0;
+    this.#maxDriftMs = options.maxDriftMs ?? 5 * 60_000;
+    this.#maxPending = options.maxPending ?? 10_000;
+    this.#onListenerError =
+      options.onListenerError ??
+      ((error) =>
+        queueMicrotask(() => {
+          throw error;
+        }));
+    this.#heads = heads;
+    this.#hlc = new HybridClock(options.clock, { maxDriftMs: this.#maxDriftMs, last });
+  }
+
+  static async open(options: LedgerOptions): Promise<Ledger> {
+    const heads = await options.store.frontier();
+    let last: Hlc = { wall: 0, logical: 0 };
+    for (const head of heads.values()) {
+      const hlc = decodeHlc(head.hlc);
+      if (compareHlc(hlc, last) > 0) last = hlc;
+    }
+    return new Ledger(options, heads, last);
+  }
+
+  get officeId(): string {
+    return this.#keys.officeId;
+  }
+
+  get store(): EventStore {
+    return this.#store;
+  }
+
+  /** Heads of every office's log as this office currently sees them. */
+  frontier(): ReadonlyMap<string, OfficeHead> {
+    return new Map(this.#heads);
+  }
+
+  get pendingCount(): number {
+    return this.#pending.size;
+  }
+
+  subscribe(listener: LedgerListener): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  /** Signs and appends local events atomically, in order. */
+  append(drafts: EventDraft | readonly EventDraft[]): Promise<SignedEvent[]> {
+    const list = Array.isArray(drafts) ? drafts : [drafts as EventDraft];
+    return this.#exclusive(async () => {
+      if (list.length === 0) return [];
+      const events: SignedEvent[] = [];
+      let head = this.#heads.get(this.officeId);
+      const otherParents = this.#unreferencedHeads();
+      for (const [index, draft] of list.entries()) {
+        const parents = head ? [head.id] : [];
+        if (index === 0) parents.push(...otherParents.map(([, id]) => id));
+        const unsigned: UnsignedEvent = {
+          v: ENVELOPE_VERSION,
+          company: this.company,
+          office: this.officeId,
+          officeSeq: (head?.officeSeq ?? 0) + 1,
+          hlc: encodeHlc(this.#hlc.now()),
+          parents,
+          keyEpoch: this.#keyEpoch,
+          type: draft.type,
+          actor: draft.actor,
+          subject: draft.subject ?? null,
+          payload: draft.payload as JsonValue,
+          causationId: draft.causationId ?? null,
+          correlationId: draft.correlationId ?? null,
+          ts: this.#clock.now(),
+        };
+        const event = signEvent(unsigned, this.#keys);
+        events.push(event);
+        head = { officeSeq: event.officeSeq, id: event.id, hlc: event.hlc };
+      }
+      await this.#store.append(events);
+      this.#heads.set(this.officeId, head as OfficeHead);
+      for (const [office, id] of otherParents) this.#lastReferenced.set(office, id);
+      this.#emit(events, 'local');
+      return events;
+    });
+  }
+
+  /**
+   * Verifies and stores entries received from other offices. Accepts them in any order: entries
+   * waiting on a predecessor are held in memory and retried on every later ingest.
+   */
+  ingest(inputs: readonly unknown[]): Promise<IngestReport> {
+    return this.#exclusive(async () => {
+      const report: IngestReport = { accepted: [], duplicates: [], deferred: [], rejected: [] };
+      const candidates = new Map(this.#pending);
+      this.#pending.clear();
+
+      for (const input of inputs) {
+        const checked = this.#precheck(input);
+        if ('reason' in checked) report.rejected.push(checked);
+        else if (!candidates.has(checked.id)) candidates.set(checked.id, checked);
+      }
+
+      const deferredReasons = new Map<string, string>();
+      let progress = true;
+      while (progress && candidates.size > 0) {
+        progress = false;
+        const ordered = [...candidates.values()].sort((a, b) =>
+          a.office < b.office ? -1 : a.office > b.office ? 1 : a.officeSeq - b.officeSeq,
+        );
+        for (const event of ordered) {
+          const outcome = await this.#tryAccept(event);
+          if (outcome.status === 'deferred') {
+            deferredReasons.set(event.id, outcome.reason);
+            continue;
+          }
+          candidates.delete(event.id);
+          deferredReasons.delete(event.id);
+          if (outcome.status === 'accepted') {
+            report.accepted.push(event);
+            progress = true;
+          } else if (outcome.status === 'duplicate') {
+            report.duplicates.push(event.id);
+          } else {
+            report.rejected.push({
+              id: event.id,
+              reason: outcome.reason,
+              security: outcome.security,
+            });
+          }
+        }
+      }
+
+      for (const event of candidates.values()) {
+        report.deferred.push({ id: event.id, reason: deferredReasons.get(event.id) ?? 'deferred' });
+        if (this.#pending.size < this.#maxPending) this.#pending.set(event.id, event);
+      }
+      if (report.accepted.length > 0) this.#emit(report.accepted, 'remote');
+      return report;
+    });
+  }
+
+  #precheck(
+    input: unknown,
+  ): SignedEvent | { id: string | null; reason: string; security: boolean } {
+    const rawId =
+      typeof input === 'object' &&
+      input !== null &&
+      typeof (input as { id?: unknown }).id === 'string'
+        ? (input as { id: string }).id
+        : null;
+    const integrity = checkEventIntegrity(input);
+    if (!integrity.ok) return { id: rawId, reason: integrity.reason, security: false };
+    const event = integrity.event;
+    if (event.company !== this.company) {
+      return { id: event.id, reason: `Entry belongs to company ${event.company}`, security: false };
+    }
+    return event;
+  }
+
+  async #tryAccept(event: SignedEvent): Promise<Outcome> {
+    const publicKey = this.#trust.publicKeyFor(event.office);
+    if (!publicKey) return { status: 'deferred', reason: `Unknown office ${event.office}` };
+    if (!verifyEventSignature(event, publicKey)) {
+      return { status: 'rejected', reason: 'Invalid signature', security: true };
+    }
+
+    const head = this.#heads.get(event.office);
+    const headSeq = head?.officeSeq ?? 0;
+    if (event.officeSeq <= headSeq) {
+      if (await this.#store.get(event.id)) return { status: 'duplicate' };
+      return {
+        status: 'rejected',
+        reason: `Equivocation: ${event.office} signed a different entry at sequence ${event.officeSeq}`,
+        security: true,
+      };
+    }
+    if (event.officeSeq > headSeq + 1) {
+      return { status: 'deferred', reason: `Waiting for ${event.office} sequence ${headSeq + 1}` };
+    }
+
+    const [first, ...rest] = event.parents;
+    if (head && first !== head.id) {
+      return {
+        status: 'rejected',
+        reason: 'First parent must be the previous entry of the same office',
+        security: true,
+      };
+    }
+    const crossParents = head ? rest : event.parents;
+    const parents = await this.#store.getMany(event.parents);
+    const missing = event.parents.filter((id) => !parents.has(id));
+    if (missing.length > 0) {
+      return { status: 'deferred', reason: `Missing ${missing.length} parent entries` };
+    }
+    for (const id of crossParents) {
+      if ((parents.get(id) as SignedEvent).office === event.office) {
+        return {
+          status: 'rejected',
+          reason: 'Only the previous entry of the same office may be an own parent',
+          security: false,
+        };
+      }
+    }
+    for (const parent of parents.values()) {
+      if (parent.hlc >= event.hlc) {
+        return {
+          status: 'rejected',
+          reason: 'Entry is not later than its parents',
+          security: false,
+        };
+      }
+    }
+
+    const remote = decodeHlc(event.hlc);
+    if (remote.wall - this.#clock.now() > this.#maxDriftMs) {
+      return { status: 'deferred', reason: 'Timestamp is too far in the future' };
+    }
+
+    await this.#store.append([event]);
+    this.#heads.set(event.office, { officeSeq: event.officeSeq, id: event.id, hlc: event.hlc });
+    this.#hlc.receive(remote);
+    return { status: 'accepted' };
+  }
+
+  #unreferencedHeads(): [string, string][] {
+    const result: [string, string][] = [];
+    for (const [office, head] of this.#heads) {
+      if (office !== this.officeId && this.#lastReferenced.get(office) !== head.id) {
+        result.push([office, head.id]);
+      }
+    }
+    return result.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  }
+
+  #emit(events: readonly SignedEvent[], origin: EventOrigin): void {
+    for (const listener of this.#listeners) {
+      try {
+        listener(events, origin);
+      } catch (error) {
+        this.#onListenerError(error);
+      }
+    }
+  }
+
+  #exclusive<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.#queue.then(task, task);
+    this.#queue = run.catch(() => undefined);
+    return run;
+  }
+}
