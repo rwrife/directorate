@@ -1,0 +1,19 @@
+{
+  "name": "@directorate/core",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Domain and application logic. Defines ports; performs no I/O of its own.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@directorate/shared": "workspace:*"
+  }
+}
