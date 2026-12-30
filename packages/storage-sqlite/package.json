@@ -1,0 +1,24 @@
+{
+  "name": "@directorate/storage-sqlite",
+  "version": "0.0.0",
+  "private": true,
+  "description": "SQLite adapters for core storage ports: one database per company per office.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@directorate/core": "workspace:*",
+    "@directorate/shared": "workspace:*",
+    "better-sqlite3": "13.2.0"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "9.6.0"
+  }
+}

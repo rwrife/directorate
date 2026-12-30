@@ -1,6 +1,6 @@
 import type { SignedEvent, UnsignedEvent } from '@directorate/shared';
 import { signEvent } from '../events.js';
-import { encodeHlc } from '../hlc.js';
+import { decodeHlc, encodeHlc } from '../hlc.js';
 import { type OfficeKeys, officeKeysFromSeed } from '../keys.js';
 import type { TrustResolver } from '../ledger.js';
 
@@ -20,7 +20,7 @@ export function staticTrust(...keys: OfficeKeys[]): TrustResolver {
 
 export interface ChainOptions {
   company?: string;
-  /** Wall time of the first entry; each following entry is 1ms later. */
+  /** Wall time of the first entry; each following entry is 1ms later. Defaults to just after `after`. */
   startMs?: number;
   /** Continue after an existing entry of the same office. */
   after?: SignedEvent | undefined;
@@ -37,7 +37,7 @@ export function buildChain(
 ): SignedEvent[] {
   const events: SignedEvent[] = [];
   let previous = options.after;
-  const start = options.startMs ?? TEST_EPOCH_MS;
+  const start = options.startMs ?? (previous ? decodeHlc(previous.hlc).wall + 1 : TEST_EPOCH_MS);
   for (let i = 0; i < count; i++) {
     const parents = previous ? [previous.id] : [];
     if (i === 0 && options.crossParents) parents.push(...options.crossParents);
