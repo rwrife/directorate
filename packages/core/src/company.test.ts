@@ -1,0 +1,300 @@
+import { EVENT_TYPES, type EventDraft } from '@directorate/shared';
+import { describe, expect, it } from 'vitest';
+import { VirtualClock } from './clock.js';
+import {
+  type CompanyState,
+  companyProjection,
+  enrolledOffices,
+  foundCompany,
+  openCompany,
+} from './company.js';
+import { KeyDirectory } from './key-directory.js';
+import type { OfficeKeys } from './keys.js';
+import { MemoryEventStore } from './memory-event-store.js';
+import { ProjectionRunner } from './projection.js';
+import { buildChain, testOfficeKeys } from './testing/index.js';
+
+const A = testOfficeKeys(1);
+const B = testOfficeKeys(2);
+const C = testOfficeKeys(3);
+
+const enroll = (
+  keys: OfficeKeys,
+  name: string,
+  actor: EventDraft['actor'] = 'board',
+): EventDraft => ({
+  type: EVENT_TYPES.officeEnrolled,
+  actor,
+  subject: keys.officeId,
+  payload: { office: keys.officeId, publicKey: keys.publicKey, name },
+});
+
+const remove = (type: string, keys: OfficeKeys): EventDraft => ({
+  type,
+  actor: 'board',
+  subject: keys.officeId,
+  payload: { office: keys.officeId, reason: 'laptop lost' },
+});
+
+async function founded(clock = new VirtualClock()) {
+  const store = new MemoryEventStore();
+  const result = await foundCompany({
+    keys: A,
+    store,
+    clock,
+    name: 'Acme Studio',
+    slug: 'acme-studio',
+    officeName: 'Desktop',
+    template: 'software-studio',
+  });
+  const runner = new ProjectionRunner(store, companyProjection);
+  runner.follow(result.ledger);
+  const state = async (): Promise<CompanyState> => {
+    await runner.idle();
+    return runner.state;
+  };
+  return { ...result, store, clock, runner, state };
+}
+
+describe('foundCompany', () => {
+  it('writes the genesis entry with this office as the first member', async () => {
+    const { company, genesis, state, clock } = await founded();
+    expect(genesis).toMatchObject({
+      company,
+      office: A.officeId,
+      officeSeq: 1,
+      type: 'company.created',
+      actor: 'board',
+      subject: company,
+    });
+    expect(company).toMatch(/^cmp_/);
+    const current = await state();
+    expect(current.company).toEqual({
+      id: company,
+      name: 'Acme Studio',
+      slug: 'acme-studio',
+      template: 'software-studio',
+      autonomy: 'balanced',
+      foundingOffice: A.officeId,
+      createdAt: clock.now(),
+      genesis: genesis.id,
+    });
+    expect(current.offices).toEqual({
+      [A.officeId]: {
+        id: A.officeId,
+        name: 'Desktop',
+        publicKey: A.publicKey,
+        status: 'enrolled',
+        enrolledBy: genesis.id,
+        removedBy: null,
+      },
+    });
+    expect(current.rejected).toEqual([]);
+  });
+
+  it('validates settings before writing anything', async () => {
+    const store = new MemoryEventStore();
+    await expect(
+      foundCompany({
+        keys: A,
+        store,
+        clock: new VirtualClock(),
+        name: 'X',
+        slug: 'Not A Slug',
+        officeName: 'D',
+      }),
+    ).rejects.toThrow(/Invalid payload at slug/);
+    expect(await store.count()).toBe(0);
+  });
+
+  it('refuses a store that already holds a ledger', async () => {
+    const { store } = await founded();
+    await expect(
+      foundCompany({
+        keys: A,
+        store,
+        clock: new VirtualClock(),
+        name: 'X',
+        slug: 'x',
+        officeName: 'D',
+      }),
+    ).rejects.toThrow('already holds');
+  });
+});
+
+describe('companyProjection', () => {
+  it('enrolls, changes autonomy and retires offices', async () => {
+    const { ledger, state } = await founded();
+    await ledger.append([
+      enroll(B, 'Laptop'),
+      enroll(C, 'Server'),
+      { type: EVENT_TYPES.autonomyChanged, actor: 'board', payload: { autonomy: 'autonomous' } },
+      remove(EVENT_TYPES.officeRetired, C),
+    ]);
+    const current = await state();
+    expect(current.company?.autonomy).toBe('autonomous');
+    expect(enrolledOffices(current).map((o) => o.name)).toEqual(['Desktop', 'Laptop']);
+    expect(current.offices[C.officeId]?.status).toBe('retired');
+    expect(current.rejected).toEqual([]);
+  });
+
+  it('keeps invalid entries in the ledger but rejects them', async () => {
+    const { ledger, state, store } = await founded();
+    const written = await ledger.append([
+      enroll(B, 'Laptop', 'system'),
+      {
+        type: EVENT_TYPES.officeEnrolled,
+        actor: 'board',
+        payload: { office: B.officeId, publicKey: C.publicKey, name: 'Spoof' },
+      },
+      { type: EVENT_TYPES.autonomyChanged, actor: 'board', payload: { autonomy: 'chaos' } },
+      enroll(A, 'Again'),
+      remove(EVENT_TYPES.officeRevoked, A),
+      remove(EVENT_TYPES.officeRevoked, B),
+      { type: EVENT_TYPES.companyCreated, actor: 'board', payload: {} },
+      { type: 'task.created', actor: 'board', payload: {} },
+    ]);
+    expect(await store.count()).toBe(9);
+    const reasons = (await state()).rejected.map((r) => [r.id, r.reason]);
+    expect(reasons).toEqual([
+      [written[0]?.id, 'Only the Board can enroll an office'],
+      [written[1]?.id, 'Public key does not match the office'],
+      [written[2]?.id, expect.stringMatching(/^Invalid payload at autonomy/)],
+      [written[3]?.id, 'Office is already enrolled'],
+      [written[4]?.id, 'Cannot remove the last enrolled office'],
+      [written[5]?.id, 'Office is not enrolled'],
+      [written[6]?.id, 'The company already exists'],
+    ]);
+  });
+
+  it('rejects everything before the genesis entry', () => {
+    const [event] = buildChain(A, 1);
+    const state = companyProjection.apply(
+      companyProjection.initial(),
+      event as NonNullable<typeof event>,
+    );
+    expect(state.rejected).toEqual([
+      {
+        id: event?.id,
+        type: 'test.happened',
+        office: A.officeId,
+        reason: 'The company does not exist yet',
+      },
+    ]);
+  });
+
+  it('rejects entries from offices that are revoked or were never enrolled', async () => {
+    const a = await founded();
+    const join = async (keys: OfficeKeys) => {
+      const store = new MemoryEventStore();
+      const clock = new VirtualClock(a.clock.now());
+      const opened = await openCompany({
+        keys,
+        store,
+        clock,
+        company: a.company,
+        bootstrap: [{ office: A.officeId, publicKey: A.publicKey }],
+      });
+      return { ...opened, store, clock };
+    };
+    const b = await join(B);
+    const c = await join(C);
+
+    // B is enrolled properly; C's enrollment is not made by the Board.
+    await a.ledger.append([enroll(B, 'Laptop'), enroll(C, 'Rogue', 'system')]);
+    const fromA = await a.store.readSince(0, 100);
+    await b.ledger.ingest(fromA.map((s) => s.event));
+    await c.ledger.ingest(fromA.map((s) => s.event));
+    const [fromB1] = await b.ledger.append({ type: 'test.noted', actor: 'system', payload: {} });
+    const [fromC] = await c.ledger.append({ type: 'test.noted', actor: 'system', payload: {} });
+
+    a.clock.advance(10);
+    await a.ledger.ingest([fromB1, fromC]);
+    await a.ledger.append(remove(EVENT_TYPES.officeRevoked, B));
+    b.clock.advance(20);
+    const [fromB2] = await b.ledger.append({ type: 'test.noted', actor: 'system', payload: {} });
+    await a.ledger.ingest([fromB2]);
+
+    const current = await a.state();
+    expect(current.offices[B.officeId]?.status).toBe('revoked');
+    expect(current.rejected.map((r) => [r.id, r.reason])).toEqual([
+      [expect.any(String), 'Only the Board can enroll an office'],
+      [fromC?.id, 'Office is not enrolled'],
+      [fromB2?.id, 'Office is revoked'],
+    ]);
+  });
+});
+
+describe('openCompany', () => {
+  it('reopens a company from its store and continues the chain', async () => {
+    const { company, store, clock, genesis } = await founded();
+    const reopened = await openCompany({ keys: A, store, clock });
+    expect(reopened.company).toBe(company);
+    const [next] = await reopened.ledger.append(enroll(B, 'Laptop'));
+    expect(next).toMatchObject({ officeSeq: 2, parents: [genesis.id] });
+    expect(reopened.directory.publicKeyFor(B.officeId)).toBe(B.publicKey);
+  });
+
+  it('needs the company id to join with an empty store, and refuses another company', async () => {
+    const clock = new VirtualClock();
+    await expect(openCompany({ keys: B, store: new MemoryEventStore(), clock })).rejects.toThrow(
+      'empty',
+    );
+    const { store } = await founded();
+    await expect(
+      openCompany({ keys: A, store, clock, company: 'cmp_01ARYZ6S410000000000000009' }),
+    ).rejects.toThrow('not cmp_01ARYZ6S410000000000000009');
+  });
+});
+
+describe('KeyDirectory', () => {
+  it('only accepts the key an office id was derived from', () => {
+    const directory = new KeyDirectory();
+    expect(() => directory.add(A.officeId, B.publicKey)).toThrow('does not belong');
+    expect(() => directory.add(A.officeId, 'nope')).toThrow('Invalid public key');
+    directory.add(A.officeId, A.publicKey);
+    expect(directory.publicKeyFor(A.officeId)).toBe(A.publicKey);
+  });
+
+  it('learns keys from genesis and enrollment entries, including when rebuilt from a store', async () => {
+    const { ledger, store } = await founded();
+    await ledger.append([
+      enroll(B, 'Laptop'),
+      {
+        type: EVENT_TYPES.officeEnrolled,
+        actor: 'board',
+        payload: { office: C.officeId, publicKey: B.publicKey, name: 'Mismatch' },
+      },
+    ]);
+    const loaded = await KeyDirectory.load(store, [], 1);
+    expect(loaded.publicKeyFor(A.officeId)).toBe(A.publicKey);
+    expect(loaded.publicKeyFor(B.officeId)).toBe(B.publicKey);
+    expect(loaded.publicKeyFor(C.officeId)).toBeUndefined();
+    expect(loaded.size).toBe(2);
+  });
+
+  it('lets a joining office accept a newly enrolled office within the same sync', async () => {
+    const a = await founded();
+    await a.ledger.append(enroll(C, 'Server'));
+    const c = await openCompany({
+      keys: C,
+      store: new MemoryEventStore(),
+      clock: new VirtualClock(a.clock.now()),
+      company: a.company,
+      bootstrap: [{ office: A.officeId, publicKey: A.publicKey }],
+    });
+    const [fromC] = await c.ledger.append({ type: 'test.noted', actor: 'system', payload: {} });
+
+    const b = await openCompany({
+      keys: B,
+      store: new MemoryEventStore(),
+      clock: new VirtualClock(a.clock.now()),
+      company: a.company,
+      bootstrap: [{ office: A.officeId, publicKey: A.publicKey }],
+    });
+    const everything = [fromC, ...(await a.store.readSince(0, 10)).map((s) => s.event)];
+    const report = await b.ledger.ingest(everything);
+    expect(report.accepted).toHaveLength(3);
+    expect(report.deferred).toEqual([]);
+  });
+});
