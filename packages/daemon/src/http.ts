@@ -1,0 +1,347 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import {
+  API_PREFIX,
+  type ApiErrorBody,
+  createCompanyRequestSchema,
+  EVENTS_PAGE_DEFAULT,
+  EVENTS_PAGE_MAX,
+  type EventsPage,
+  type HealthResponse,
+  type Schema,
+  updateCompanyRequestSchema,
+} from '@directorate/shared';
+import { type CompanyService, describe, summarize } from './companies.js';
+import { ApiError } from './errors.js';
+import type { Logger } from './logger.js';
+import { type Office, officeInfo } from './office.js';
+import type { TemplateLibrary } from './templates.js';
+
+export const MAX_BODY_BYTES = 1024 * 1024;
+const IDEMPOTENCY_CACHE_SIZE = 512;
+const IDEMPOTENCY_KEY_MAX = 200;
+
+export interface ApiContext {
+  readonly version: string;
+  readonly office: Office;
+  readonly companies: CompanyService;
+  readonly templates: TemplateLibrary;
+  readonly token: string;
+  readonly logger: Logger;
+  /** `Host` header values the API answers to; anything else is refused (DNS rebinding guard). */
+  readonly allowedHosts: () => ReadonlySet<string>;
+}
+
+interface Request {
+  readonly method: string;
+  readonly path: string;
+  readonly query: URLSearchParams;
+  readonly params: Record<string, string>;
+  body<T>(schema: Schema<T>): T;
+}
+
+interface Reply {
+  status: number;
+  body: unknown;
+}
+
+type Handler = (request: Request) => Promise<Reply> | Reply;
+
+interface Route {
+  readonly pattern: RegExp;
+  readonly keys: readonly string[];
+  readonly methods: Readonly<Record<string, Handler>>;
+  readonly public?: boolean;
+}
+
+function route(
+  path: string,
+  methods: Record<string, Handler>,
+  options: { public?: boolean } = {},
+): Route {
+  const keys: string[] = [];
+  const source = path.replace(/:(\w+)/g, (_, key: string) => {
+    keys.push(key);
+    return '([^/]+)';
+  });
+  return { pattern: new RegExp(`^${API_PREFIX}${source}/?$`), keys, methods, ...options };
+}
+
+const ok = (body: unknown, status = 200): Reply => ({ status, body });
+
+/** Builds the request handler for the daemon's HTTP API (ADR-0003). */
+export function createApiHandler(
+  context: ApiContext,
+): (req: IncomingMessage, res: ServerResponse) => void {
+  const { companies, templates } = context;
+  const routes: Route[] = [
+    route(
+      '/health',
+      {
+        GET: () =>
+          ok({
+            data: {
+              status: 'ok',
+              version: context.version,
+              office: context.office.keys.officeId,
+            } satisfies HealthResponse,
+          }),
+      },
+      { public: true },
+    ),
+    route('/office', { GET: () => ok({ data: officeInfo(context.office) }) }),
+    route('/templates', { GET: async () => ok({ data: await templates.list() }) }),
+    route('/companies', {
+      GET: () => ok({ data: companies.list().map(summarize) }),
+      POST: async (request) => {
+        const input = request.body(createCompanyRequestSchema);
+        const { company, events } = await companies.create(input);
+        return ok({ data: describe(company), events }, 201);
+      },
+    }),
+    route('/companies/:slug', {
+      GET: async ({ params }) => {
+        const company = companies.require(params.slug as string);
+        await company.runner.idle();
+        return ok({ data: describe(company) });
+      },
+      PATCH: async (request) => {
+        const input = request.body(updateCompanyRequestSchema);
+        const { company, events } = await companies.setAutonomy(
+          request.params.slug as string,
+          input.autonomy,
+        );
+        return ok({ data: describe(company), events });
+      },
+    }),
+    route('/companies/:slug/events', {
+      GET: async ({ params, query }) => {
+        const company = companies.require(params.slug as string);
+        const after = integerParam(query, 'after', 0, 0, Number.MAX_SAFE_INTEGER);
+        const limit = integerParam(query, 'limit', EVENTS_PAGE_DEFAULT, 1, EVENTS_PAGE_MAX);
+        const stored = await company.store.readSince(after, limit);
+        const page: EventsPage = {
+          data: stored.map(({ localSeq, event }) => ({ seq: localSeq, event })),
+          next: stored.at(-1)?.localSeq ?? after,
+        };
+        return ok(page);
+      },
+    }),
+  ];
+  const idempotency = new IdempotencyCache(IDEMPOTENCY_CACHE_SIZE);
+
+  return (req, res) => {
+    const started = performance.now();
+    handle(req)
+      .catch((error: unknown) => failure(error, context.logger, req))
+      .then((reply) => {
+        send(res, reply);
+        context.logger.debug('Request', {
+          method: req.method,
+          path: req.url?.split('?')[0],
+          status: reply.status,
+          ms: Math.round(performance.now() - started),
+        });
+      });
+  };
+
+  async function handle(req: IncomingMessage): Promise<Reply> {
+    checkHost(req, context.allowedHosts());
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    const method = req.method ?? 'GET';
+    const match = matchRoute(routes, url.pathname);
+    if (!match) throw new ApiError('not_found', `No route for ${url.pathname}`);
+    if (!match.route.public) checkToken(req, context.token);
+    const handler = match.route.methods[method];
+    if (!handler) {
+      throw new ApiError('method_not_allowed', `${method} is not supported here`, {
+        allow: Object.keys(match.route.methods),
+      });
+    }
+
+    const raw = method === 'POST' || method === 'PATCH' ? await readBody(req) : undefined;
+    let parsed: unknown;
+    let parsedOnce = false;
+    const request: Request = {
+      method,
+      path: url.pathname,
+      query: url.searchParams,
+      params: match.params,
+      body<T>(schema: Schema<T>): T {
+        if (!parsedOnce) {
+          parsed = parseJson(raw ?? '');
+          parsedOnce = true;
+        }
+        const result = schema.safeParse(parsed);
+        if (!result.success) {
+          throw new ApiError('bad_request', 'The request body is invalid', {
+            issues: result.error.issues.map((issue) => ({
+              path: issue.path.map(String).join('.'),
+              message: issue.message,
+            })),
+          });
+        }
+        return result.data;
+      },
+    };
+
+    const key = req.headers['idempotency-key'];
+    if (raw !== undefined && typeof key === 'string' && key.length > 0) {
+      if (key.length > IDEMPOTENCY_KEY_MAX)
+        throw new ApiError('bad_request', 'The Idempotency-Key is too long');
+      return idempotency.run(`${method} ${url.pathname} ${key}`, sha256(raw), () =>
+        handler(request),
+      );
+    }
+    return handler(request);
+  }
+}
+
+function matchRoute(
+  routes: readonly Route[],
+  path: string,
+): { route: Route; params: Record<string, string> } | undefined {
+  for (const candidate of routes) {
+    const match = candidate.pattern.exec(path);
+    if (!match) continue;
+    const params: Record<string, string> = {};
+    candidate.keys.forEach((key, index) => {
+      params[key] = decodeURIComponent(match[index + 1] ?? '');
+    });
+    return { route: candidate, params };
+  }
+  return undefined;
+}
+
+export function checkHost(req: IncomingMessage, allowed: ReadonlySet<string>): void {
+  const host = req.headers.host?.toLowerCase();
+  if (!host || !allowed.has(host)) throw new ApiError('forbidden', 'Unexpected Host header');
+}
+
+/** Constant-time bearer token check. */
+export function checkToken(req: IncomingMessage, token: string): void {
+  const header = req.headers.authorization ?? '';
+  const match = /^Bearer\s+(\S+)$/i.exec(header);
+  if (!match || !timingSafeEqual(digest(match[1] as string), digest(token))) {
+    throw new ApiError('unauthorized', 'Missing or invalid bearer token');
+  }
+}
+
+function digest(value: string): Buffer {
+  return createHash('sha256').update(value).digest();
+}
+
+function sha256(value: string): string {
+  return digest(value).toString('hex');
+}
+
+function integerParam(
+  query: URLSearchParams,
+  name: string,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  const raw = query.get(name);
+  if (raw === null || raw === '') return fallback;
+  if (!/^\d+$/.test(raw)) throw new ApiError('bad_request', `"${name}" must be a whole number`);
+  const value = Number(raw);
+  if (value < min || value > max)
+    throw new ApiError('bad_request', `"${name}" must be between ${min} and ${max}`);
+  return value;
+}
+
+async function readBody(req: IncomingMessage): Promise<string> {
+  const type = req.headers['content-type'];
+  const length = Number(req.headers['content-length'] ?? Number.NaN);
+  const hasBody =
+    req.headers['transfer-encoding'] !== undefined || (Number.isFinite(length) && length > 0);
+  if (hasBody && !/^application\/json\s*(;|$)/i.test(type ?? '')) {
+    req.resume();
+    throw new ApiError('unsupported_media_type', 'Send JSON with Content-Type: application/json');
+  }
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req as AsyncIterable<Buffer>) {
+    size += chunk.length;
+    // Keep reading past the limit, discarding, so the client sees the 413 instead of a reset.
+    if (size <= MAX_BODY_BYTES) chunks.push(chunk);
+  }
+  if (size > MAX_BODY_BYTES)
+    throw new ApiError('payload_too_large', `The body is larger than ${MAX_BODY_BYTES} bytes`);
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+function parseJson(raw: string): unknown {
+  if (raw.trim() === '') return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new ApiError('invalid_json', 'The body is not valid JSON');
+  }
+}
+
+function failure(error: unknown, logger: Logger, req: IncomingMessage): Reply {
+  if (error instanceof ApiError) {
+    const body: ApiErrorBody = {
+      error: {
+        code: error.code,
+        message: error.message,
+        ...(error.details ? { details: error.details } : {}),
+      },
+    };
+    return { status: error.status, body };
+  }
+  logger.error('Request failed', {
+    method: req.method,
+    path: req.url?.split('?')[0],
+    error: error instanceof Error ? (error.stack ?? error.message) : String(error),
+  });
+  const body: ApiErrorBody = { error: { code: 'internal', message: 'Internal error' } };
+  return { status: 500, body };
+}
+
+function send(res: ServerResponse, reply: Reply): void {
+  const text = JSON.stringify(reply.body);
+  const headers: Record<string, string | number> = {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': Buffer.byteLength(text),
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+  };
+  const allow = (reply.body as ApiErrorBody | undefined)?.error?.details?.allow;
+  if (reply.status === 405 && Array.isArray(allow)) headers.allow = allow.join(', ');
+  res.writeHead(reply.status, headers).end(text);
+}
+
+/**
+ * Replays the response to a retried mutation with the same `Idempotency-Key`, so a client can
+ * safely retry after a timeout. Reusing a key with a different body is a conflict.
+ */
+class IdempotencyCache {
+  readonly #entries = new Map<string, { hash: string; reply: Promise<Reply> }>();
+
+  constructor(readonly capacity: number) {}
+
+  run(key: string, hash: string, action: () => Promise<Reply> | Reply): Promise<Reply> {
+    const existing = this.#entries.get(key);
+    if (existing) {
+      if (existing.hash !== hash) {
+        throw new ApiError(
+          'conflict',
+          'This Idempotency-Key was already used with a different request',
+        );
+      }
+      return existing.reply;
+    }
+    const reply = Promise.resolve().then(action);
+    this.#entries.set(key, { hash, reply });
+    // Failed requests may be retried with the same key.
+    reply.catch(() => this.#entries.delete(key));
+    if (this.#entries.size > this.capacity) {
+      const oldest = this.#entries.keys().next().value as string;
+      this.#entries.delete(oldest);
+    }
+    return reply;
+  }
+}

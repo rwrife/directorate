@@ -1,0 +1,77 @@
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { hostname } from 'node:os';
+import {
+  type Clock,
+  exportPrivateKey,
+  generateOfficeKeys,
+  importPrivateKey,
+  type OfficeKeys,
+} from '@directorate/core';
+import type { OfficeInfo } from '@directorate/shared';
+import type { HomePaths } from './paths.js';
+
+export interface Office {
+  readonly keys: OfficeKeys;
+  readonly name: string;
+  readonly createdAt: string;
+}
+
+export function officeInfo(office: Office): OfficeInfo {
+  return { id: office.keys.officeId, name: office.name, publicKey: office.keys.publicKey };
+}
+
+/**
+ * Loads this machine's office identity, creating it on first run (docs/MESH.md section 5). The
+ * private key is kept in a file readable only by the user; OS keychain storage comes later.
+ */
+export async function loadOrCreateOffice(
+  paths: HomePaths,
+  options: { name?: string; clock: Clock },
+): Promise<Office> {
+  const existing = await readIfExists(paths.officeKey);
+  if (existing !== undefined) {
+    const keys = importPrivateKey(existing.trim());
+    const info = JSON.parse((await readIfExists(paths.officeInfo)) ?? '{}') as Partial<
+      OfficeInfo & Office
+    >;
+    if (info.id !== undefined && info.id !== keys.officeId) {
+      throw new Error(
+        `${paths.officeInfo} describes ${info.id}, but the key belongs to ${keys.officeId}`,
+      );
+    }
+    return {
+      keys,
+      name: info.name ?? defaultName(),
+      createdAt: info.createdAt ?? new Date(0).toISOString(),
+    };
+  }
+
+  await mkdir(paths.officeDir, { recursive: true, mode: 0o700 });
+  const keys = generateOfficeKeys();
+  const office: Office = {
+    keys,
+    name: (options.name ?? defaultName()).trim().slice(0, 120) || 'office',
+    createdAt: new Date(options.clock.now()).toISOString(),
+  };
+  // `wx` fails if another process created the key first, rather than overwriting it.
+  await writeFile(paths.officeKey, `${exportPrivateKey(keys)}\n`, { mode: 0o600, flag: 'wx' });
+  await writeFile(
+    paths.officeInfo,
+    `${JSON.stringify({ ...officeInfo(office), createdAt: office.createdAt }, null, 2)}\n`,
+    { mode: 0o600 },
+  );
+  return office;
+}
+
+function defaultName(): string {
+  return hostname() || 'office';
+}
+
+async function readIfExists(path: string): Promise<string | undefined> {
+  try {
+    return await readFile(path, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
+  }
+}

@@ -1,0 +1,44 @@
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { DAEMON_INFO_FILE } from '@directorate/shared';
+
+/** Where an install keeps its office identity, companies and daemon state (ARCHITECTURE section 5). */
+export interface HomePaths {
+  readonly home: string;
+  readonly officeDir: string;
+  /** The office's private signing key: a file secret store until keychain support lands. */
+  readonly officeKey: string;
+  readonly officeInfo: string;
+  readonly companiesDir: string;
+  readonly daemonInfo: string;
+}
+
+export interface CompanyPaths {
+  readonly dir: string;
+  /** Runtime state, ignored by git. */
+  readonly stateDir: string;
+  readonly database: string;
+}
+
+/** `DIRECTORATE_HOME`, or `~/.directorate`. */
+export function resolveHome(env: NodeJS.ProcessEnv = process.env): string {
+  return env.DIRECTORATE_HOME?.trim() || join(homedir(), '.directorate');
+}
+
+export function homePaths(home: string): HomePaths {
+  const officeDir = join(home, 'office');
+  return {
+    home,
+    officeDir,
+    officeKey: join(officeDir, 'office.key'),
+    officeInfo: join(officeDir, 'office.json'),
+    companiesDir: join(home, 'companies'),
+    daemonInfo: join(home, DAEMON_INFO_FILE),
+  };
+}
+
+export function companyPaths(companiesDir: string, slug: string): CompanyPaths {
+  const dir = join(companiesDir, slug);
+  const stateDir = join(dir, '.directorate');
+  return { dir, stateDir, database: join(stateDir, 'state.db') };
+}

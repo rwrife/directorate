@@ -1,0 +1,28 @@
+{
+  "name": "@directorate/daemon",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The Directorate daemon (directoratd): composition root, HTTP and WebSocket API.",
+  "type": "module",
+  "bin": {
+    "directoratd": "./dist/main.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@directorate/core": "workspace:*",
+    "@directorate/shared": "workspace:*",
+    "@directorate/storage-sqlite": "workspace:*",
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.2"
+  }
+}
