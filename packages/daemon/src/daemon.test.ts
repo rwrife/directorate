@@ -171,6 +171,17 @@ describe('daemon lifecycle', () => {
     expect((await readDaemonInfo(daemon.paths.daemonInfo))?.token).toBe(daemon.token);
   });
 
+  it('stops when asked through the API', async () => {
+    const daemon = await start();
+    const unauthorized = await api(daemon, '/v1/daemon/shutdown', { method: 'POST', token: null });
+    expect(unauthorized.status).toBe(401);
+    const stopping = await api(daemon, '/v1/daemon/shutdown', { method: 'POST' });
+    expect(stopping.status).toBe(202);
+    expect(stopping.body).toEqual({ data: { status: 'stopping' } });
+    await daemon.closed;
+    expect(await readDaemonInfo(daemon.paths.daemonInfo)).toBeUndefined();
+  });
+
   it('only listens on loopback', async () => {
     await expect(
       startDaemon({ home, host: '0.0.0.0', port: 0, logger: silentLogger }),
