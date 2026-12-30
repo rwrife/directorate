@@ -1,0 +1,409 @@
+# Architecture
+
+> **Status: design.** Nothing here is implemented. Items marked **(proposed)** are suggestions not yet settled by an [ADR](adr/README.md). Open items are tracked in the [roadmap](ROADMAP.md#open-design-questions).
+
+## 1. Goals and constraints
+
+The architecture serves the [vision](VISION.md). The constraints that shape it most:
+
+| Constraint | Consequence |
+|---|---|
+| Local-first now, server-ready later | Core logic is independent of storage, process model and UI. Storage sits behind ports. |
+| Every client (CLI, TUI, web, desktop, chat gateways) must behave consistently | A single headless daemon owns all rules; clients are thin. |
+| Shared history is the heart of the product | An append-only event log is the source of truth; memory is built on it. |
+| Humans must be able to read, diff and edit the company | Human-meaningful artifacts are plain markdown in a git-versioned company repo. |
+| Any LLM, including local | An LLM provider port with swappable adapters, including a deterministic mock. |
+| Autonomous agents are risky | A policy engine, sandboxing, budgets and an audit log wrap every action. |
+
+## 2. Principles
+
+1. **Events are the source of truth.** Every state change is an event. Current state is a projection that can be rebuilt.
+2. **Markdown first.** Wiki, standards, agent definitions, decisions and memos are files a human can open.
+3. **Ports and adapters.** `core` depends on interfaces for storage, LLMs, tools, clock and filesystem.
+4. **Thin clients.** No business rules in any UI.
+5. **One writer per company.** A single daemon process serializes writes for a company. Concurrency is across agents, not across writers of the same state.
+6. **Everything an LLM touches is testable offline** through the mock provider and a virtual clock.
+7. **Least privilege and untrusted-by-default content.**
+
+## 3. System context
+
+```mermaid
+flowchart LR
+    Board["Board (human)"]
+    subgraph Clients
+        CLI
+        TUI
+        Web["Web UI"]
+        Desktop["Electron app"]
+        GW["Chat gateways<br/>(Slack, Discord, Telegram)"]
+    end
+    subgraph Daemon["directoratd (daemon)"]
+        API["HTTP + WebSocket API"]
+        APP["Application services"]
+        CORE["Domain (core)"]
+        SCH["Scheduler"]
+        RT["Agent runtime"]
+        POL["Policy engine"]
+    end
+    subgraph Adapters
+        DB[("SQLite<br/>events, projections, vectors")]
+        REPO[("Company repo<br/>markdown + git")]
+        LLM["LLM providers<br/>(vendors, local, mock)"]
+        EXT["External workers<br/>(Claude Code, Codex, Copilot CLI)"]
+        TOOLS["Tool host<br/>(MCP, shell, fs, browser)"]
+        SBX["Sandbox<br/>(Docker / OS-level)"]
+        KEY["Secrets<br/>(OS keychain)"]
+    end
+    Board --> Clients
+    Clients --> API
+    API --> APP --> CORE
+    SCH --> RT
+    RT --> POL
+    POL --> CORE
+    CORE --> DB
+    CORE --> REPO
+    RT --> LLM
+    RT --> EXT
+    RT --> TOOLS --> SBX
+    LLM --> KEY
+```
+
+## 4. Layers and packages (proposed)
+
+```mermaid
+flowchart TD
+    apps["apps: cli, tui, web, desktop"] -->|HTTP/WS only| daemon
+    daemon --> core
+    daemon --> runtime
+    daemon --> storage["storage-sqlite"]
+    daemon --> providers
+    daemon --> tools
+    runtime --> core
+    storage --> core
+    providers --> core
+    tools --> core
+    core --> shared
+    apps -.->|types only| shared
+```
+
+```text
+apps/
+  cli/            directorate command
+  tui/            terminal dashboard
+  web/            local web UI
+  desktop/        Electron shell around the web UI + daemon lifecycle
+packages/
+  shared/         schemas, ids, event types, API contract
+  core/           domain and application logic; defines ports; no I/O of its own
+  storage-sqlite/ better-sqlite3 + sqlite-vec adapters for storage ports
+  runtime/        native agent loop, context assembly, external-worker adapter interface
+  providers/      mock, record/replay, vendor and local-model adapters
+  tools/          built-in tools, MCP client/server bridge, sandbox integration
+  daemon/         composition root, HTTP/WS server, process lifecycle
+templates/
+  software-studio/  starter company template
+docs/
+```
+
+**Dependency rules** (enforced by lint or a dependency checker):
+
+- `core` imports only `shared`. It never imports a database, vendor SDK, filesystem or UI.
+- Adapters (`storage-sqlite`, `providers`, `tools`, `runtime`) depend on `core` and `shared`, never on each other except through `core` ports.
+- Only `daemon` wires concrete adapters together.
+- Apps never import `core`. They use the API and `shared` types.
+
+## 5. The company repo and state
+
+Each company is a directory. Human-readable artifacts are git-versioned; runtime state is not.
+
+```text
+~/.directorate/
+  config.yaml                 install-level: providers, defaults, daemon settings
+  companies/
+    acme/                     ← company repo (git)
+      company.yaml            name, template, autonomy dial, budgets, model defaults
+      charter.md              mission, values, operating rules
+      departments/
+        engineering/
+          department.yaml     head, sponsor director, review-gate config, budget, autonomy override
+          standards.md        living standards document
+      agents/
+        cto.md                job description: YAML frontmatter + persona/system prompt
+        eng-head.md
+      wiki/
+        faq/  decisions/  playbooks/  memos/  meetings/  notes/
+      .directorate/           ← gitignored runtime state
+        state.db              SQLite: event log, projections, search, vectors
+        sandboxes/  cache/
+```
+
+- **One SQLite database per company** isolates companies from each other and makes backup and deletion simple.
+- **Agent definitions are markdown** with frontmatter (id, role, tier, department, reports_to, model, tools, skills, budget, autonomy override). The database holds a derived, queryable index of them.
+- **Where agents put their deliverables** (code repositories, documents, datasets) is an open question; a separate per-company `workspaces/` area is **(proposed)**.
+- The daemon commits changes to the company repo automatically, authored as the acting agent, with the originating event id in the commit trailer. Only curated, human-meaningful content is committed; raw chatter lives in the event log.
+
+## 6. Event store and projections
+
+**Event log.** Table `events` (per company database), append-only:
+
+| Column | Notes |
+|---|---|
+| `seq` | monotonically increasing integer, the global order |
+| `id` | unique id (ULID or UUIDv7) |
+| `ts` | timestamp from the clock port |
+| `type` | for example `task.status_changed` |
+| `actor` | agent id, `board`, or `system` |
+| `subject` | id of the entity the event is about |
+| `payload` | JSON validated by a schema in `shared` |
+| `causation_id`, `correlation_id` | link events into chains and per-goal threads |
+| `prev_hash`, `hash` | `hash = sha256(prev_hash ‖ canonical(event))` |
+
+The hash chain makes edits and deletions detectable ([SECURITY](../SECURITY.md)). It is tamper-evident, not tamper-proof.
+
+**Projections.** Current state (tasks, org chart, inboxes, budgets, expert directory, cost dashboards) is derived from events. Projections update in the same transaction as the event append **(proposed)** so reads are consistent, and can be rebuilt from scratch with a single command. Event schemas are versioned; upcasters migrate old events during replay.
+
+**Replay** powers the event-log replay view, drift tests, and debugging ("why did the company do that?").
+
+## 7. Agent runtime and scheduling
+
+### Wake cycle
+
+Agents are not always running. They **wake** in response to triggers and sleep afterward, which keeps cost and concurrency bounded.
+
+```mermaid
+sequenceDiagram
+    participant T as Trigger
+    participant S as Scheduler
+    participant R as Runtime
+    participant P as Policy engine
+    participant L as LLM provider
+    participant C as Core
+    T->>S: message, assignment, timer, approval resolved
+    S->>S: check concurrency cap, budget, agent lease
+    S->>R: wake(agent)
+    R->>C: assemble context (role, standards, inbox, tasks, memory)
+    loop until done or limits reached
+        R->>L: model call
+        L-->>R: reply and tool calls
+        R->>P: evaluate each action
+        P-->>R: allow, deny, require approval, require review
+        R->>C: execute allowed actions, emit events
+    end
+    R->>C: write private notes, record spend
+    R-->>S: sleep
+```
+
+- **Triggers:** new message or mention, task assigned or changed, approval resolved, heartbeat or standup timer, knowledge question addressed to the agent.
+- **Scheduler:** event-driven and concurrent, with a configurable concurrency cap. It enforces one active wake per agent (a lease), checks the budget before waking, and applies per-wake limits (max model calls, max tokens, max wall time).
+- **Context assembly** is token-budgeted and ordered: role and charter excerpt, department standards, current tasks and their definitions of done, unread inbox, then retrieved memory (private, department, company, project) via keyword and vector search. What an agent "sees" on a wake is itself an open design area.
+- **Provider routing:** each agent definition names a model, so a CEO can use a large model and workers a cheaper one.
+
+### Hybrid runtime
+
+The `AgentRuntime` port has two kinds of implementation:
+
+- **Native loop (default):** Directorate's own agent loop with full control over memory, policy and org semantics.
+- **External workers:** adapters that wrap existing agents such as Claude Code, Codex or Copilot CLI. They receive a task and a scoped workspace, and report back through the same events and policy checks. They trade some control for existing capability.
+
+### Tools
+
+Tools are exposed to agents through the tool host: MCP client/server support, built-in shell, filesystem and browser tools, and Directorate's own tools (read and write wiki, message, ask, assign, request review, and for directors only, hire). Each role has a **tool allowlist**. Risky tools execute in a **sandbox** (Docker or OS-level, chosen per platform) with **network egress allowlists**. Tool output is wrapped as untrusted data.
+
+## 8. Knowledge system
+
+### Layers
+
+| Layer | Visibility | Examples |
+|---|---|---|
+| Private | the agent | scratch notes, working memory, personal lessons |
+| Department | the department | standards drafts, team conventions, local decisions |
+| Company | everyone (ACLs for sensitive items) | charter, wiki, company decisions, FAQs |
+| Project / task | agents on that goal/initiative/task | briefs, findings, meeting minutes |
+
+### Substrates
+
+1. **Event log:** the complete, ordered history. Never forgotten (raw).
+2. **Markdown wiki:** curated, human-readable knowledge in the company repo, git-versioned.
+3. **Vector index:** `sqlite-vec` embeddings over wiki pages and summarized history, **derived and rebuildable**, behind a pluggable interface. Combined with keyword search for retrieval.
+
+### Access control
+
+Memory is default-open inside a company. Individual documents may carry an ACL in their frontmatter (for example, security findings). Retrieval filters results by the requesting agent's permissions *before* anything enters a prompt.
+
+### Probing: how agents ask questions
+
+Four mechanisms, tried in this default order by the `ask` tool (an agent can also pick one explicitly):
+
+1. **Knowledge base first.** Search wiki and history. A confident answer is returned with citations.
+2. **Expert directory.** If the KB is not enough, the expert directory names agents who own the topic; they are asked directly.
+3. **Department ask board.** An asynchronous post any qualified agent may answer.
+4. **Direct message** to a specific agent.
+
+Unanswered questions escalate (department head, then CKO) after a timeout.
+
+```mermaid
+sequenceDiagram
+    participant A as Asking agent
+    participant K as Knowledge base
+    participant E as Expert directory
+    participant X as Expert agent
+    participant CKO
+    A->>K: search(question)
+    alt confident answer
+        K-->>A: answer + citations
+    else not enough
+        A->>E: who knows this?
+        E-->>A: candidate experts
+        A->>X: ask (DM or ask board)
+        X-->>A: answer
+    end
+    Note over A,X: question.asked / question.answered recorded
+    A->>CKO: answer becomes a knowledge candidate
+    CKO->>K: promote to wiki with provenance (or reject)
+```
+
+### Promotion and compaction
+
+- **Answers are candidates.** The CKO (or a delegated reviewer) promotes a candidate to the wiki with **provenance** (links to the originating events), or rejects it. Only promoted knowledge is committed to git.
+- **Compaction.** The CKO periodically summarizes old history and consolidates duplicates. The raw event log is retained; summaries are new, linked artifacts. Stale or contradicted pages are flagged for review.
+
+## 9. Work engine
+
+**Hierarchy:** Goal → Initiative → Task. Every level has an owner and a written **definition of done**.
+
+```mermaid
+stateDiagram-v2
+    [*] --> draft
+    draft --> ready
+    ready --> in_progress
+    in_progress --> in_review
+    in_review --> in_progress: changes requested
+    in_review --> done: all gates passed
+    in_progress --> blocked
+    blocked --> in_progress
+    ready --> cancelled
+    in_progress --> cancelled
+    done --> [*]
+    cancelled --> [*]
+```
+
+**Guaranteeing completion:**
+
+1. **Definition of done** on every item, checkable and written down.
+2. **Review gates:** the owning department reviews work against its standards (Design, QA and Security in the software-studio template) before `done`.
+3. **Heartbeats and stall detection:** in-progress items must show progress. A missed heartbeat emits `task.stalled`.
+4. **Escalation:** assignee, then department head, then sponsoring director, then Board. Skip-level is allowed when blocked or for security issues.
+5. **Director audit** before an initiative or goal closes.
+6. **Human sign-off** on goal completion, configurable.
+
+Goals, initiatives and tasks are decomposed by the level above: the CEO decomposes goals, department heads decompose initiatives.
+
+## 10. Communication and rituals
+
+| Primitive | Purpose |
+|---|---|
+| Department channels | Ongoing department conversation |
+| Direct messages | One-to-one questions and coordination |
+| Threads | Discussion attached to a goal, initiative or task |
+| Announcements | Company-wide notices from directors |
+| Memos / RFCs | Proposal, review, approval; produce decision records |
+| Meetings | Bounded multi-agent discussion with an agenda, a turn and token cap, and mandatory written minutes and outcome |
+
+**Rituals** are scheduled triggers: daily standup (automated status roll-up), design and architecture reviews, retrospectives (lessons go to the CKO), quarterly planning (the CEO re-prioritizes), and incident postmortems. Significant decisions are written as **decision records** in the wiki, linked to the work they affect.
+
+## 11. Governance
+
+### Policy engine
+
+Every tool call and state-changing command is evaluated:
+
+```text
+evaluate(actor, action, context) → allow | deny | require_approval | require_review
+```
+
+Inputs: the role's tool allowlist, the autonomy level (global with per-department overrides), budget status, CISO-defined rules, and whether the action follows untrusted input.
+
+### Autonomy dial
+
+`supervised` → `balanced` → `autonomous`, global with per-department overrides. At the default level these require human approval: hiring or firing, spending above a threshold, destructive shell/filesystem actions, outbound external communications, closing a goal, and changing company standards. The dial may loosen approvals but never disables sandboxing or the audit log.
+
+### Budgets (CFO)
+
+- **Scopes:** company, department, goal/initiative, individual agent.
+- **Accounting:** every model call writes a ledger entry (tokens in/out, estimated cost) attributed to all applicable scopes.
+- **Tiers:** warn at 80% (event to the CFO and Board), pause at 100% (agents in scope stop waking except for escalation and approvals), the human can raise the cap.
+- **Pre-check:** the scheduler reserves an estimate before a wake so a single wake cannot blow through a cap.
+
+### Hiring and offboarding
+
+```mermaid
+flowchart LR
+    D["Director proposes hire<br/>(role template or custom)"] --> P{"Policy / autonomy"}
+    P -->|approval required| B["Board approves"]
+    P -->|allowed| W
+    B --> W["Write agents/*.md, commit"]
+    W --> O["Onboarding packet<br/>+ buddy assigned"]
+    O --> A["agent.hired event; agent can wake"]
+```
+
+Only directors can hire. Offboarding **archives** the agent: its memories and authored knowledge stay, and a **handoff note** is required before its work is reassigned.
+
+### Security architecture (summary)
+
+Sandboxed execution, egress allowlists, secrets in the OS keychain (encrypted-file fallback), untrusted-content handling, CISO review of tool grants and risky actions, and a hash-chained audit log. See [SECURITY](../SECURITY.md).
+
+## 12. API surface (proposed)
+
+- **REST** under `/v1`. Commands are explicit verbs on resources; every mutation returns the events it produced. Mutations accept an idempotency key.
+- **Resources:** companies, departments, agents, goals, initiatives, tasks, channels and messages, questions, wiki pages, approvals, budgets, events.
+- **WebSocket** `/v1/events/stream` for live subscriptions by company and topic, resumable from a `seq` cursor.
+- **Schemas** are defined once in `shared` and used for validation, types and generated API docs.
+- **Auth:** bound to localhost by default with a local bearer token stored in the OS keychain (or encrypted file). Remote auth is deferred to server mode.
+
+## 13. Clients
+
+Delivery order: **CLI, TUI, web UI, Electron desktop, chat gateways** (TUI's exact position is an open question).
+
+- **CLI** (`directorate`): command per resource, `--json` output for scripting, auto-starts the daemon when needed.
+- **TUI:** a live terminal dashboard (activity feed, approvals queue, org view).
+- **Web UI:** the observability views below plus goal and approval management.
+- **Desktop (Electron):** a shell around the web UI that manages the daemon lifecycle.
+- **Chat gateways:** bridge Slack, Discord and Telegram to the Board's interactions (status, goals, approvals). The user talks to the company through a normal chat app.
+
+**Observability views** (all projections of the event log): org chart, live activity feed, per-goal timeline, cost dashboard, message and Q&A inspector, event-log replay.
+
+## 14. Deployment modes
+
+| | Local (now) | Server (later) |
+|---|---|---|
+| Process | One daemon on the user's machine, started by the CLI or desktop app | Long-running service |
+| Storage | SQLite file per company + markdown/git repo | A different storage adapter (for example Postgres) behind the same ports |
+| Auth | localhost + local token | Real auth (for example OIDC), multi-user Board |
+| Isolation | Per-company database and repo | Same, plus tenant-level isolation |
+
+Choosing raw `better-sqlite3` instead of an ORM means the storage ports must be designed carefully now; a Postgres adapter is a reimplementation of the ports, not a config switch. Keep ports coarse-grained and query-shaped to make that feasible.
+
+**Portability rules to keep server mode possible:** no filesystem or clock access in `core`, opaque IDs (ULID/UUIDv7), async-first interfaces, no assumption of in-process shared memory between the API and the scheduler.
+
+## 15. Testing strategy
+
+| Technique | Purpose |
+|---|---|
+| Unit tests (Vitest) | Pure domain logic, state machines, policy engine |
+| Port contract tests | One suite run against every adapter of a port |
+| **Deterministic mock LLM** | Scripted replies so agent behavior runs offline and repeatably |
+| **Simulation scenarios** | A scripted whole-company run (goal in, events out) with assertions on the event log |
+| **Event-log replay tests** | Replay recorded logs through projections to catch drift and migration bugs |
+| **Record/replay** | Record real model calls once (scrubbed of secrets) and replay them in CI |
+| Virtual clock | Time-dependent behavior (heartbeats, standups, timeouts) without waiting |
+
+CI never calls a real model API.
+
+## 16. Key trade-offs and risks
+
+- **Hash-chained log vs. simplicity.** Cheap to add early, painful to retrofit; kept.
+- **Raw SQLite vs. ORM.** Less abstraction and dependency, more work to port later. Mitigated by coarse ports and contract tests.
+- **Markdown-first vs. database-first.** Human-friendly and diffable, but concurrent edits and indexing need care. Mitigated by optimistic concurrency per file and a derived index.
+- **Hierarchy vs. throughput.** Directors can bottleneck. Mitigated by skip-level escalation, department autonomy and concurrency.
+- **Coordination cost.** Meetings and reviews spend tokens. Mitigated by caps, budgets and measuring overhead.
+- **Hybrid runtime.** Two runtimes doubles the surface area. Mitigated by the shared port and policy layer.
