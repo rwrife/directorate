@@ -9,9 +9,9 @@ Company-level decisions made by agents inside a running Directorate company are 
 1. Copy [`0000-template.md`](0000-template.md) to `NNNN-short-title.md` using the next free number.
 2. Open a pull request with status `Proposed`. Discuss on the PR.
 3. Maintainers merge it as `Accepted`, or close it as `Rejected`.
-4. Do not rewrite an accepted ADR to change history. Write a new ADR that supersedes it and update the old one's status to `Superseded by ADR-NNNN`.
+4. Do not rewrite an accepted ADR to change history. To **replace** a decision, write a new ADR that supersedes it and set the old one's status to `Superseded by ADR-NNNN`. To **adjust part** of a decision, write a new ADR and add `Accepted (amended by ADR-NNNN: short reason)` to the old one's status line; its body stays as written.
 
-Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by ADR-NNNN`.
+Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by ADR-NNNN`, and `Accepted (amended by ADR-NNNN)`.
 
 ## Index
 
@@ -19,15 +19,23 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by ADR-N
 |---|---|---|
 | [0001](0001-record-architecture-decisions.md) | Record architecture decisions | Accepted |
 | [0002](0002-typescript-monorepo-with-pnpm.md) | TypeScript monorepo managed with pnpm | Accepted |
-| [0003](0003-headless-daemon-with-http-and-websocket-api.md) | Headless daemon with an HTTP and WebSocket API | Accepted |
-| [0004](0004-event-log-as-source-of-truth.md) | Append-only, hash-chained event log as the source of truth | Accepted |
-| [0005](0005-local-first-storage-with-better-sqlite3-behind-ports.md) | Local-first storage with better-sqlite3 behind ports | Accepted |
+| [0003](0003-headless-daemon-with-http-and-websocket-api.md) | Headless daemon with an HTTP and WebSocket API | Accepted (amended by 0015) |
+| [0004](0004-event-log-as-source-of-truth.md) | Append-only, hash-chained event log as the source of truth | Superseded by 0016 |
+| [0005](0005-local-first-storage-with-better-sqlite3-behind-ports.md) | Local-first storage with better-sqlite3 behind ports | Accepted (amended by 0015) |
 | [0006](0006-markdown-company-repo-versioned-with-git.md) | Markdown company repo versioned with git | Accepted |
-| [0007](0007-hybrid-agent-runtime.md) | Hybrid agent runtime | Accepted |
+| [0007](0007-hybrid-agent-runtime.md) | Hybrid agent runtime | Accepted (amended by 0017) |
 | [0008](0008-three-tier-organization-with-director-only-hiring.md) | Three-tier organization with director-only hiring | Accepted |
 | [0009](0009-work-model-and-completion-guarantees.md) | Work model and completion guarantees | Accepted |
 | [0010](0010-provider-agnostic-llm-adapters-and-deterministic-testing.md) | Provider-agnostic LLM adapters and deterministic testing | Accepted |
 | [0011](0011-layered-memory-with-cko-curated-knowledge.md) | Layered memory with CKO-curated knowledge | Accepted |
-| [0012](0012-security-posture.md) | Security posture | Accepted |
-| [0013](0013-governance-autonomy-approvals-and-budgets.md) | Governance: autonomy dial, approvals and budgets | Accepted |
+| [0012](0012-security-posture.md) | Security posture | Accepted (amended by 0021) |
+| [0013](0013-governance-autonomy-approvals-and-budgets.md) | Governance: autonomy dial, approvals and budgets | Accepted (amended by 0019) |
 | [0014](0014-tooling-biome-vitest-conventional-commits.md) | Tooling: Biome, Vitest and Conventional Commits | Accepted |
+| [0015](0015-mesh-of-offices-for-roaming.md) | Mesh of offices for roaming | Accepted |
+| [0016](0016-per-office-signed-event-dag-with-checkpoints.md) | Per-office signed event DAG with checkpoints | Accepted |
+| [0017](0017-overseer-deterministic-control-plane-and-fenced-leases.md) | Overseer: deterministic control plane and fenced leases | Accepted |
+| [0018](0018-placement-and-capabilities.md) | Placement and capabilities | Accepted |
+| [0019](0019-offline-authority-failover-and-budget-allowances.md) | Offline authority, failover and budget allowances | Accepted |
+| [0020](0020-conflict-resolution-ladder.md) | Conflict resolution ladder | Accepted |
+| [0021](0021-office-trust-enrollment-keys-and-revocation.md) | Office trust: enrollment, keys and revocation | Accepted |
+| [0022](0022-sync-transports-workspaces-and-version-skew.md) | Sync, transports, workspaces and version skew | Accepted |
