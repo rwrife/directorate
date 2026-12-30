@@ -1,0 +1,470 @@
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { request as httpRequest } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type {
+  ApiErrorBody,
+  CompanyDetail,
+  CompanySummary,
+  DataResponse,
+  EventsPage,
+  MutationResponse,
+  StreamMessage,
+} from '@directorate/shared';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import WebSocket from 'ws';
+import {
+  DaemonAlreadyRunningError,
+  type RunningDaemon,
+  readDaemonInfo,
+  startDaemon,
+} from './daemon.js';
+import { silentLogger } from './logger.js';
+import { loadOrCreateOffice } from './office.js';
+import { homePaths } from './paths.js';
+
+let home: string;
+const daemons: RunningDaemon[] = [];
+
+beforeEach(async () => {
+  home = await mkdtemp(join(tmpdir(), 'directorate-daemon-'));
+});
+
+afterEach(async () => {
+  await Promise.all(daemons.splice(0).map((d) => d.close()));
+  await rm(home, { recursive: true, force: true });
+});
+
+async function start(): Promise<RunningDaemon> {
+  const daemon = await startDaemon({
+    home,
+    port: 0,
+    logger: silentLogger,
+    officeName: 'Test Office',
+  });
+  daemons.push(daemon);
+  return daemon;
+}
+
+async function stop(daemon: RunningDaemon): Promise<void> {
+  daemons.splice(daemons.indexOf(daemon), 1);
+  await daemon.close();
+}
+
+interface ApiResult<T> {
+  status: number;
+  headers: Headers;
+  body: T;
+}
+
+async function api<T = unknown>(
+  daemon: RunningDaemon,
+  path: string,
+  init: {
+    method?: string;
+    body?: unknown;
+    headers?: Record<string, string>;
+    token?: string | null;
+  } = {},
+): Promise<ApiResult<T>> {
+  const headers: Record<string, string> = { ...init.headers };
+  if (init.token !== null) headers.authorization = `Bearer ${init.token ?? daemon.token}`;
+  if (init.body !== undefined && !headers['content-type'])
+    headers['content-type'] = 'application/json';
+  const response = await fetch(`${daemon.url}${path}`, {
+    method: init.method ?? 'GET',
+    headers,
+    ...(init.body === undefined
+      ? {}
+      : { body: typeof init.body === 'string' ? init.body : JSON.stringify(init.body) }),
+  });
+  return { status: response.status, headers: response.headers, body: (await response.json()) as T };
+}
+
+function createCompany(daemon: RunningDaemon, body: unknown, headers: Record<string, string> = {}) {
+  return api<MutationResponse<CompanyDetail>>(daemon, '/v1/companies', {
+    method: 'POST',
+    body,
+    headers,
+  });
+}
+
+/** Opens the event stream and collects messages until `done` returns true. */
+function stream(daemon: RunningDaemon, query: string, headers: Record<string, string> = {}) {
+  const ws = new WebSocket(`${daemon.url.replace('http', 'ws')}/v1/events/stream?${query}`, {
+    headers: { authorization: `Bearer ${daemon.token}`, ...headers },
+  });
+  const messages: StreamMessage[] = [];
+  const waiters: (() => void)[] = [];
+  ws.on('message', (data) => {
+    messages.push(JSON.parse(String(data)) as StreamMessage);
+    for (const wake of waiters.splice(0)) wake();
+  });
+  const until = (done: (messages: StreamMessage[]) => boolean) =>
+    new Promise<StreamMessage[]>((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error(`Timed out; got ${JSON.stringify(messages)}`)),
+        5000,
+      );
+      const check = () => {
+        if (done(messages)) {
+          clearTimeout(timer);
+          resolve(messages);
+        } else {
+          waiters.push(check);
+        }
+      };
+      check();
+    });
+  return { ws, messages, until };
+}
+
+describe('office identity', () => {
+  it('is created once and reused', async () => {
+    const paths = homePaths(home);
+    const clock = { now: () => 0 };
+    const first = await loadOrCreateOffice(paths, { name: 'Laptop', clock });
+    const second = await loadOrCreateOffice(paths, { name: 'Ignored', clock });
+    expect(second.keys.officeId).toBe(first.keys.officeId);
+    expect(second.name).toBe('Laptop');
+    if (process.platform !== 'win32')
+      expect((await stat(paths.officeKey)).mode & 0o777).toBe(0o600);
+  });
+
+  it('refuses an office.json that does not match the key', async () => {
+    const paths = homePaths(home);
+    await loadOrCreateOffice(paths, { clock: { now: () => 0 } });
+    const info = JSON.parse(await readFile(paths.officeInfo, 'utf8')) as Record<string, unknown>;
+    await writeFile(paths.officeInfo, JSON.stringify({ ...info, id: 'ofc_SOMEONEELSE' }));
+    await expect(loadOrCreateOffice(paths, { clock: { now: () => 0 } })).rejects.toThrow(
+      /belongs to/,
+    );
+  });
+});
+
+describe('daemon lifecycle', () => {
+  it('advertises itself in daemon.json while running and refuses a second daemon', async () => {
+    const daemon = await start();
+    const info = await readDaemonInfo(daemon.paths.daemonInfo);
+    expect(info).toMatchObject({ pid: process.pid, url: daemon.url, token: daemon.token });
+    expect(info?.office).toBe(daemon.office.keys.officeId);
+    await expect(startDaemon({ home, port: 0, logger: silentLogger })).rejects.toBeInstanceOf(
+      DaemonAlreadyRunningError,
+    );
+    await stop(daemon);
+    expect(await readDaemonInfo(daemon.paths.daemonInfo)).toBeUndefined();
+  });
+
+  it('replaces daemon.json left behind by a process that is gone', async () => {
+    await writeFile(
+      homePaths(home).daemonInfo,
+      JSON.stringify({
+        pid: 2_147_483_000,
+        url: 'http://127.0.0.1:1',
+        token: 'x'.repeat(43),
+        office: 'ofc_X',
+        version: '0.0.0',
+        startedAt: '2026-01-01T00:00:00.000Z',
+      }),
+    );
+    const daemon = await start();
+    expect((await readDaemonInfo(daemon.paths.daemonInfo))?.token).toBe(daemon.token);
+  });
+
+  it('only listens on loopback', async () => {
+    await expect(
+      startDaemon({ home, host: '0.0.0.0', port: 0, logger: silentLogger }),
+    ).rejects.toThrow(/loopback/);
+  });
+
+  it('keeps companies, events and its office across restarts', async () => {
+    const first = await start();
+    await createCompany(first, { name: 'Acme Studio' });
+    await api(first, '/v1/companies/acme-studio', {
+      method: 'PATCH',
+      body: { autonomy: 'autonomous' },
+    });
+    await stop(first);
+
+    const second = await start();
+    expect(second.office.keys.officeId).toBe(first.office.keys.officeId);
+    const list = await api<DataResponse<CompanySummary[]>>(second, '/v1/companies');
+    expect(list.body.data).toEqual([
+      expect.objectContaining({
+        slug: 'acme-studio',
+        autonomy: 'autonomous',
+        events: 2,
+        offices: 1,
+      }),
+    ]);
+    const created = await createCompany(second, { name: 'Next' });
+    expect(created.status).toBe(201);
+  });
+
+  it('skips company folders it cannot open', async () => {
+    await mkdir(join(homePaths(home).companiesDir, 'broken'), { recursive: true });
+    await writeFile(join(homePaths(home).companiesDir, 'broken', 'company.yaml'), 'schema: 1\n');
+    const daemon = await start();
+    expect((await api<DataResponse<CompanySummary[]>>(daemon, '/v1/companies')).body.data).toEqual(
+      [],
+    );
+  });
+});
+
+describe('HTTP API', () => {
+  it('answers health without a token, but nothing else', async () => {
+    const daemon = await start();
+    const health = await api(daemon, '/v1/health', { token: null });
+    expect(health.status).toBe(200);
+    expect(health.body).toEqual({
+      data: { status: 'ok', version: '0.0.0', office: daemon.office.keys.officeId },
+    });
+    expect(health.headers.get('cache-control')).toBe('no-store');
+
+    for (const token of [null, 'wrong']) {
+      const denied = await api<ApiErrorBody>(daemon, '/v1/companies', { token });
+      expect(denied.status).toBe(401);
+      expect(denied.body.error.code).toBe('unauthorized');
+    }
+  });
+
+  it('refuses requests addressed to another host', async () => {
+    const daemon = await start();
+    const status = await new Promise<number | undefined>((resolve, reject) => {
+      httpRequest(
+        {
+          host: '127.0.0.1',
+          port: daemon.port,
+          path: '/v1/health',
+          headers: { host: 'evil.example' },
+        },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode);
+        },
+      )
+        .on('error', reject)
+        .end();
+    });
+    expect(status).toBe(403);
+  });
+
+  it('describes the office and lists templates', async () => {
+    const daemon = await start();
+    const office = await api(daemon, '/v1/office');
+    expect(office.body).toEqual({
+      data: {
+        id: daemon.office.keys.officeId,
+        name: 'Test Office',
+        publicKey: daemon.office.keys.publicKey,
+      },
+    });
+    const templates = await api<DataResponse<{ id: string }[]>>(daemon, '/v1/templates');
+    expect(templates.body.data.map((t) => t.id)).toContain('software-studio');
+  });
+
+  it('creates a company repo and founds its ledger', async () => {
+    const daemon = await start();
+    const created = await createCompany(daemon, { name: 'Acme Studio' });
+    expect(created.status).toBe(201);
+    const company = created.body.data;
+    expect(company).toMatchObject({
+      slug: 'acme-studio',
+      name: 'Acme Studio',
+      template: 'software-studio',
+      autonomy: 'balanced',
+      offices: 1,
+      events: 1,
+      foundingOffice: daemon.office.keys.officeId,
+      rejected: 0,
+    });
+    expect(company.id).toMatch(/^cmp_/);
+    expect(company.departments).toHaveLength(6);
+    expect(company.agents).toHaveLength(12);
+    expect(company.agents.every((a) => a.id.startsWith('agt_'))).toBe(true);
+    expect(company.officeList).toEqual([
+      { id: daemon.office.keys.officeId, name: 'Test Office', status: 'enrolled' },
+    ]);
+    expect(created.body.events.map((e) => e.type)).toEqual(['company.created']);
+
+    const dir = join(homePaths(home).companiesDir, 'acme-studio');
+    const yaml = await readFile(join(dir, 'company.yaml'), 'utf8');
+    expect(yaml).toContain('name: Acme Studio');
+    expect(yaml).toContain('slug: acme-studio');
+    expect(await readFile(join(dir, '.gitignore'), 'utf8')).toContain('.directorate/');
+    await expect(stat(join(dir, '.directorate', 'state.db'))).resolves.toBeTruthy();
+    await expect(stat(join(dir, 'template.yaml'))).rejects.toThrow();
+
+    const list = await api<DataResponse<CompanySummary[]>>(daemon, '/v1/companies');
+    expect(list.body.data.map((c) => c.slug)).toEqual(['acme-studio']);
+    const detail = await api<DataResponse<CompanyDetail>>(daemon, '/v1/companies/acme-studio');
+    expect(detail.body.data).toEqual(company);
+  });
+
+  it('rejects bad company requests with a stable error shape', async () => {
+    const daemon = await start();
+    await createCompany(daemon, { name: 'Acme' });
+
+    const duplicate = await createCompany(daemon, { name: 'Other', slug: 'acme' });
+    expect(duplicate.status).toBe(409);
+    expect(duplicate.body).toMatchObject({ error: { code: 'conflict' } });
+
+    const template = await createCompany(daemon, { name: 'X', template: 'no-such-template' });
+    expect(template.status).toBe(404);
+
+    const invalid = await createCompany(daemon, { name: '', extra: true });
+    expect(invalid.status).toBe(400);
+    expect(invalid.body).toMatchObject({
+      error: { code: 'bad_request', details: { issues: expect.any(Array) } },
+    });
+
+    const unnamed = await createCompany(daemon, { name: '!!!' });
+    expect(unnamed.status).toBe(400);
+
+    const json = await createCompany(daemon, '{"name":');
+    expect(json.body).toMatchObject({ error: { code: 'invalid_json' } });
+
+    const media = await createCompany(daemon, 'name=x', { 'content-type': 'text/plain' });
+    expect(media.status).toBe(415);
+
+    const big = await createCompany(daemon, { name: 'x'.repeat(1024 * 1024 + 1) });
+    expect(big.status).toBe(413);
+
+    const method = await api(daemon, '/v1/companies', { method: 'DELETE' });
+    expect(method.status).toBe(405);
+    expect(method.headers.get('allow')).toBe('GET, POST');
+
+    expect((await api(daemon, '/v1/companies/nope')).status).toBe(404);
+    expect((await api(daemon, '/v1/nothing-here')).status).toBe(404);
+    expect((await api<DataResponse<unknown[]>>(daemon, '/v1/companies')).body.data).toHaveLength(1);
+  });
+
+  it('replays a retried creation with the same Idempotency-Key', async () => {
+    const daemon = await start();
+    const headers = { 'idempotency-key': 'create-acme-1' };
+    const first = await createCompany(daemon, { name: 'Acme' }, headers);
+    const retry = await createCompany(daemon, { name: 'Acme' }, headers);
+    expect(retry.status).toBe(201);
+    expect(retry.body.data.id).toBe(first.body.data.id);
+    const misuse = await createCompany(daemon, { name: 'Different' }, headers);
+    expect(misuse.status).toBe(409);
+  });
+
+  it('records autonomy changes as Board events and mirrors them to company.yaml', async () => {
+    const daemon = await start();
+    await createCompany(daemon, { name: 'Acme' });
+    const changed = await api<MutationResponse<CompanyDetail>>(daemon, '/v1/companies/acme', {
+      method: 'PATCH',
+      body: { autonomy: 'supervised' },
+    });
+    expect(changed.status).toBe(200);
+    expect(changed.body.data.autonomy).toBe('supervised');
+    expect(changed.body.events).toEqual([
+      expect.objectContaining({
+        type: 'autonomy.changed',
+        actor: 'board',
+        payload: { autonomy: 'supervised' },
+      }),
+    ]);
+    const yaml = await readFile(join(homePaths(home).companiesDir, 'acme', 'company.yaml'), 'utf8');
+    expect(yaml).toMatch(/^autonomy: supervised$/m);
+
+    const unchanged = await api<MutationResponse<CompanyDetail>>(daemon, '/v1/companies/acme', {
+      method: 'PATCH',
+      body: { autonomy: 'supervised' },
+    });
+    expect(unchanged.body.events).toEqual([]);
+    const invalid = await api(daemon, '/v1/companies/acme', {
+      method: 'PATCH',
+      body: { autonomy: 'reckless' },
+    });
+    expect(invalid.status).toBe(400);
+  });
+
+  it('pages through a company event log', async () => {
+    const daemon = await start();
+    await createCompany(daemon, { name: 'Acme' });
+    for (const autonomy of ['supervised', 'autonomous', 'balanced']) {
+      await api(daemon, '/v1/companies/acme', { method: 'PATCH', body: { autonomy } });
+    }
+    const first = await api<EventsPage>(daemon, '/v1/companies/acme/events?limit=3');
+    expect(first.body.data.map((r) => r.seq)).toEqual([1, 2, 3]);
+    expect(first.body.data[0]?.event.type).toBe('company.created');
+    const rest = await api<EventsPage>(
+      daemon,
+      `/v1/companies/acme/events?after=${first.body.next}`,
+    );
+    expect(rest.body.data.map((r) => r.seq)).toEqual([4]);
+    const empty = await api<EventsPage>(
+      daemon,
+      `/v1/companies/acme/events?after=${rest.body.next}`,
+    );
+    expect(empty.body).toEqual({ data: [], next: 4 });
+    expect((await api(daemon, '/v1/companies/acme/events?limit=0')).status).toBe(400);
+    expect((await api(daemon, '/v1/companies/acme/events?after=-1')).status).toBe(400);
+  });
+});
+
+describe('event stream', () => {
+  it('sends the backlog, then caught_up, then live events', async () => {
+    const daemon = await start();
+    await createCompany(daemon, { name: 'Acme' });
+    const client = stream(daemon, 'company=acme&after=0');
+    await client.until((m) => m.some((x) => x.type === 'caught_up'));
+    expect(client.messages[0]).toMatchObject({
+      type: 'events',
+      company: 'acme',
+      events: [{ seq: 1 }],
+    });
+    expect(client.messages[1]).toEqual({ type: 'caught_up', company: 'acme', seq: 1 });
+
+    await api(daemon, '/v1/companies/acme', { method: 'PATCH', body: { autonomy: 'autonomous' } });
+    const all = await client.until((m) => m.length >= 3);
+    expect(all[2]).toMatchObject({
+      type: 'events',
+      events: [
+        { seq: 2, event: { type: 'autonomy.changed', payload: { autonomy: 'autonomous' } } },
+      ],
+    });
+    client.ws.close();
+  });
+
+  it('resumes after a cursor', async () => {
+    const daemon = await start();
+    await createCompany(daemon, { name: 'Acme' });
+    await api(daemon, '/v1/companies/acme', { method: 'PATCH', body: { autonomy: 'autonomous' } });
+    const client = stream(daemon, 'company=acme&after=1');
+    const messages = await client.until((m) => m.some((x) => x.type === 'caught_up'));
+    expect(messages).toEqual([
+      expect.objectContaining({ type: 'events', events: [expect.objectContaining({ seq: 2 })] }),
+      { type: 'caught_up', company: 'acme', seq: 2 },
+    ]);
+    client.ws.close();
+  });
+
+  it('refuses upgrades without a token, from other origins or for unknown companies', async () => {
+    const daemon = await start();
+    await createCompany(daemon, { name: 'Acme' });
+    const statusOf = (query: string, headers: Record<string, string>) =>
+      new Promise<number | undefined>((resolve) => {
+        const ws = new WebSocket(`${daemon.url.replace('http', 'ws')}/v1/events/stream?${query}`, {
+          headers,
+        });
+        ws.on('unexpected-response', (_req, res) => {
+          res.resume();
+          resolve(res.statusCode);
+        });
+        ws.on('open', () => {
+          ws.close();
+          resolve(101);
+        });
+        ws.on('error', () => {});
+      });
+    const auth = { authorization: `Bearer ${daemon.token}` };
+    expect(await statusOf('company=acme', {})).toBe(401);
+    expect(await statusOf('company=acme', { ...auth, origin: 'https://evil.example' })).toBe(403);
+    expect(await statusOf('company=nope', auth)).toBe(404);
+    expect(await statusOf('company=acme&after=x', auth)).toBe(400);
+    expect(await statusOf('company=acme', { ...auth, origin: daemon.url })).toBe(101);
+  });
+});
