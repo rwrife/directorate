@@ -1,6 +1,6 @@
 # ADR-0004: Append-only, hash-chained event log as the source of truth
 
-- **Status:** Accepted
+- **Status:** Superseded by [ADR-0016](0016-per-office-signed-event-dag-with-checkpoints.md)
 - **Date:** 2026-12-30
 - **Deciders:** project maintainers
 
