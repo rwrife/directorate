@@ -4,6 +4,7 @@
   "compilerOptions": {
     "noEmit": true,
     "paths": {
+      "@directorate/core/testing": ["./packages/core/src/testing/index.ts"],
       "@directorate/*": ["./packages/*/src/index.ts"]
     }
   },
