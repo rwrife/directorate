@@ -60,3 +60,10 @@ export function isId(value: unknown, prefix?: IdPrefix): value is string {
   if (prefix) return new RegExp(`^${prefix}_${ULID_PATTERN}$`).test(value);
   return ANY_ID.test(value);
 }
+
+/** Office ids are derived from the office's public key (see `officeIdFromPublicKey` in core). */
+export const OFFICE_ID_REGEX = /^ofc_[0-9A-HJKMNP-TV-Z]{26}$/;
+
+export function isOfficeId(value: unknown): value is string {
+  return typeof value === 'string' && OFFICE_ID_REGEX.test(value);
+}

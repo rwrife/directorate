@@ -7,7 +7,7 @@ import {
   sign as nodeSign,
   verify as nodeVerify,
 } from 'node:crypto';
-import { fromBase64Url, toBase64Url, toCrockford32 } from '@directorate/shared';
+import { fromBase64Url, isOfficeId, toBase64Url, toCrockford32 } from '@directorate/shared';
 
 /**
  * Every office has an Ed25519 signing keypair. Its id is derived from the public key, so an office
@@ -20,21 +20,19 @@ export interface OfficeKeys {
   readonly privateKey: KeyObject;
 }
 
-const OFFICE_ID = /^ofc_[0-9A-HJKMNP-TV-Z]{26}$/;
+const OFFICE_ID_LENGTH = 26;
 // DER prefix of a PKCS#8 Ed25519 private key; the 32-byte seed follows.
 const PKCS8_ED25519_PREFIX = Uint8Array.from([
   0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
 ]);
 
-export function isOfficeId(value: unknown): value is string {
-  return typeof value === 'string' && OFFICE_ID.test(value);
-}
+export { isOfficeId };
 
 export function officeIdFromPublicKey(publicKey: string): string {
   const raw = fromBase64Url(publicKey);
   if (raw.length !== 32) throw new TypeError('Ed25519 public keys are 32 bytes');
   const digest = createHash('sha256').update(raw).digest();
-  return `ofc_${toCrockford32(digest).slice(0, 26)}`;
+  return `ofc_${toCrockford32(digest).slice(0, OFFICE_ID_LENGTH)}`;
 }
 
 export function generateOfficeKeys(): OfficeKeys {
