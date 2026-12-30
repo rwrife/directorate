@@ -59,12 +59,17 @@ async function main(): Promise<number> {
     logger,
   });
   await new Promise<void>((resolve) => {
-    const stop = (signal: string) => {
+    const onSignal = (signal: NodeJS.Signals) => {
       logger.info('Stopping', { signal });
       resolve();
     };
-    process.once('SIGINT', () => stop('SIGINT'));
-    process.once('SIGTERM', () => stop('SIGTERM'));
+    process.once('SIGINT', onSignal);
+    process.once('SIGTERM', onSignal);
+    void daemon.closed.then(() => {
+      process.off('SIGINT', onSignal);
+      process.off('SIGTERM', onSignal);
+      resolve();
+    });
   });
   await daemon.close();
   return 0;

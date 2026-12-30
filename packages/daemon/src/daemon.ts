@@ -37,6 +37,8 @@ export interface RunningDaemon {
   readonly office: Office;
   readonly paths: HomePaths;
   readonly companies: CompanyService;
+  /** Settles once the daemon has fully stopped, whether through `close()` or the API. */
+  readonly closed: Promise<void>;
   close(): Promise<void>;
 }
 
@@ -82,6 +84,11 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
   const token = randomBytes(32).toString('base64url');
   let hosts: ReadonlySet<string> = new Set();
   let origins: ReadonlySet<string> = new Set();
+  let closing: Promise<void> | undefined;
+  let markClosed: () => void = () => {};
+  const closed = new Promise<void>((resolve) => {
+    markClosed = resolve;
+  });
   const server = createServer(
     createApiHandler({
       version: VERSION,
@@ -91,6 +98,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       token,
       logger,
       allowedHosts: () => hosts,
+      shutdown: () => {
+        logger.info('Shutdown requested through the API');
+        void close();
+      },
     }),
   );
   server.requestTimeout = 60_000;
@@ -136,29 +147,23 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     companies: companies.list().length,
   });
 
-  let closing: Promise<void> | undefined;
-  return {
-    url,
-    port,
-    token,
-    office,
-    paths,
-    companies,
-    close() {
-      closing ??= (async () => {
-        await stream.close();
-        await new Promise<void>((resolve) => {
-          server.close(() => resolve());
-          server.closeAllConnections();
-        });
-        await companies.close();
-        const current = await readDaemonInfo(paths.daemonInfo);
-        if (current?.token === token) await rm(paths.daemonInfo, { force: true });
-        logger.info('Daemon stopped');
-      })();
-      return closing;
-    },
-  };
+  function close(): Promise<void> {
+    closing ??= (async () => {
+      await stream.close();
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      });
+      await companies.close();
+      const current = await readDaemonInfo(paths.daemonInfo);
+      if (current?.token === token) await rm(paths.daemonInfo, { force: true });
+      logger.info('Daemon stopped');
+      markClosed();
+    })();
+    return closing;
+  }
+
+  return { url, port, token, office, paths, companies, closed, close };
 }
 
 /** Reads `daemon.json`, or undefined if it is missing or unreadable. */

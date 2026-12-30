@@ -1,0 +1,303 @@
+import { existsSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { type RunningDaemon, silentLogger, startDaemon } from '@directorate/daemon';
+import type { CompanyDetail, EventsPage } from '@directorate/shared';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { type CliIo, run } from './cli.js';
+import { DaemonClient } from './client.js';
+import type { SpawnDaemon } from './spawn.js';
+
+let home: string;
+let daemon: RunningDaemon | undefined;
+
+beforeEach(async () => {
+  home = await mkdtemp(join(tmpdir(), 'directorate-cli-'));
+});
+
+afterEach(async () => {
+  await daemon?.close();
+  daemon = undefined;
+  await rm(home, { recursive: true, force: true });
+});
+
+async function startInProcess(): Promise<RunningDaemon> {
+  daemon = await startDaemon({ home, port: 0, logger: silentLogger, officeName: 'Test Office' });
+  return daemon;
+}
+
+interface Run {
+  code: Promise<number>;
+  stdout: () => string;
+  stderr: () => string;
+}
+
+function start(args: string[], io: Partial<CliIo> = {}): Run {
+  let stdout = '';
+  let stderr = '';
+  const code = run([...args, '--home', home], {
+    stdout: (text) => {
+      stdout += text;
+    },
+    stderr: (text) => {
+      stderr += text;
+    },
+    env: {},
+    ...io,
+  });
+  return { code, stdout: () => stdout, stderr: () => stderr };
+}
+
+async function cli(args: string[], io: Partial<CliIo> = {}) {
+  const r = start(args, io);
+  return { code: await r.code, stdout: r.stdout(), stderr: r.stderr() };
+}
+
+async function eventually(check: () => boolean, what: string): Promise<void> {
+  const deadline = Date.now() + 5000;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error(`Timed out waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+describe('usage', () => {
+  it('prints help and the version', async () => {
+    const help = await cli([]);
+    expect(help.code).toBe(0);
+    expect(help.stdout).toContain('Usage: directorate <command>');
+    expect(help.stdout).toContain('company create <name>');
+
+    const command = await cli(['company', 'create', '--help']);
+    expect(command.stdout).toContain('Usage: directorate company create <name> [options]');
+    expect(command.stdout).toContain('--template <id>');
+
+    expect((await cli(['help', 'events'])).stdout).toContain('--follow');
+    expect((await cli(['--version'])).stdout).toBe('0.0.0\n');
+  });
+
+  it('rejects unknown commands, options and missing arguments with exit code 2', async () => {
+    const unknown = await cli(['frobnicate']);
+    expect(unknown.code).toBe(2);
+    expect(unknown.stderr).toContain('Unknown command: frobnicate');
+    expect((await cli(['company'])).stderr).toContain('Missing a company command');
+    expect((await cli(['company', 'create'])).stderr).toContain('Missing <name>');
+    expect((await cli(['company', 'list', 'extra'])).stderr).toContain(
+      'Unexpected argument: extra',
+    );
+    const option = await cli(['company', 'list', '--bogus']);
+    expect(option.code).toBe(2);
+    expect(option.stderr).toContain("Unknown option '--bogus'");
+    expect((await cli(['company', 'autonomy', 'acme', 'reckless'])).code).toBe(2);
+  });
+
+  it('explains how to start the daemon when it is not running', async () => {
+    const result = await cli(['company', 'list']);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('directorate daemon start');
+  });
+});
+
+describe('daemon commands', () => {
+  it('reports status', async () => {
+    expect(await cli(['daemon', 'status'])).toMatchObject({
+      code: 1,
+      stdout: 'The daemon is not running\n',
+    });
+    const running = await startInProcess();
+    const status = await cli(['daemon', 'status']);
+    expect(status.code).toBe(0);
+    expect(status.stdout).toContain(`The daemon is running at ${running.url}`);
+    const json = JSON.parse((await cli(['daemon', 'status', '--json'])).stdout) as Record<
+      string,
+      unknown
+    >;
+    expect(json).toMatchObject({
+      running: true,
+      responding: true,
+      office: running.office.keys.officeId,
+    });
+  });
+
+  it('stops a running daemon through the API', async () => {
+    const running = await startInProcess();
+    const stopped = await cli(['daemon', 'stop']);
+    expect(stopped).toMatchObject({ code: 0, stdout: 'Daemon stopped\n' });
+    await running.closed;
+    expect((await cli(['daemon', 'stop'])).stdout).toBe('The daemon is not running\n');
+  });
+
+  it('starts a detached daemon and waits until it answers', async () => {
+    await rm(home, { recursive: true, force: true });
+    const spawned: { args: readonly string[]; detached: boolean; logFile?: string }[] = [];
+    const spawnDaemon: SpawnDaemon = (args, options) => {
+      spawned.push({ args, ...options });
+      // The log file goes in the home, so it must exist before the daemon starts.
+      expect(existsSync(home)).toBe(true);
+      // Stands in for the child process: the in-process daemon writes daemon.json with our pid.
+      void startInProcess();
+      return { pid: process.pid, exited: new Promise(() => {}), unref() {} };
+    };
+    const result = await cli(
+      ['daemon', 'start', '--detach', '--port', '0', '--office-name', 'HQ'],
+      {
+        spawnDaemon,
+      },
+    );
+    expect(result.stderr).toBe('');
+    expect(result.code).toBe(0);
+    expect(result.stdout).toMatch(/^Daemon started at http:\/\/127\.0\.0\.1:\d+ \(pid \d+\)/);
+    expect(spawned).toEqual([
+      {
+        args: ['--home', home, '--port', '0', '--office-name', 'HQ'],
+        detached: true,
+        logFile: join(home, 'daemon.log'),
+      },
+    ]);
+
+    const again = await cli(['daemon', 'start', '--detach'], { spawnDaemon });
+    expect(again.stdout).toContain('already running');
+    expect(spawned).toHaveLength(1);
+  });
+
+  it('reports a daemon that exits during startup', async () => {
+    const spawnDaemon: SpawnDaemon = () => ({ pid: 1, exited: Promise.resolve(3), unref() {} });
+    const result = await cli(['daemon', 'start', '--detach'], { spawnDaemon, waitMs: 1000 });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('exited (code 3)');
+  });
+
+  it('runs a foreground daemon until it exits', async () => {
+    const spawnDaemon: SpawnDaemon = (_args, options) => {
+      expect(options.detached).toBe(false);
+      return { pid: 1, exited: Promise.resolve(0), unref() {} };
+    };
+    expect((await cli(['daemon', 'start'], { spawnDaemon })).code).toBe(0);
+  });
+});
+
+describe('company commands', () => {
+  beforeEach(async () => {
+    await startInProcess();
+  });
+
+  it('creates, lists and shows companies', async () => {
+    expect((await cli(['company', 'list'])).stdout).toContain('No companies yet');
+
+    const created = await cli(['company', 'create', 'Acme Studio']);
+    expect(created.code).toBe(0);
+    expect(created.stdout).toContain('Created Acme Studio (acme-studio)');
+    expect(created.stdout).toContain('12 agents in 6 departments');
+
+    const list = await cli(['company', 'list']);
+    expect(list.stdout.split('\n')[0]).toMatch(/^SLUG\s+NAME\s+AUTONOMY\s+OFFICES\s+EVENTS$/);
+    expect(list.stdout).toMatch(/acme-studio\s+Acme Studio\s+balanced\s+1\s+1/);
+
+    const show = await cli(['company', 'show', 'acme-studio']);
+    expect(show.stdout).toContain('Acme Studio (acme-studio)');
+    expect(show.stdout).toContain('Test Office (ofc_');
+    expect(show.stdout).toMatch(/^\s+engineering\s+Engineering\s+\S+\s+\S+\s+(yes|no)$/m);
+    expect(show.stdout).toMatch(/ceo\s+.+\s+1\s+-\s+board\s+/);
+
+    const json = JSON.parse(
+      (await cli(['company', 'show', 'acme-studio', '--json'])).stdout,
+    ) as CompanyDetail;
+    expect(json.agents).toHaveLength(12);
+  });
+
+  it('passes slug and template through and reports API errors', async () => {
+    const created = JSON.parse(
+      (
+        await cli([
+          'company',
+          'create',
+          'Acme',
+          '--slug',
+          'acme-two',
+          '--template',
+          'software-studio',
+          '--json',
+        ])
+      ).stdout,
+    ) as CompanyDetail;
+    expect(created.slug).toBe('acme-two');
+
+    const duplicate = await cli(['company', 'create', 'Acme', '--slug', 'acme-two']);
+    expect(duplicate.code).toBe(1);
+    expect(duplicate.stderr).toContain('already exists');
+
+    const invalid = await cli(['company', 'create', 'Acme', '--slug', 'Not Valid']);
+    expect(invalid.code).toBe(1);
+    expect(invalid.stderr).toContain('slug: Use lowercase letters');
+
+    const missing = await cli(['company', 'show', 'nope']);
+    expect(missing).toMatchObject({ code: 1, stderr: 'error: No company "nope"\n' });
+  });
+
+  it('changes autonomy', async () => {
+    await cli(['company', 'create', 'Acme']);
+    expect((await cli(['company', 'autonomy', 'acme', 'supervised'])).stdout).toBe(
+      'Acme autonomy is now supervised\n',
+    );
+    expect((await cli(['company', 'autonomy', 'acme', 'supervised'])).stdout).toBe(
+      'Acme autonomy was already supervised\n',
+    );
+  });
+
+  it('lists templates and the office', async () => {
+    const templates = await cli(['templates', 'list']);
+    expect(templates.stdout).toMatch(
+      /software-studio\s+0\.1\.0\s+Software Studio\s+A product studio/,
+    );
+    const office = await cli(['office', '--json']);
+    expect(JSON.parse(office.stdout)).toMatchObject({ name: 'Test Office' });
+  });
+});
+
+describe('events', () => {
+  beforeEach(async () => {
+    await startInProcess();
+    await cli(['company', 'create', 'Acme']);
+  });
+
+  it('prints the log and pages through it', async () => {
+    await cli(['company', 'autonomy', 'acme', 'autonomous']);
+    const all = await cli(['events', 'acme']);
+    const lines = all.stdout.trimEnd().split('\n');
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toMatch(
+      /^\s+1 {2}\d{4}-\d\d-\d\dT.+Z {2}company\.created\s+board\s+\{"name":"Acme"/,
+    );
+    expect(lines[1]).toMatch(/autonomy\.changed\s+board\s+\{"autonomy":"autonomous"\}/);
+
+    expect((await cli(['events', 'acme', '--limit', '1'])).stdout).toContain('(more: --after 1)');
+    const page = JSON.parse(
+      (await cli(['events', 'acme', '--after', '1', '--json'])).stdout,
+    ) as EventsPage;
+    expect(page.data.map((r) => r.seq)).toEqual([2]);
+    expect((await cli(['events', 'acme', '--after', 'x'])).code).toBe(2);
+  });
+
+  it('follows new events until interrupted', async () => {
+    const controller = new AbortController();
+    const follow = start(['events', 'acme', '--follow'], { signal: controller.signal });
+    await eventually(() => follow.stdout().includes('company.created'), 'the backlog');
+
+    const client = new DaemonClient({
+      url: (daemon as RunningDaemon).url,
+      token: (daemon as RunningDaemon).token,
+    });
+    await client.updateCompany('acme', { autonomy: 'supervised' });
+    await eventually(() => follow.stdout().includes('autonomy.changed'), 'the live event');
+
+    controller.abort();
+    expect(await follow.code).toBe(0);
+    expect(follow.stderr()).toBe('');
+  });
+
+  it('fails fast when following an unknown company', async () => {
+    const result = await cli(['events', 'nope', '--follow']);
+    expect(result).toMatchObject({ code: 1, stderr: 'error: No company "nope"\n' });
+  });
+});

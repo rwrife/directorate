@@ -1,0 +1,201 @@
+import { randomUUID } from 'node:crypto';
+import {
+  API_PREFIX,
+  type ApiErrorBody,
+  type CompanyDetail,
+  type CompanySummary,
+  type CreateCompanyRequest,
+  type DataResponse,
+  type EventsPage,
+  type HealthResponse,
+  type MutationResponse,
+  type OfficeInfo,
+  type ShutdownResponse,
+  type StreamMessage,
+  type TemplateSummary,
+  type UpdateCompanyRequest,
+} from '@directorate/shared';
+import WebSocket from 'ws';
+
+export interface DaemonEndpoint {
+  readonly url: string;
+  readonly token: string;
+}
+
+/** The daemon answered with an error. */
+export class ApiRequestError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+    readonly details?: Record<string, unknown>,
+  ) {
+    super(message);
+    this.name = 'ApiRequestError';
+  }
+}
+
+/** The daemon could not be reached at all. */
+export class DaemonUnreachableError extends Error {
+  constructor(url: string, cause: unknown) {
+    super(`Could not reach the daemon at ${url}`, { cause });
+    this.name = 'DaemonUnreachableError';
+  }
+}
+
+export interface FollowOptions {
+  after?: number;
+  /** Aborting closes the stream and resolves `follow`. */
+  signal?: AbortSignal;
+  onMessage: (message: StreamMessage) => void;
+}
+
+/** Typed client for the daemon's `/v1` API. Clients only ever talk to the daemon through this. */
+export class DaemonClient {
+  readonly #endpoint: DaemonEndpoint;
+  readonly #timeoutMs: number;
+
+  constructor(endpoint: DaemonEndpoint, options: { timeoutMs?: number } = {}) {
+    this.#endpoint = endpoint;
+    this.#timeoutMs = options.timeoutMs ?? 30_000;
+  }
+
+  get url(): string {
+    return this.#endpoint.url;
+  }
+
+  async health(): Promise<HealthResponse> {
+    return (await this.#request<DataResponse<HealthResponse>>('GET', '/health')).data;
+  }
+
+  async office(): Promise<OfficeInfo> {
+    return (await this.#request<DataResponse<OfficeInfo>>('GET', '/office')).data;
+  }
+
+  async templates(): Promise<TemplateSummary[]> {
+    return (await this.#request<DataResponse<TemplateSummary[]>>('GET', '/templates')).data;
+  }
+
+  async companies(): Promise<CompanySummary[]> {
+    return (await this.#request<DataResponse<CompanySummary[]>>('GET', '/companies')).data;
+  }
+
+  async company(slug: string): Promise<CompanyDetail> {
+    return (await this.#request<DataResponse<CompanyDetail>>('GET', `/companies/${enc(slug)}`))
+      .data;
+  }
+
+  createCompany(
+    request: CreateCompanyRequest,
+    options: { idempotencyKey?: string } = {},
+  ): Promise<MutationResponse<CompanyDetail>> {
+    return this.#request('POST', '/companies', request, options.idempotencyKey ?? randomUUID());
+  }
+
+  updateCompany(
+    slug: string,
+    request: UpdateCompanyRequest,
+  ): Promise<MutationResponse<CompanyDetail>> {
+    return this.#request('PATCH', `/companies/${enc(slug)}`, request, randomUUID());
+  }
+
+  events(slug: string, options: { after?: number; limit?: number } = {}): Promise<EventsPage> {
+    const query = new URLSearchParams();
+    if (options.after !== undefined) query.set('after', String(options.after));
+    if (options.limit !== undefined) query.set('limit', String(options.limit));
+    const suffix = query.size > 0 ? `?${query}` : '';
+    return this.#request('GET', `/companies/${enc(slug)}/events${suffix}`);
+  }
+
+  async shutdown(): Promise<ShutdownResponse> {
+    return (await this.#request<DataResponse<ShutdownResponse>>('POST', '/daemon/shutdown')).data;
+  }
+
+  /**
+   * Streams a company's events: the backlog after `after`, a `caught_up` marker, then live
+   * events. Resolves when `signal` aborts; rejects if the connection fails or the daemon closes it.
+   */
+  follow(slug: string, options: FollowOptions): Promise<void> {
+    const url = new URL(`${API_PREFIX}/events/stream`, this.#endpoint.url.replace(/^http/, 'ws'));
+    url.searchParams.set('company', slug);
+    url.searchParams.set('after', String(options.after ?? 0));
+    return new Promise((resolve, reject) => {
+      if (options.signal?.aborted) {
+        resolve();
+        return;
+      }
+      const ws = new WebSocket(url, {
+        headers: { authorization: `Bearer ${this.#endpoint.token}` },
+      });
+      const onAbort = () => ws.close(1000);
+      options.signal?.addEventListener('abort', onAbort, { once: true });
+      let settled = false;
+      const settle = (error?: Error) => {
+        if (settled) return;
+        settled = true;
+        options.signal?.removeEventListener('abort', onAbort);
+        if (error) reject(error);
+        else resolve();
+      };
+      ws.on('message', (data) => {
+        try {
+          options.onMessage(JSON.parse(String(data)) as StreamMessage);
+        } catch (error) {
+          ws.terminate();
+          settle(error as Error);
+        }
+      });
+      ws.on('unexpected-response', (_req, res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () => settle(toApiError(res.statusCode ?? 0, Buffer.concat(chunks))));
+      });
+      ws.on('error', (error) => settle(new DaemonUnreachableError(this.#endpoint.url, error)));
+      ws.on('close', (code, reason) => {
+        if (options.signal?.aborted) settle();
+        else settle(new Error(`The daemon closed the event stream (${code} ${String(reason)})`));
+      });
+    });
+  }
+
+  async #request<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    idempotencyKey?: string,
+  ): Promise<T> {
+    const headers: Record<string, string> = {
+      authorization: `Bearer ${this.#endpoint.token}`,
+      accept: 'application/json',
+    };
+    if (body !== undefined) headers['content-type'] = 'application/json';
+    if (idempotencyKey) headers['idempotency-key'] = idempotencyKey;
+    let response: Response;
+    try {
+      response = await fetch(`${this.#endpoint.url}${API_PREFIX}${path}`, {
+        method,
+        headers,
+        signal: AbortSignal.timeout(this.#timeoutMs),
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+    } catch (error) {
+      throw new DaemonUnreachableError(this.#endpoint.url, error);
+    }
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (!response.ok) throw toApiError(response.status, bytes);
+    return JSON.parse(bytes.toString('utf8')) as T;
+  }
+}
+
+function enc(segment: string): string {
+  return encodeURIComponent(segment);
+}
+
+function toApiError(status: number, bytes: Buffer): ApiRequestError {
+  try {
+    const { error } = JSON.parse(bytes.toString('utf8')) as ApiErrorBody;
+    return new ApiRequestError(status, error.code, error.message, error.details);
+  } catch {
+    return new ApiRequestError(status, 'unknown', `The daemon answered with HTTP ${status}`);
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "name": "@directorate/cli",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The directorate command-line client: manages the local daemon and talks to its API.",
+  "type": "module",
+  "bin": {
+    "directorate": "./dist/main.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@directorate/daemon": "workspace:*",
+    "@directorate/shared": "workspace:*",
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.2"
+  }
+}

@@ -61,6 +61,11 @@ export interface OfficeInfo {
   publicKey: string;
 }
 
+/** `POST /v1/daemon/shutdown`: the daemon stops after answering. */
+export interface ShutdownResponse {
+  status: 'stopping';
+}
+
 export interface TemplateSummary {
   id: string;
   name: string;

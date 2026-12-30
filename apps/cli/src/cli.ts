@@ -1,0 +1,583 @@
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { type ParseArgsConfig, parseArgs } from 'node:util';
+import { AUTONOMY_LEVELS, type Autonomy, type EventRecord } from '@directorate/shared';
+import { ApiRequestError, type DaemonClient, DaemonUnreachableError } from './client.js';
+import {
+  DaemonNotRunningError,
+  discover,
+  isAlive,
+  readDaemonInfo,
+  resolveHome,
+} from './discovery.js';
+import { companyCard, companyRows, eventLine, fields, table } from './format.js';
+import { type SpawnDaemon, spawnDaemon } from './spawn.js';
+import { VERSION } from './version.js';
+
+export interface CliIo {
+  stdout(text: string): void;
+  stderr(text: string): void;
+  env: NodeJS.ProcessEnv;
+  /** Ends long-running commands (`events --follow`, a foreground daemon) cleanly. */
+  signal?: AbortSignal;
+  spawnDaemon?: SpawnDaemon;
+  /** How long `daemon start --detach` and `daemon stop` wait. */
+  waitMs?: number;
+}
+
+type Options = NonNullable<ParseArgsConfig['options']>;
+type Values = Record<string, string | boolean | undefined>;
+
+interface Context {
+  readonly args: string[];
+  readonly values: Values;
+  readonly home: string;
+  readonly json: boolean;
+  readonly io: CliIo;
+  out(text: string): void;
+  print(data: unknown): void;
+}
+
+interface Command {
+  readonly name: readonly string[];
+  readonly args: readonly string[];
+  readonly summary: string;
+  readonly options?: Options;
+  readonly optionHelp?: readonly (readonly [string, string])[];
+  run(context: Context): Promise<number>;
+}
+
+class UsageError extends Error {
+  constructor(
+    message: string,
+    readonly command?: Command,
+  ) {
+    super(message);
+    this.name = 'UsageError';
+  }
+}
+
+const GLOBAL_OPTIONS: Options = {
+  home: { type: 'string' },
+  json: { type: 'boolean' },
+  help: { type: 'boolean', short: 'h' },
+  version: { type: 'boolean', short: 'v' },
+};
+
+const GLOBAL_HELP = [
+  ['--home <dir>', 'Directorate home (default: $DIRECTORATE_HOME or ~/.directorate)'],
+  ['--json', 'Print machine-readable JSON'],
+  ['-h, --help', 'Show help'],
+  ['-v, --version', 'Print the version'],
+] as const;
+
+const COMMANDS: readonly Command[] = [
+  {
+    name: ['daemon', 'start'],
+    args: [],
+    summary: 'Start the daemon for this office',
+    options: {
+      detach: { type: 'boolean', short: 'd' },
+      port: { type: 'string' },
+      'office-name': { type: 'string' },
+      templates: { type: 'string' },
+      'log-level': { type: 'string' },
+    },
+    optionHelp: [
+      ['-d, --detach', 'Run in the background and log to <home>/daemon.log'],
+      ['--port <port>', 'Port to listen on (default 7357; 0 picks a free port)'],
+      ['--office-name <name>', 'Name for this office when it is first created'],
+      ['--templates <dir>', 'Folder of company templates'],
+      ['--log-level <level>', 'debug, info, warn or error'],
+    ],
+    run: daemonStart,
+  },
+  {
+    name: ['daemon', 'status'],
+    args: [],
+    summary: 'Show whether the daemon is running',
+    run: daemonStatus,
+  },
+  {
+    name: ['daemon', 'stop'],
+    args: [],
+    summary: 'Stop the daemon',
+    run: daemonStop,
+  },
+  {
+    name: ['office'],
+    args: [],
+    summary: "Show this office's identity",
+    run: async (ctx) => {
+      const { client } = await discover(ctx.home);
+      const office = await client.office();
+      if (ctx.json) ctx.print(office);
+      else
+        ctx.out(
+          fields(
+            [
+              ['id', office.id],
+              ['name', office.name],
+              ['public key', office.publicKey],
+            ],
+            '',
+          ),
+        );
+      return 0;
+    },
+  },
+  {
+    name: ['templates', 'list'],
+    args: [],
+    summary: 'List company templates',
+    run: async (ctx) => {
+      const { client } = await discover(ctx.home);
+      const templates = await client.templates();
+      if (ctx.json) ctx.print(templates);
+      else
+        ctx.out(
+          table(
+            ['id', 'version', 'name', 'description'],
+            templates.map((t) => [t.id, t.version, t.name, firstSentence(t.description)]),
+          ),
+        );
+      return 0;
+    },
+  },
+  {
+    name: ['company', 'create'],
+    args: ['<name>'],
+    summary: 'Create a company from a template',
+    options: { slug: { type: 'string' }, template: { type: 'string' } },
+    optionHelp: [
+      ['--slug <slug>', 'Short name used in paths and commands (default: from the name)'],
+      ['--template <id>', 'Template to start from (default: software-studio)'],
+    ],
+    run: async (ctx) => {
+      const { client } = await discover(ctx.home);
+      const { slug, template } = ctx.values as { slug?: string; template?: string };
+      const { data } = await client.createCompany({
+        name: ctx.args[0] as string,
+        ...(slug ? { slug } : {}),
+        ...(template ? { template } : {}),
+      });
+      if (ctx.json) ctx.print(data);
+      else
+        ctx.out(
+          [
+            `Created ${data.name} (${data.slug})`,
+            fields([
+              ['id', data.id],
+              ['template', data.template ?? '(none)'],
+              ['autonomy', data.autonomy],
+              ['org', `${data.agents.length} agents in ${data.departments.length} departments`],
+            ]),
+          ].join('\n'),
+        );
+      return 0;
+    },
+  },
+  {
+    name: ['company', 'list'],
+    args: [],
+    summary: 'List companies',
+    run: async (ctx) => {
+      const { client } = await discover(ctx.home);
+      const companies = await client.companies();
+      if (ctx.json) ctx.print(companies);
+      else if (companies.length === 0)
+        ctx.out('No companies yet. Create one with: directorate company create <name>');
+      else ctx.out(companyRows(companies));
+      return 0;
+    },
+  },
+  {
+    name: ['company', 'show'],
+    args: ['<slug>'],
+    summary: 'Show a company, its departments and agents',
+    run: async (ctx) => {
+      const { client } = await discover(ctx.home);
+      const company = await client.company(ctx.args[0] as string);
+      if (ctx.json) ctx.print(company);
+      else ctx.out(companyCard(company));
+      return 0;
+    },
+  },
+  {
+    name: ['company', 'autonomy'],
+    args: ['<slug>', '<level>'],
+    summary: `Set how much agents may do without asking (${AUTONOMY_LEVELS.join(', ')})`,
+    run: async (ctx) => {
+      const [slug, level] = ctx.args as [string, string];
+      if (!(AUTONOMY_LEVELS as readonly string[]).includes(level)) {
+        throw new UsageError(`Autonomy must be one of: ${AUTONOMY_LEVELS.join(', ')}`);
+      }
+      const { client } = await discover(ctx.home);
+      const { data, events } = await client.updateCompany(slug, { autonomy: level as Autonomy });
+      if (ctx.json) ctx.print(data);
+      else
+        ctx.out(
+          events.length > 0
+            ? `${data.name} autonomy is now ${data.autonomy}`
+            : `${data.name} autonomy was already ${data.autonomy}`,
+        );
+      return 0;
+    },
+  },
+  {
+    name: ['events'],
+    args: ['<slug>'],
+    summary: "Print a company's event log",
+    options: {
+      after: { type: 'string' },
+      limit: { type: 'string' },
+      follow: { type: 'boolean', short: 'f' },
+    },
+    optionHelp: [
+      ['--after <seq>', 'Start after this position (default 0)'],
+      ['--limit <n>', 'Events per page, 1-500 (default 100)'],
+      ['-f, --follow', 'Keep streaming new events until interrupted'],
+    ],
+    run: events,
+  },
+];
+
+const GROUPS = new Set(COMMANDS.filter((c) => c.name.length > 1).map((c) => c.name[0]));
+
+/** Runs the CLI. Returns the process exit code: 0 success, 1 failure, 2 usage error. */
+export async function run(argv: readonly string[], io: CliIo): Promise<number> {
+  const err = (text: string) => io.stderr(`${text}\n`);
+  let command: Command | undefined;
+  try {
+    const loose = parseArgs({
+      args: [...argv],
+      options: allOptions(),
+      allowPositionals: true,
+      strict: false,
+    });
+    if (loose.values.version) {
+      io.stdout(`${VERSION}\n`);
+      return 0;
+    }
+    const words = loose.positionals[0] === 'help' ? loose.positionals.slice(1) : loose.positionals;
+    command = findCommand(words);
+    if (!command) {
+      if (words.length === 0 || loose.positionals[0] === 'help' || loose.values.help) {
+        io.stdout(`${usage(words[0])}\n`);
+        return 0;
+      }
+      throw new UsageError(
+        GROUPS.has(words[0] as string) && words.length === 1
+          ? `Missing a ${words[0]} command`
+          : `Unknown command: ${words.join(' ')}`,
+      );
+    }
+    if (loose.values.help || loose.positionals[0] === 'help') {
+      io.stdout(`${commandHelp(command)}\n`);
+      return 0;
+    }
+
+    const parsed = parseArgs({
+      args: [...argv],
+      options: { ...GLOBAL_OPTIONS, ...command.options },
+      allowPositionals: true,
+      strict: true,
+    });
+    const args = parsed.positionals.slice(command.name.length);
+    if (args.length !== command.args.length) {
+      throw new UsageError(
+        args.length < command.args.length
+          ? `Missing ${command.args.slice(args.length).join(' ')}`
+          : `Unexpected argument: ${args[command.args.length]}`,
+        command,
+      );
+    }
+    const values = parsed.values as Values;
+    const json = values.json === true;
+    const context: Context = {
+      args,
+      values,
+      home: resolveHome(values.home as string | undefined, io.env),
+      json,
+      io,
+      out: (text) => io.stdout(`${text}\n`),
+      print: (data) => io.stdout(`${JSON.stringify(data, null, 2)}\n`),
+    };
+    return await command.run(context);
+  } catch (error) {
+    if (error instanceof UsageError) {
+      err(`error: ${error.message}`);
+      err(
+        error.command || command
+          ? `\n${commandHelp((error.command ?? command) as Command)}`
+          : `\n${usage()}`,
+      );
+      return 2;
+    }
+    if (isParseArgsError(error)) {
+      err(`error: ${(error as Error).message}`);
+      if (command) err(`\n${commandHelp(command)}`);
+      return 2;
+    }
+    if (error instanceof ApiRequestError) {
+      err(`error: ${error.message}`);
+      const issues = error.details?.issues;
+      if (Array.isArray(issues)) {
+        for (const issue of issues as { path: string; message: string }[]) {
+          err(`  ${issue.path || '(body)'}: ${issue.message}`);
+        }
+      }
+      return 1;
+    }
+    if (error instanceof DaemonNotRunningError || error instanceof DaemonUnreachableError) {
+      err(`error: ${error.message}`);
+      return 1;
+    }
+    err(`error: ${error instanceof Error ? error.message : String(error)}`);
+    return 1;
+  }
+}
+
+async function daemonStart(ctx: Context): Promise<number> {
+  const running = await runningDaemon(ctx.home);
+  if (running) {
+    if (ctx.json) ctx.print({ running: true, started: false, ...running });
+    else ctx.out(`The daemon is already running at ${running.url} (pid ${running.pid})`);
+    return 0;
+  }
+  const v = ctx.values as Record<string, string | undefined>;
+  if (v['log-level'] && !['debug', 'info', 'warn', 'error'].includes(v['log-level'])) {
+    throw new UsageError('--log-level must be debug, info, warn or error');
+  }
+  const args = ['--home', ctx.home];
+  for (const name of ['port', 'office-name', 'templates', 'log-level']) {
+    if (v[name] !== undefined) args.push(`--${name}`, v[name] as string);
+  }
+  const spawn = ctx.io.spawnDaemon ?? spawnDaemon;
+
+  if (!ctx.values.detach) {
+    const child = spawn(args, { detached: false });
+    const code = await child.exited;
+    return code ?? 1;
+  }
+
+  const logFile = join(ctx.home, 'daemon.log');
+  await mkdir(ctx.home, { recursive: true, mode: 0o700 });
+  const child = spawn(args, { detached: true, logFile });
+  child.unref();
+  let exitCode: number | null | undefined;
+  void child.exited.then((code) => {
+    exitCode = code;
+  });
+  const started = await waitFor(async () => {
+    if (exitCode !== undefined) return 'exited';
+    const info = await readDaemonInfo(ctx.home);
+    if (!info || info.pid !== child.pid) return undefined;
+    return (await healthy(ctx.home)) ? info : undefined;
+  }, ctx.io.waitMs ?? 15_000);
+  if (started === undefined || started === 'exited') {
+    ctx.io.stderr(
+      `error: the daemon ${started === 'exited' ? `exited (code ${exitCode})` : 'did not start in time'}; see ${logFile}\n`,
+    );
+    return 1;
+  }
+  if (ctx.json)
+    ctx.print({
+      running: true,
+      started: true,
+      pid: started.pid,
+      url: started.url,
+      office: started.office,
+    });
+  else ctx.out(`Daemon started at ${started.url} (pid ${started.pid}); logging to ${logFile}`);
+  return 0;
+}
+
+async function daemonStatus(ctx: Context): Promise<number> {
+  const info = await readDaemonInfo(ctx.home);
+  if (!info || !isAlive(info.pid)) {
+    if (ctx.json) ctx.print({ running: false });
+    else ctx.out('The daemon is not running');
+    return 1;
+  }
+  const { client } = await discover(ctx.home);
+  let health: Awaited<ReturnType<DaemonClient['health']>>;
+  try {
+    health = await client.health();
+  } catch {
+    if (ctx.json) ctx.print({ running: true, responding: false, pid: info.pid, url: info.url });
+    else ctx.out(`The daemon (pid ${info.pid}) is not responding at ${info.url}`);
+    return 1;
+  }
+  if (ctx.json) {
+    ctx.print({
+      running: true,
+      responding: true,
+      pid: info.pid,
+      url: info.url,
+      office: health.office,
+      version: health.version,
+      startedAt: info.startedAt,
+    });
+  } else {
+    ctx.out(
+      [
+        `The daemon is running at ${info.url}`,
+        fields([
+          ['pid', String(info.pid)],
+          ['office', health.office],
+          ['version', health.version],
+          ['started', info.startedAt],
+        ]),
+      ].join('\n'),
+    );
+  }
+  return 0;
+}
+
+async function daemonStop(ctx: Context): Promise<number> {
+  const info = await readDaemonInfo(ctx.home);
+  if (!info || !isAlive(info.pid)) {
+    if (ctx.json) ctx.print({ running: false, stopped: false });
+    else ctx.out('The daemon is not running');
+    return 0;
+  }
+  const { client } = await discover(ctx.home);
+  await client.shutdown();
+  const stopped = await waitFor(async () => {
+    const current = await readDaemonInfo(ctx.home);
+    return current?.token !== info.token || !isAlive(info.pid) ? true : undefined;
+  }, ctx.io.waitMs ?? 15_000);
+  if (!stopped) {
+    ctx.io.stderr(`error: the daemon (pid ${info.pid}) did not stop in time\n`);
+    return 1;
+  }
+  if (ctx.json) ctx.print({ running: false, stopped: true });
+  else ctx.out('Daemon stopped');
+  return 0;
+}
+
+async function events(ctx: Context): Promise<number> {
+  const slug = ctx.args[0] as string;
+  const after = integerOption(ctx.values.after, 'after', 0) ?? 0;
+  const limit = integerOption(ctx.values.limit, 'limit', undefined);
+  const { client } = await discover(ctx.home);
+  const print = (records: readonly EventRecord[]) => {
+    for (const record of records) ctx.out(ctx.json ? JSON.stringify(record) : eventLine(record));
+  };
+
+  if (!ctx.values.follow) {
+    const page = await client.events(slug, { after, ...(limit === undefined ? {} : { limit }) });
+    if (ctx.json) ctx.print(page);
+    else if (page.data.length === 0) ctx.out('No events');
+    else {
+      print(page.data);
+      if (limit !== undefined && page.data.length === limit) {
+        ctx.out(`(more: --after ${page.next})`);
+      }
+    }
+    return 0;
+  }
+
+  // Make sure the company exists so a typo fails fast with a clear message.
+  await client.company(slug);
+  await client.follow(slug, {
+    after,
+    ...(ctx.io.signal ? { signal: ctx.io.signal } : {}),
+    onMessage: (message) => {
+      if (message.type === 'events') print(message.events);
+      else if (message.type === 'error') throw new Error(message.error.message);
+    },
+  });
+  return 0;
+}
+
+async function runningDaemon(home: string) {
+  const info = await readDaemonInfo(home);
+  if (!info || !isAlive(info.pid) || !(await healthy(home))) return undefined;
+  return { pid: info.pid, url: info.url, office: info.office };
+}
+
+async function healthy(home: string): Promise<boolean> {
+  try {
+    const { client } = await discover(home);
+    await client.health();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function waitFor<T>(
+  check: () => Promise<T | undefined>,
+  timeoutMs: number,
+): Promise<T | undefined> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const result = await check();
+    if (result !== undefined) return result;
+    if (Date.now() >= deadline) return undefined;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
+function integerOption(
+  value: unknown,
+  name: string,
+  fallback: number | undefined,
+): number | undefined {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'string' || !/^\d+$/.test(value)) {
+    throw new UsageError(`--${name} must be a whole number`);
+  }
+  return Number(value);
+}
+
+function findCommand(words: readonly string[]): Command | undefined {
+  return COMMANDS.filter((c) => c.name.every((part, i) => words[i] === part)).sort(
+    (a, b) => b.name.length - a.name.length,
+  )[0];
+}
+
+function allOptions(): Options {
+  return Object.assign({}, GLOBAL_OPTIONS, ...COMMANDS.map((c) => c.options ?? {}));
+}
+
+function isParseArgsError(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && code.startsWith('ERR_PARSE_ARGS');
+}
+
+function firstSentence(text: string): string {
+  const match = /^.*?[.!?](?=\s|$)/.exec(text);
+  return match ? match[0] : text;
+}
+
+function usage(group?: string): string {
+  const shown = COMMANDS.filter((c) => !group || !GROUPS.has(group) || c.name[0] === group);
+  return [
+    'Usage: directorate <command> [options]',
+    '',
+    'Commands:',
+    fields(
+      shown.map((c) => [[...c.name, ...c.args].join(' '), c.summary]),
+      '  ',
+    ),
+    '',
+    'Global options:',
+    fields(GLOBAL_HELP),
+    '',
+    'Run "directorate <command> --help" for details.',
+  ].join('\n');
+}
+
+function commandHelp(command: Command): string {
+  const lines = [
+    `Usage: directorate ${[...command.name, ...command.args].join(' ')} [options]`,
+    '',
+    command.summary,
+  ];
+  if (command.optionHelp?.length) lines.push('', 'Options:', fields(command.optionHelp));
+  lines.push('', 'Global options:', fields(GLOBAL_HELP));
+  return lines.join('\n');
+}

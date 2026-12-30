@@ -9,6 +9,7 @@ import {
   type EventsPage,
   type HealthResponse,
   type Schema,
+  type ShutdownResponse,
   updateCompanyRequestSchema,
 } from '@directorate/shared';
 import { type CompanyService, describe, summarize } from './companies.js';
@@ -30,6 +31,8 @@ export interface ApiContext {
   readonly logger: Logger;
   /** `Host` header values the API answers to; anything else is refused (DNS rebinding guard). */
   readonly allowedHosts: () => ReadonlySet<string>;
+  /** Stops the daemon; called after the shutdown response has been sent. */
+  readonly shutdown: () => void;
 }
 
 interface Request {
@@ -43,6 +46,8 @@ interface Request {
 interface Reply {
   status: number;
   body: unknown;
+  /** Runs once the response has been written. */
+  after?: () => void;
 }
 
 type Handler = (request: Request) => Promise<Reply> | Reply;
@@ -90,6 +95,13 @@ export function createApiHandler(
       { public: true },
     ),
     route('/office', { GET: () => ok({ data: officeInfo(context.office) }) }),
+    route('/daemon/shutdown', {
+      POST: () => ({
+        status: 202,
+        body: { data: { status: 'stopping' } satisfies ShutdownResponse },
+        after: context.shutdown,
+      }),
+    }),
     route('/templates', { GET: async () => ok({ data: await templates.list() }) }),
     route('/companies', {
       GET: () => ok({ data: companies.list().map(summarize) }),
@@ -311,7 +323,7 @@ function send(res: ServerResponse, reply: Reply): void {
   };
   const allow = (reply.body as ApiErrorBody | undefined)?.error?.details?.allow;
   if (reply.status === 405 && Array.isArray(allow)) headers.allow = allow.join(', ');
-  res.writeHead(reply.status, headers).end(text);
+  res.writeHead(reply.status, headers).end(text, reply.after);
 }
 
 /**
