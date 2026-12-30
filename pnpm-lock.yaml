@@ -27,6 +27,15 @@ importers:
         specifier: workspace:*
         version: link:../shared
 
+  packages/providers:
+    dependencies:
+      '@directorate/core':
+        specifier: workspace:*
+        version: link:../core
+      '@directorate/shared':
+        specifier: workspace:*
+        version: link:../shared
+
   packages/shared:
     dependencies:
       zod:
