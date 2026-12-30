@@ -31,6 +31,7 @@ Proposals and code should be consistent with these (see [ARCHITECTURE](docs/ARCH
 5. **Local-first, server-ready.** Nothing in the design may assume a single machine in a way that blocks a later server deployment.
 6. **Deterministic testability.** Anything an LLM touches must be runnable against the mock provider so behavior can be tested without network access.
 7. **Least privilege.** Agents get the minimum tools, budget and memory access for their role. Tool and web content is untrusted input.
+8. **Assume offices come and go.** Design for disconnection, reordering and duplicate delivery. State must converge by deterministic merge, never depend on a central coordinator for correctness, and be testable under the network simulator.
 
 ## Development setup (planned)
 
