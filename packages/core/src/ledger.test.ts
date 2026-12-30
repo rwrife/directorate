@@ -142,6 +142,28 @@ describe('Ledger.append', () => {
     expect((next?.hlc ?? '') > (last?.hlc ?? '')).toBe(true);
   });
 
+  it('remembers which remote heads it linked to across a restart', async () => {
+    const { ledger, clock, store } = await office(B);
+    const fromA = buildChain(A, 2);
+    const fromC = buildChain(C, 1);
+    await ledger.ingest([...fromA.slice(0, 1), ...fromC]);
+    await ledger.append(draft(1));
+    await ledger.ingest(fromA.slice(1));
+    const [b2] = await ledger.append(draft(2));
+    expect(b2?.parents).toEqual([expect.any(String), fromA[1]?.id]);
+
+    const reopen = () =>
+      Ledger.open({ company: TEST_COMPANY, keys: B, store, clock, trust: staticTrust(A, C) });
+    const [b3] = await (await reopen()).append(draft(3));
+    expect(b3?.parents).toEqual([b2?.id]);
+
+    const [a3] = buildChain(A, 1, { after: fromA[1] });
+    const restarted = await reopen();
+    await restarted.ingest([a3]);
+    const [b4] = await restarted.append(draft(4));
+    expect(b4?.parents).toEqual([b3?.id, a3?.id]);
+  });
+
   it('links to new heads of other offices once', async () => {
     const a = await office(A);
     const b = await office(B);

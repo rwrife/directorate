@@ -69,12 +69,17 @@ export class Ledger {
   readonly #maxPending: number;
   readonly #onListenerError: (error: unknown) => void;
   readonly #heads: Map<string, OfficeHead>;
-  readonly #lastReferenced = new Map<string, string>();
+  readonly #lastReferenced: Map<string, string>;
   readonly #pending = new Map<string, SignedEvent>();
   readonly #listeners = new Set<LedgerListener>();
   #queue: Promise<unknown> = Promise.resolve();
 
-  private constructor(options: LedgerOptions, heads: Map<string, OfficeHead>, last: Hlc) {
+  private constructor(
+    options: LedgerOptions,
+    heads: Map<string, OfficeHead>,
+    lastReferenced: Map<string, string>,
+    last: Hlc,
+  ) {
     this.company = options.company;
     this.#keys = options.keys;
     this.#store = options.store;
@@ -90,6 +95,7 @@ export class Ledger {
           throw error;
         }));
     this.#heads = heads;
+    this.#lastReferenced = lastReferenced;
     this.#hlc = new HybridClock(options.clock, { maxDriftMs: this.#maxDriftMs, last });
   }
 
@@ -100,7 +106,8 @@ export class Ledger {
       const hlc = decodeHlc(head.hlc);
       if (compareHlc(hlc, last) > 0) last = hlc;
     }
-    return new Ledger(options, heads, last);
+    const lastReferenced = await findLastReferenced(options.store, options.keys.officeId, heads);
+    return new Ledger(options, heads, lastReferenced, last);
   }
 
   get officeId(): string {
@@ -327,4 +334,31 @@ export class Ledger {
     this.#queue = run.catch(() => undefined);
     return run;
   }
+}
+
+/** How far back to look for this office's newest link to each other office after a restart. */
+const REFERENCE_SCAN_LIMIT = 256;
+
+/**
+ * Rebuilds which head of each other office this office last linked to, by walking its own chain
+ * back from the head. Offices not found within the limit are simply linked again on the next write.
+ */
+async function findLastReferenced(
+  store: EventStore,
+  officeId: string,
+  heads: ReadonlyMap<string, OfficeHead>,
+): Promise<Map<string, string>> {
+  const found = new Map<string, string>();
+  const others = [...heads.keys()].filter((office) => office !== officeId).length;
+  let cursor = heads.get(officeId)?.id;
+  for (let i = 0; i < REFERENCE_SCAN_LIMIT && cursor && found.size < others; i++) {
+    const event = await store.get(cursor);
+    if (!event) break;
+    const cross = event.officeSeq > 1 ? event.parents.slice(1) : event.parents;
+    for (const parent of (await store.getMany(cross)).values()) {
+      if (!found.has(parent.office)) found.set(parent.office, parent.id);
+    }
+    cursor = event.officeSeq > 1 ? event.parents[0] : undefined;
+  }
+  return found;
 }
