@@ -1,6 +1,6 @@
 # ADR-0007: Hybrid agent runtime
 
-- **Status:** Accepted
+- **Status:** Accepted (amended by [ADR-0017](0017-overseer-deterministic-control-plane-and-fenced-leases.md): wake leases become fenced and expiring across offices)
 - **Date:** 2026-12-30
 - **Deciders:** project maintainers
 
