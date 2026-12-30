@@ -1,6 +1,6 @@
 # ADR-0012: Security posture
 
-- **Status:** Accepted
+- **Status:** Accepted (amended by [ADR-0021](0021-office-trust-enrollment-keys-and-revocation.md): adds office keys, Board keys, encrypted relays and revocation)
 - **Date:** 2026-12-30
 - **Deciders:** project maintainers
 
