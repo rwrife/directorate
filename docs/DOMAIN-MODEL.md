@@ -27,7 +27,19 @@ erDiagram
     COMPANY ||--o{ EVENT : records
     COMPANY ||--o{ APPROVAL : requests
     BUDGET ||--o{ LEDGER_ENTRY : accrues
+    COMPANY ||--o{ OFFICE : "meshes across"
+    OFFICE ||--o{ AGENT : "is home to"
+    OFFICE ||--o{ CAPABILITY : advertises
+    OFFICE ||--o{ LEASE : holds
+    TASK ||--o| PLACEMENT : "placed by"
+    PLACEMENT }o--|| OFFICE : "runs at"
+    BUDGET ||--o{ ALLOWANCE : "carved into"
+    OFFICE ||--o{ ALLOWANCE : "spends from"
+    COMPANY ||--o{ CHECKPOINT : seals
+    COMPANY ||--o{ CONFLICT : "tracks open"
 ```
+
+*Offices, leases, placements, checkpoints, conflicts and allowances come from the roaming design; see [MESH](MESH.md).*
 
 ## Entities
 
@@ -75,6 +87,8 @@ An employee. Source of truth is `agents/<id>.md`; the database holds an index.
 | `tools` | allowlist |
 | `skills` | wiki playbooks |
 | `budget`, `autonomy_override` | optional |
+| `home_office` | office id the agent normally wakes on; changed only by an `agent.rehomed` handoff |
+| `roaming` | optional; if true, any office may wake the agent under a fenced per-wake lease |
 | `status` | see lifecycle below |
 
 **Starter directors:** CEO, CTO, CFO, CISO, CKO.
@@ -91,6 +105,8 @@ An employee. Source of truth is `agents/<id>.md`; the database holds an index.
 | Key fields | `title`, `outcome`, `dod`, `priority`, `sign_off_required` | `title`, `scope`, `dod`, `departments[]`, `gates[]` | `title`, `description`, `dod`, `assignee`, `gates[]`, `due`, `expected_heartbeat` |
 
 Every item has a **definition of done** (`dod`): a list of checkable criteria.
+
+Tasks and initiatives may also carry a `placement` block (`requires`, `prefers`, `avoid`, and a Board-only `pin`) that constrains which office may run them; see [Placement](#placement).
 
 **Task state machine**
 
@@ -203,11 +219,73 @@ A request for a Board decision, created by the policy engine.
 ### Budget and ledger
 
 - **Budget:** `scope` (company, department, goal/initiative, agent), `limit`, `unit` (tokens or currency), `warn_at` (0.8), `pause_at` (1.0), `status` (`ok` &#124; `warning` &#124; `paused`).
-- **Ledger entry:** `agent`, `model`, `tokens_in`, `tokens_out`, `cost_estimate`, `scopes[]`, `event_id`.
+- **Ledger entry:** `agent`, `model`, `tokens_in`, `tokens_out`, `cost_estimate`, `scopes[]`, `office`, `event_id`.
+- **Allowance:** a slice of a budget scope that one office may spend while disconnected: `budget`, `office`, `amount`, `expires`, `spent`. Granted and rebalanced by the CFO under the `allowance` coordination lease. Unused allowance returns on reconnect.
+
+### Office
+
+A machine in the company's mesh. Created by `office.enrolled`, which the Board approves.
+
+| Field | Notes |
+|---|---|
+| `id` | derived from the office's public signing key |
+| `name`, `status` | `enrolled` &#124; `reconcile_first` &#124; `read_only` &#124; `revoked` &#124; `retired` |
+| `keys` | signing and encryption public keys |
+| `capabilities[]` | see [Capability](#capability) |
+| `protocol_version` | for the [protocol floor](MESH.md#11-versioning-and-skew) |
+| `last_seen`, `sync_lag` | local observations, not authoritative |
+
+A company on one machine has exactly one office.
+
+### Capability
+
+A signed, TTL-bound fact an office advertises: OS and architecture, installed tools and runtimes, hardware, network zone or location, data locality (repositories present), **names** of secrets and provider access held (never values), availability, human presence. A stale capability is treated as unknown.
+
+### Placement
+
+The decision about which office runs a task or initiative.
+
+| Field | Notes |
+|---|---|
+| `subject` | task or initiative id |
+| `office` | chosen office |
+| `decided_by` | `board` (pin), an agent (the CEO), or `overseer` (deterministic fallback) |
+| `reason` | why this office; shown in the Placement view |
+| `lease` | the task execution lease granted by the placement |
+
+### Lease
+
+A time-limited, fenced grant of authority over a scope.
+
+| Field | Notes |
+|---|---|
+| `scope` | `agent_wake:<id>`, `task:<id>`, or a coordination role (`placement`, `checkpoint`, `allowance`, `membership`) |
+| `holder` | office id |
+| `epoch` | fencing token; increases whenever the scope changes hands |
+| `ttl`, `granted_at`, `renewed_at` | |
+| `status` | `held` &#124; `expired` &#124; `released` |
+
+Actions taken under a lease cite `(scope, epoch)`.
+
+### Checkpoint
+
+A signed marker after which history is never reordered: `epoch`, `frontier` (head of each office's log), `state_hash`, `trust_list`, `key_epoch`, `signatures[]`. It is `proposed` until co-signed by a quorum, then `final`.
+
+### Conflict
+
+A divergence that rules could not resolve, preserved until someone resolves it.
+
+| Field | Notes |
+|---|---|
+| `kind` | for example `task_status`, `wiki_merge`, `agent_definition`, `lease_claim`, `approval`, `duplicate_hire`, `late_event_rejected` |
+| `subject`, `sides[]` | the entity and the preserved competing versions |
+| `owner` | who resolves it (department head, CKO, hiring director, CFO, or Board) |
+| `status` | `open` &#124; `resolved` &#124; `escalated` |
+| `resolution`, `rationale` | set by `conflict.resolved` |
 
 ### Event
 
-See the [event store](ARCHITECTURE.md#6-event-store-and-projections) for the envelope. Payloads are schema-versioned.
+See the [event store](ARCHITECTURE.md#6-event-store-and-projections) for the envelope. In a mesh each event is also signed by its author office and carries `office`, `office_seq`, `hlc` and `parents`. Payloads are schema-versioned.
 
 ## Initial event catalog
 
@@ -224,6 +302,10 @@ Names are `<entity>.<past-tense-verb>` and are a starting point, not a contract.
 | Governance | `approval.requested`, `approval.resolved`, `policy.denied`, `budget.warning`, `budget.paused`, `budget.raised` |
 | Runtime | `agent.woke`, `agent.slept`, `model.called`, `tool.called`, `tool.denied`, `wake.limit_reached` |
 | Rituals | `standup.compiled`, `retro.completed`, `planning.completed`, `postmortem.completed` |
+| Mesh: membership | `office.enrolled`, `office.revoked`, `office.retired`, `office.capabilities_advertised`, `board_key.enrolled`, `key_epoch.rotated`, `mesh.protocol_floor_raised` |
+| Mesh: coordination | `lease.claimed`, `lease.renewed`, `lease.released`, `lease.expired`, `task.placed`, `task.reassignable`, `agent.rehomed`, `agent.seconded`, `checkpoint.proposed`, `checkpoint.finalized` |
+| Mesh: sync and repair | `sync.completed`, `reconcile.started`, `reconcile.completed`, `event.rejected`, `conflict.opened`, `conflict.resolved`, `conflict.escalated`, `contribution.submitted` |
+| Mesh: workspaces and budget | `workspace.ref_updated`, `artifact.stored`, `repo.committed`, `allowance.granted`, `allowance.returned` |
 
 ## Invariants
 
@@ -235,3 +317,10 @@ Names are `<entity>.<past-tense-verb>` and are a starting point, not a contract.
 6. A published knowledge entry has provenance.
 7. Archiving an agent requires a handoff note and reassigns its open work.
 8. Every state change has a corresponding event; projections hold no state that cannot be rebuilt.
+9. Every event is signed by an office key that is on the trust list at its position in history, and an office's `office_seq` has no gaps.
+10. History at or before a final checkpoint is never reordered.
+11. A task has exactly one effective assignee epoch, so it is never counted `done` twice.
+12. Irreversible external effects (spend, outbound messages, destructive actions) derive authority from a home or task lease, an allowance, or a Board approval, never from a contested coordination lease alone.
+13. After a merge, at most one claim per `(scope, epoch)` is effective; actions under a losing claim are re-validated, and any that conflict are rejected and surfaced as conflicts.
+14. Events from a revoked office outside its revocation frontier are never applied.
+15. Secret values are never written to the ledger; only their names appear in capabilities.
