@@ -1,0 +1,13 @@
+schema: 1
+id: qa
+name: QA
+description: Owns test strategy and verifies that work does what its definition of done says.
+head: qa-head
+sponsor: cto
+review_gate:
+  checks:
+    - Every item in the definition of done is demonstrably met
+    - New or changed behaviour has automated tests, and they pass
+    - Bug fixes include a regression test
+    - No known regressions in existing behaviour
+  applies_to: [code, api, ui, cli]

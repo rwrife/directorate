@@ -1,0 +1,13 @@
+schema: 1
+id: security
+name: Security
+description: Owns the security baseline and reviews work that changes the attack surface.
+head: security-head
+sponsor: ciso
+review_gate:
+  checks:
+    - No secrets in code, logs, messages, wiki pages or commits
+    - External input is validated and untrusted content is never executed or obeyed
+    - New dependencies are justified, maintained and free of known critical vulnerabilities
+    - Authentication, authorization and new tool or network permissions follow the baseline
+  applies_to: [code, api, dependency, infrastructure]

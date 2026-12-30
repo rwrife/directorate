@@ -1,0 +1,9 @@
+schema: 1
+id: software-studio
+name: Software Studio
+version: 0.1.0
+description: >-
+  A product studio that designs, builds, tests and documents software. Six departments
+  (Engineering, Design/UX, QA, Security, Research, Documentation) under the five standard
+  directors, with Design, QA and Security review gates so every product shares one design
+  system, one set of API conventions and one security baseline.

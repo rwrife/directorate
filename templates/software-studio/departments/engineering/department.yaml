@@ -1,0 +1,8 @@
+schema: 1
+id: engineering
+name: Engineering
+description: Designs, builds and maintains the software, its APIs and its infrastructure.
+head: eng-head
+sponsor: cto
+# Engineering owns API and code conventions but is not a gate; QA, Design and Security gate its work.
+review_gate: null

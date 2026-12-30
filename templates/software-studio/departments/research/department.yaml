@@ -1,0 +1,7 @@
+schema: 1
+id: research
+name: Research
+description: Investigates options, prototypes ideas and turns findings into recommendations.
+head: research-head
+sponsor: ceo
+review_gate: null
