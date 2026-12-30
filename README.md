@@ -37,6 +37,7 @@ Real organizations solved coordination, accountability and knowledge-sharing lon
 | **Knowledge probing** | Agents ask via the knowledge base, an expert directory, a department ask board, or direct messages. Answers become candidate knowledge that the CKO curates. |
 | **Governance** | Autonomy dial, approval policies, tiered budgets enforced by the CFO, security review by the CISO, tamper-evident audit log. |
 | **Local-first, provider-agnostic** | Runs on your machine with SQLite and plain files. Any LLM, including local models, via pluggable adapters. |
+| **Roaming** | One company can span several of your machines (**offices**). Work is placed where it makes sense, offices come and go, and a signed, git-like ledger merges itself back together. |
 
 ## How it fits together
 
@@ -77,6 +78,18 @@ flowchart TD
 7. Directors audit completed initiatives; you sign off on goals if configured to.
 8. Retrospectives feed lessons back to the CKO, who curates them into the company wiki.
 
+## Roaming across your machines
+
+A company is not tied to one computer. Each machine you enroll becomes an **office**, and the offices of a company form a **mesh**:
+
+- **Work follows capability.** Tasks can require an OS, a GPU, a repository, a secret that only one machine holds, or you being physically there. The CEO decides among eligible offices; a deterministic fallback places work when the CEO's machine is offline; you can pin work anywhere.
+- **Offices come and go.** Each office keeps working while disconnected, within the leases and budget allowance it already holds. When it reconnects it syncs, re-validates what it did, and any conflicts resolve through a ladder: deterministic rules, then the owning agent (such as the department head or the CKO), then you.
+- **A git-like ledger.** Every office writes its own signed log; the logs cross-link into a DAG and merge deterministically. Markdown stays in git.
+- **The Overseer.** A deterministic, LLM-free control plane runs on every office, above the CEO, handling membership, fenced leases, sync, checkpoints and conflict routing, so the mesh stays coherent even when LLMs or the CEO are unavailable.
+- **No server required.** Offices sync over your LAN, a VPN you already run, or a private git remote, and everything on a relay is end-to-end encrypted.
+
+A company on a single machine is simply a mesh of one. See [MESH](docs/MESH.md) for the full design.
+
 ## What it might look like
 
 > Illustrative only. Command names and output are not final and nothing is implemented yet.
@@ -87,6 +100,8 @@ $ directorate goal set "Ship v1 of the habit tracker with one consistent design 
 $ directorate status
 $ directorate approvals            # hires, spend, risky actions waiting on you
 $ directorate ask "Why did Engineering pick SQLite for the mobile cache?"
+$ directorate office pair          # add another machine to the company
+$ directorate placement why <task> # which office runs a task, and why
 ```
 
 ## Planned technology
@@ -95,6 +110,7 @@ $ directorate ask "Why did Engineering pick SQLite for the mobile cache?"
 - A headless **daemon** with an HTTP + WebSocket API. Every client is a thin client of that API.
 - **Clients**, in delivery order: CLI, TUI, web UI, Electron desktop app, then chat gateways (Slack, Discord, Telegram).
 - **SQLite** via `better-sqlite3` behind storage ports, with `sqlite-vec` for vector search.
+- A **mesh** for roaming: per-office signed event logs merged as a DAG, fenced leases, quorum checkpoints, and sync over LAN, overlay networks or a git remote, end-to-end encrypted.
 - **Markdown** company repo (wiki, agent definitions, standards), automatically versioned with git.
 - **MCP** client/server support, sandboxed tool execution, and a hybrid agent runtime (a native agent loop plus pluggable external workers such as Claude Code, Codex or Copilot CLI).
 - **Vitest** for tests, **Biome** for lint and format.
@@ -107,6 +123,7 @@ See [ARCHITECTURE](docs/ARCHITECTURE.md) for the details and [ADRs](docs/adr/REA
 |---|---|
 | [VISION](docs/VISION.md) | The problem, the idea, goals and non-goals |
 | [ARCHITECTURE](docs/ARCHITECTURE.md) | Components, data flow, storage, security, deployment |
+| [MESH](docs/MESH.md) | Roaming across machines: offices, the Overseer, the ledger, leases, sync, conflicts |
 | [DOMAIN-MODEL](docs/DOMAIN-MODEL.md) | Entities, state machines and the event catalog |
 | [GLOSSARY](docs/GLOSSARY.md) | Shared vocabulary |
 | [ROADMAP](docs/ROADMAP.md) | Phases, MVP scope and open design questions |
