@@ -1,6 +1,8 @@
 # Architecture
 
 > **Status: design.** Nothing here is implemented. Items marked **(proposed)** are suggestions not yet settled by an [ADR](adr/README.md). Open items are tracked in the [roadmap](ROADMAP.md#open-design-questions).
+>
+> **Roaming.** This document mostly describes **one office** (one machine). A company can span several offices; that design is in [MESH](MESH.md) and summarized in [section 17](#17-roaming-multi-office-mesh). Where they differ on single-writer or single-daemon assumptions, MESH wins.
 
 ## 1. Goals and constraints
 
@@ -14,6 +16,7 @@ The architecture serves the [vision](VISION.md). The constraints that shape it m
 | Humans must be able to read, diff and edit the company | Human-meaningful artifacts are plain markdown in a git-versioned company repo. |
 | Any LLM, including local | An LLM provider port with swappable adapters, including a deterministic mock. |
 | Autonomous agents are risky | A policy engine, sandboxing, budgets and an audit log wrap every action. |
+| A company may span several machines that come and go | Every machine is an office with its own replica; writes never need a central coordinator; the ledger merges deterministically ([MESH](MESH.md)). |
 
 ## 2. Principles
 
@@ -21,11 +24,13 @@ The architecture serves the [vision](VISION.md). The constraints that shape it m
 2. **Markdown first.** Wiki, standards, agent definitions, decisions and memos are files a human can open.
 3. **Ports and adapters.** `core` depends on interfaces for storage, LLMs, tools, clock and filesystem.
 4. **Thin clients.** No business rules in any UI.
-5. **One writer per company.** A single daemon process serializes writes for a company. Concurrency is across agents, not across writers of the same state.
+5. **One writer per log.** An office's daemon is the only writer of that office's log and serializes its writes. Concurrency is across agents within an office, and across offices through deterministic merge of their logs ([ADR-0016](adr/0016-per-office-signed-event-dag-with-checkpoints.md)).
 6. **Everything an LLM touches is testable offline** through the mock provider and a virtual clock.
 7. **Least privilege and untrusted-by-default content.**
 
 ## 3. System context
+
+*The diagram shows one office. A mesh is several of these exchanging ledger entries; see [section 17](#17-roaming-multi-office-mesh).*
 
 ```mermaid
 flowchart LR
@@ -137,30 +142,33 @@ Each company is a directory. Human-readable artifacts are git-versioned; runtime
         sandboxes/  cache/
 ```
 
-- **One SQLite database per company** isolates companies from each other and makes backup and deletion simple.
+- **One SQLite database per company per office** isolates companies from each other, makes backup and deletion simple, and in a mesh each one is that office's replica ([ADR-0015](adr/0015-mesh-of-offices-for-roaming.md)).
 - **Agent definitions are markdown** with frontmatter (id, role, tier, department, reports_to, model, tools, skills, budget, autonomy override). The database holds a derived, queryable index of them.
 - **Where agents put their deliverables** (code repositories, documents, datasets) is an open question; a separate per-company `workspaces/` area is **(proposed)**.
 - The daemon commits changes to the company repo automatically, authored as the acting agent, with the originating event id in the commit trailer. Only curated, human-meaningful content is committed; raw chatter lives in the event log.
 
 ## 6. Event store and projections
 
-**Event log.** Table `events` (per company database), append-only:
+**Event log.** Table `events` (per company database, per office), append-only:
 
 | Column | Notes |
 |---|---|
-| `seq` | monotonically increasing integer, the global order |
-| `id` | unique id (ULID or UUIDv7) |
-| `ts` | timestamp from the clock port |
+| `seq` | local insertion order in this office's database |
+| `id` | content hash of the canonical envelope |
+| `office`, `office_seq` | author office and its per-office counter (a company on one machine is a mesh of one) |
+| `hlc` | hybrid logical clock; the global order is `(hlc, office)` |
+| `ts` | wall-clock timestamp from the clock port (informational) |
 | `type` | for example `task.status_changed` |
 | `actor` | agent id, `board`, or `system` |
 | `subject` | id of the entity the event is about |
 | `payload` | JSON validated by a schema in `shared` |
 | `causation_id`, `correlation_id` | link events into chains and per-goal threads |
-| `prev_hash`, `hash` | `hash = sha256(prev_hash ‖ canonical(event))` |
+| `parents[]` | the author's previous entry plus the latest entries it had seen from other offices |
+| `key_epoch`, `sig` | company key epoch for transit encryption; signature by the office key over the canonical envelope |
 
-The hash chain makes edits and deletions detectable ([SECURITY](../SECURITY.md)). It is tamper-evident, not tamper-proof.
+Each office's entries are signed and hash-linked, and offices cross-link their logs into a DAG. That makes edits and deletions detectable ([SECURITY](../SECURITY.md)). It is tamper-evident, not tamper-proof. See [ADR-0016](adr/0016-per-office-signed-event-dag-with-checkpoints.md), which supersedes the single linear chain of ADR-0004.
 
-**Projections.** Current state (tasks, org chart, inboxes, budgets, expert directory, cost dashboards) is derived from events. Projections update in the same transaction as the event append **(proposed)** so reads are consistent, and can be rebuilt from scratch with a single command. Event schemas are versioned; upcasters migrate old events during replay.
+**Projections.** Current state (tasks, org chart, inboxes, budgets, expert directory, cost dashboards) is derived from events. Projections update in the same transaction as the event append **(proposed)** so reads are consistent, and can be rebuilt from scratch with a single command. In a mesh they must also be **rewindable to the last checkpoint**, because a late event from another office can sort before events already applied ([MESH](MESH.md#63-deterministic-merge-and-projections)). Event schemas are versioned; upcasters migrate old events during replay.
 
 **Replay** powers the event-log replay view, drift tests, and debugging ("why did the company do that?").
 
@@ -194,7 +202,7 @@ sequenceDiagram
 ```
 
 - **Triggers:** new message or mention, task assigned or changed, approval resolved, heartbeat or standup timer, knowledge question addressed to the agent.
-- **Scheduler:** event-driven and concurrent, with a configurable concurrency cap. It enforces one active wake per agent (a lease), checks the budget before waking, and applies per-wake limits (max model calls, max tokens, max wall time).
+- **Scheduler:** event-driven and concurrent, with a configurable concurrency cap. It enforces one active wake per agent (a lease; across offices, a fenced and expiring lease held by the agent's home office, see [section 17](#17-roaming-multi-office-mesh)), checks the budget before waking, and applies per-wake limits (max model calls, max tokens, max wall time).
 - **Context assembly** is token-budgeted and ordered: role and charter excerpt, department standards, current tasks and their definitions of done, unread inbox, then retrieved memory (private, department, company, project) via keyword and vector search. What an agent "sees" on a wake is itself an open design area.
 - **Provider routing:** each agent definition names a model, so a CEO can use a large model and workers a cheaper one.
 
@@ -333,6 +341,7 @@ Inputs: the role's tool allowlist, the autonomy level (global with per-departmen
 - **Accounting:** every model call writes a ledger entry (tokens in/out, estimated cost) attributed to all applicable scopes.
 - **Tiers:** warn at 80% (event to the CFO and Board), pause at 100% (agents in scope stop waking except for escalation and approvals), the human can raise the cap.
 - **Pre-check:** the scheduler reserves an estimate before a wake so a single wake cannot blow through a cap.
+- **Across offices:** a disconnected office spends from a per-office **allowance** carved by the CFO; global caps are evaluated on the merged ledger ([ADR-0019](adr/0019-offline-authority-failover-and-budget-allowances.md)).
 
 ### Hiring and offboarding
 
@@ -359,6 +368,7 @@ Sandboxed execution, egress allowlists, secrets in the OS keychain (encrypted-fi
 - **WebSocket** `/v1/events/stream` for live subscriptions by company and topic, resumable from a `seq` cursor.
 - **Schemas** are defined once in `shared` and used for validation, types and generated API docs.
 - **Auth:** bound to localhost by default with a local bearer token stored in the OS keychain (or encrypted file). Remote auth is deferred to server mode.
+- **Mesh resources (proposed):** offices, leases, placements, conflicts, checkpoints and sync status. Clients talk to their own office's API and see its replica; every response can include sync status. Office-to-office sync is a separate, signed and encrypted protocol, not this client API ([MESH](MESH.md#13-sync-and-transports)).
 
 ## 13. Clients
 
@@ -374,12 +384,14 @@ Delivery order: **CLI, TUI, web UI, Electron desktop, chat gateways** (TUI's exa
 
 ## 14. Deployment modes
 
-| | Local (now) | Server (later) |
-|---|---|---|
-| Process | One daemon on the user's machine, started by the CLI or desktop app | Long-running service |
-| Storage | SQLite file per company + markdown/git repo | A different storage adapter (for example Postgres) behind the same ports |
-| Auth | localhost + local token | Real auth (for example OIDC), multi-user Board |
-| Isolation | Per-company database and repo | Same, plus tenant-level isolation |
+| | Local (now) | Roaming mesh (planned) | Server (later) |
+|---|---|---|---|
+| Process | One daemon on the user's machine, started by the CLI or desktop app | One daemon per office, each on a machine the Board owns | Long-running service |
+| Storage | SQLite file per company + markdown/git repo | The same, replicated per office; the ledger merges across offices | A different storage adapter (for example Postgres) behind the same ports |
+| Auth | localhost + local token | Office keys and Board keys; end-to-end encrypted sync | Real auth (for example OIDC), multi-user Board |
+| Isolation | Per-company database and repo | Per-company mesh; offices opt in per company | Same, plus tenant-level isolation |
+
+A single-office local company is a mesh of one, so the roaming design is not a separate mode to migrate to.
 
 Choosing raw `better-sqlite3` instead of an ORM means the storage ports must be designed carefully now; a Postgres adapter is a reimplementation of the ports, not a config switch. Keep ports coarse-grained and query-shaped to make that feasible.
 
@@ -396,14 +408,47 @@ Choosing raw `better-sqlite3` instead of an ORM means the storage ports must be 
 | **Event-log replay tests** | Replay recorded logs through projections to catch drift and migration bugs |
 | **Record/replay** | Record real model calls once (scrubbed of secrets) and replay them in CI |
 | Virtual clock | Time-dependent behavior (heartbeats, standups, timeouts) without waiting |
+| **Network simulator** | Deterministic multi-office runs with partitions, delay, reordering, duplication, drops, mid-sync crashes and clock skew |
+| **Convergence property tests** | For any delivery order of the same entries, every office computes the same projections |
 
 CI never calls a real model API.
 
 ## 16. Key trade-offs and risks
 
-- **Hash-chained log vs. simplicity.** Cheap to add early, painful to retrofit; kept.
+- **Hash-chained log vs. simplicity.** Cheap to add early, painful to retrofit; kept, and extended to per-office signed logs.
+- **Availability vs. consistency in the mesh.** Leases are available under partition and repaired after merge; finality needs a quorum. We accept repair work to keep offices productive ([ADR-0017](adr/0017-overseer-deterministic-control-plane-and-fenced-leases.md)).
+- **Key management.** Office keys, Board keys, key epochs and revocation are real complexity and need careful review.
 - **Raw SQLite vs. ORM.** Less abstraction and dependency, more work to port later. Mitigated by coarse ports and contract tests.
 - **Markdown-first vs. database-first.** Human-friendly and diffable, but concurrent edits and indexing need care. Mitigated by optimistic concurrency per file and a derived index.
 - **Hierarchy vs. throughput.** Directors can bottleneck. Mitigated by skip-level escalation, department autonomy and concurrency.
 - **Coordination cost.** Meetings and reviews spend tokens. Mitigated by caps, budgets and measuring overhead.
 - **Hybrid runtime.** Two runtimes doubles the surface area. Mitigated by the shared port and policy layer.
+
+## 17. Roaming (multi-office mesh)
+
+A company can run on several of the Board's machines. Each machine is an **office** with its own daemon and replica; offices form one **mesh per company**. The full design is in [MESH](MESH.md); this section places it in the architecture.
+
+```mermaid
+flowchart LR
+    subgraph Office["One office"]
+        API["HTTP + WebSocket API"] --> APP["Application services"] --> CORE["Domain (core)"]
+        CORE --> OV["Overseer<br/>pure state machine"]
+        CORE --> LOG[("Own signed log<br/>+ replica of others")]
+        MESH["mesh package<br/>sync, crypto, transports"] <--> LOG
+    end
+    MESH <-->|"LAN, overlay, git relay<br/>(encrypted, signed)"| PEERS["Other offices"]
+```
+
+| Concern | Where it lives | Reference |
+|---|---|---|
+| Overseer: leases, placement fallback, checkpoint proposals, conflict routing | `core`, as a deterministic state machine with no I/O and no LLM | [ADR-0017](adr/0017-overseer-deterministic-control-plane-and-fenced-leases.md) |
+| Ledger: per-office signed logs, HLC ordering, checkpoints | `core` (rules) and `storage-sqlite` (replica store) | [ADR-0016](adr/0016-per-office-signed-event-dag-with-checkpoints.md) |
+| Sync engine, transports (LAN, overlay, git relay), encryption, signing | new `mesh` package (proposed) behind ports | [ADR-0022](adr/0022-sync-transports-workspaces-and-version-skew.md) |
+| Office and Board keys, enrollment, revocation | `mesh` plus the secrets adapter | [ADR-0021](adr/0021-office-trust-enrollment-keys-and-revocation.md) |
+| Placement and capabilities | `core` (rules), `daemon` (capability probes) | [ADR-0018](adr/0018-placement-and-capabilities.md) |
+| Offline authority, failover, allowances | `core` policy engine and scheduler | [ADR-0019](adr/0019-offline-authority-failover-and-budget-allowances.md) |
+| Conflict records and resolution | `core`; resolver agents use normal tools | [ADR-0020](adr/0020-conflict-resolution-ladder.md) |
+
+**The path of a write.** An agent action on an office is policy-checked, then appended as a signed entry to that office's own log with `parents` pointing at what the office had seen, and projected locally. The mesh package later sends it to peers as an encrypted bundle. Receiving offices verify signature, chain, trust list and protocol version, then merge it in `(hlc, office)` order, re-validating against policy, leases and the state machine.
+
+**Portability rules, extended.** No assumption that peers are online together; no wall-clock trust (HLC); no reliance on a central coordinator for correctness; transports sit behind a port so a relay server can be added later without touching the ledger.
