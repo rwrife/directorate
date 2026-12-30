@@ -47,6 +47,7 @@ Consistency is not a hope; it is the output of the organization's structure.
 8. **Cost-aware.** Budgets are enforced at several scopes by the CFO, with graduated responses.
 9. **General-purpose.** Departments are defined in config. Software engineering is the first template, not the only use.
 10. **Safe by default.** Sandboxing, least privilege, untrusted-content handling, approvals and a tamper-evident audit log.
+11. **Roaming.** A company can span several of the user's machines. Work is placed where it makes sense, machines come and go freely, and shared history converges on its own.
 
 ## Who it is for
 
