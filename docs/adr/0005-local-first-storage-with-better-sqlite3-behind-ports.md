@@ -1,6 +1,6 @@
 # ADR-0005: Local-first storage with better-sqlite3 behind ports
 
-- **Status:** Accepted
+- **Status:** Accepted (amended by [ADR-0015](0015-mesh-of-offices-for-roaming.md): one database per company per office)
 - **Date:** 2026-12-30
 - **Deciders:** project maintainers
 
