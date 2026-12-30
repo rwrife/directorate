@@ -2,3 +2,4 @@
 // production code: it depends on vitest.
 export * from './event-store-contract.js';
 export * from './fixtures.js';
+export * from './network.js';

@@ -14,6 +14,8 @@ import type { OfficeKeys } from './keys.js';
 /** Resolves an office's signing key from the trust list. */
 export interface TrustResolver {
   publicKeyFor(office: string): string | undefined;
+  /** Called with every entry right after it is stored, so keys introduced by it can be learned. */
+  observe?(event: SignedEvent): void;
 }
 
 export interface LedgerOptions {
@@ -166,6 +168,7 @@ export class Ledger {
       await this.#store.append(events);
       this.#heads.set(this.officeId, head as OfficeHead);
       for (const [office, id] of otherParents) this.#lastReferenced.set(office, id);
+      for (const event of events) this.#trust.observe?.(event);
       this.#emit(events, 'local');
       return events;
     });
@@ -306,6 +309,7 @@ export class Ledger {
     await this.#store.append([event]);
     this.#heads.set(event.office, { officeSeq: event.officeSeq, id: event.id, hlc: event.hlc });
     this.#hlc.receive(remote);
+    this.#trust.observe?.(event);
     return { status: 'accepted' };
   }
 
