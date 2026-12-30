@@ -1,25 +1,31 @@
 # Roadmap
 
-Directorate is in its **design phase**. This roadmap is a plan, not a promise; phases may be reordered as the design firms up.
+Directorate is in **early development**: the design is written down and Phase 1, the walking skeleton, is built. This roadmap is a plan, not a promise; phases may be reordered as the design firms up.
 
 ## Phases
 
-### Phase 0: Design (current)
+### Phase 0: Design ✅
 
 - Vision, architecture, domain model, glossary, security model and initial ADRs. ✅
 - Roaming design: [MESH](MESH.md) and ADRs 0015 to 0022. ✅
-- Resolve the [open design questions](#open-design-questions) that block Phase 1.
-- Detailed design of the next layer (see [Next design steps](#next-design-steps)).
+- Design work continues alongside the build; see [Next design steps](#next-design-steps) and the [open design questions](#open-design-questions).
 
-### Phase 1: Walking skeleton
+### Phase 1: Walking skeleton ✅
 
-- pnpm + TypeScript monorepo with Biome, Vitest and CI.
-- `shared` (schemas, ids, event envelope **including the mesh fields** `office`, `office_seq`, `hlc`, `parents` and `sig`), `core` ports, `storage-sqlite` event store with per-office signed hash-linked log and rebuildable, rewindable projections.
-- Office key generation and local signing, so a single-machine company is already **a mesh of one**.
-- Deterministic mock LLM provider, virtual clock and the first cut of the network simulator.
-- Daemon with a minimal HTTP/WS API; CLI that creates a company from the `software-studio` template and reads the event stream.
+- pnpm + TypeScript monorepo with Biome, Vitest and CI on Linux and Windows. ✅ (#50)
+- `shared` (schemas, ids, event envelope **including the mesh fields** `office`, `officeSeq`, `hlc`, `parents` and `sig`), `core` ports, `storage-sqlite` event store with per-office signed hash-linked log and rebuildable, rewindable projections. ✅ (#51 to #55)
+- Office key generation and local signing, so a single-machine company is already **a mesh of one**. ✅ (#51, #58)
+- Deterministic mock LLM provider, virtual clock and the first cut of the network simulator, with convergence property tests. ✅ (#51, #55, #56)
+- The `software-studio` template and company definition loading. ✅ (#57)
+- Daemon with a minimal HTTP/WS API; CLI that creates a company from the `software-studio` template and reads the event stream. ✅ (#58, #59)
 
-### Phase 2: Org and agent runtime
+Deferred from Phase 1 to the phase that needs them:
+
+- Automatic git commits of the company repo ([ADR-0006](adr/0006-markdown-company-repo-versioned-with-git.md)): Phase 2, alongside loading agents from the repo.
+- Office key in the OS keychain (today a file readable only by the user): Phase 7, with the rest of key management.
+- Record/replay provider: Phase 6, with the first real provider.
+
+### Phase 2: Org and agent runtime (next)
 
 - Load departments and agent definitions from the company repo; derived index.
 - Native agent loop, context assembly, wake cycle, scheduler with concurrency cap and leases.
@@ -86,8 +92,8 @@ The remaining design work, in the order we plan to tackle it:
 
 1. **Agent loop and context assembly:** what an agent sees on each wake, token budgeting, retrieval strategy, planning and reflection.
 2. **Policy and gate language:** how review gates, approval rules and CISO policies are expressed in config.
-3. **Event schemas and API contract:** concrete payloads, versioning and the first set of endpoints.
-4. **Company template format:** structure, parameters, distribution and the `software-studio` content.
+3. **Event schemas and API contract:** concrete payloads, versioning and the first set of endpoints. *Started:* the Phase 1 envelope, company events and `/v1` endpoints are in `packages/shared`; each phase extends them.
+4. **Company template format:** structure, parameters, distribution and the `software-studio` content. *Done for v1 of the format:* see [templates/README.md](../templates/README.md); parameters and distribution remain open.
 5. **Communication protocols:** meetings, memos/RFCs, standups and retros in detail.
 6. **Workspaces and deliverables:** where agents produce real artifacts and how they relate to the company repo.
 7. **UX design:** CLI grammar, TUI and web information architecture, approvals experience.
@@ -128,8 +134,8 @@ These are open on purpose. Raise answers or alternatives in issues and discussio
 17. What is the **web UI framework** and how are shared types and API clients generated?
 18. How does the **daemon auth** model work for Electron and for gateways, and how is the API versioned?
 19. **Real time vs. simulated time:** do companies have business hours or pacing, and how does the virtual clock extend beyond tests?
-20. What is the **template format** and how are templates shared?
-21. Naming: the CLI binary (`directorate`, a short alias?) and the daemon (`directoratd`).
+20. What is the **template format** and how are templates shared? *The format is settled for now ([templates/README.md](../templates/README.md)); sharing and distribution are still open.*
+21. Naming: the CLI binary (`directorate`, a short alias?) and the daemon (`directoratd`). *Phase 1 ships `directorate` and `directoratd`; a short alias is still open.*
 
 **Roaming (mesh)** (detail in [MESH](MESH.md#17-open-questions))
 

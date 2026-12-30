@@ -115,7 +115,7 @@ docs/
 - `core` imports only `shared`. It never imports a database, vendor SDK, filesystem or UI.
 - Adapters (`storage-sqlite`, `providers`, `tools`, `runtime`) depend on `core` and `shared`, never on each other except through `core` ports.
 - Only `daemon` wires concrete adapters together.
-- Apps never import `core`. They use the API and `shared` types.
+- Apps never import `core`. They use the API and `shared` types. (The CLI depends on the `daemon` package only to find and spawn `directoratd`; it never imports its code.)
 
 ## 5. The company repo and state
 
@@ -369,6 +369,23 @@ Sandboxed execution, egress allowlists, secrets in the OS keychain (encrypted-fi
 - **Schemas** are defined once in `shared` and used for validation, types and generated API docs.
 - **Auth:** bound to localhost by default with a local bearer token stored in the OS keychain (or encrypted file). Remote auth is deferred to server mode.
 - **Mesh resources (proposed):** offices, leases, placements, conflicts, checkpoints and sync status. Clients talk to their own office's API and see its replica; every response can include sync status. Office-to-office sync is a separate, signed and encrypted protocol, not this client API ([MESH](MESH.md#13-sync-and-transports)).
+
+**Implemented in Phase 1** (contract in `packages/shared/src/api.ts`):
+
+| Method and path | Purpose |
+|---|---|
+| `GET /v1/health` | Liveness, version and office id. The only route that needs no token. |
+| `GET /v1/office` | This office's id, name and public key. |
+| `GET /v1/templates` | Available company templates. |
+| `GET`, `POST /v1/companies` | List companies; create one from a template. |
+| `GET`, `PATCH /v1/companies/:slug` | Company detail (offices, departments, agents); change the autonomy level. |
+| `GET /v1/companies/:slug/events?after&limit` | Page through this office's copy of the ledger by local `seq`. |
+| `POST /v1/daemon/shutdown` | Stop the daemon gracefully. |
+| WS `/v1/events/stream?company&after` | Backlog after the cursor, a `caught_up` marker, then live events. |
+
+- Success bodies are `{ data }`; mutations add the `events` they produced. Errors are `{ error: { code, message, details } }` with a stable `code`.
+- The daemon listens on loopback only (default port 7357). It generates a fresh bearer token at each start and writes it, with the URL and pid, to `daemon.json` in the home folder (readable only by the user); keychain storage comes later. Requests must also carry an allowed `Host` header (a DNS-rebinding guard), and WebSocket upgrades from a browser must come from a local origin.
+- `POST` and `PATCH` accept an `Idempotency-Key`: a retry with the same key and body replays the first response, and the same key with a different body is a `409`.
 
 ## 13. Clients
 
