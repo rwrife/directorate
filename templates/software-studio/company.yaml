@@ -1,0 +1,19 @@
+schema: 1
+
+# supervised | balanced | autonomous. Balanced asks the Board before consequential actions:
+# hires, standards changes, spending above budget and anything irreversible.
+autonomy: balanced
+
+# Models are <provider>/<model>. The mock provider runs everything offline with scripted replies;
+# point these at a real provider when one is configured.
+models:
+  default: mock/scripted
+  directors: mock/scripted
+
+budget:
+  tokens_per_month: 5000000
+  warn_at: 0.8
+  pause_at: 1.0
+
+concurrency:
+  max_active_agents: 4

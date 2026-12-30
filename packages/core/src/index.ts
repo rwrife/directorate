@@ -1,5 +1,6 @@
 export * from './clock.js';
 export * from './company.js';
+export * from './company-definition.js';
 export * from './event-store.js';
 export * from './events.js';
 export * from './hlc.js';

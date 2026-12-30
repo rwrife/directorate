@@ -1,0 +1,13 @@
+schema: 1
+id: design-ux
+name: Design/UX
+description: Owns the design system and the user experience of every product.
+head: design-head
+sponsor: cto
+review_gate:
+  checks:
+    - Uses design system components and tokens; no one-off colours, spacing or type styles
+    - Follows the interaction patterns in the standards (navigation, forms, empty and error states)
+    - Meets the accessibility baseline
+    - Copy follows the voice and tone guide
+  applies_to: [ui, cli, docs-site]
