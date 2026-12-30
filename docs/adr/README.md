@@ -18,3 +18,16 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by ADR-N
 | ADR | Title | Status |
 |---|---|---|
 | [0001](0001-record-architecture-decisions.md) | Record architecture decisions | Accepted |
+| [0002](0002-typescript-monorepo-with-pnpm.md) | TypeScript monorepo managed with pnpm | Accepted |
+| [0003](0003-headless-daemon-with-http-and-websocket-api.md) | Headless daemon with an HTTP and WebSocket API | Accepted |
+| [0004](0004-event-log-as-source-of-truth.md) | Append-only, hash-chained event log as the source of truth | Accepted |
+| [0005](0005-local-first-storage-with-better-sqlite3-behind-ports.md) | Local-first storage with better-sqlite3 behind ports | Accepted |
+| [0006](0006-markdown-company-repo-versioned-with-git.md) | Markdown company repo versioned with git | Accepted |
+| [0007](0007-hybrid-agent-runtime.md) | Hybrid agent runtime | Accepted |
+| [0008](0008-three-tier-organization-with-director-only-hiring.md) | Three-tier organization with director-only hiring | Accepted |
+| [0009](0009-work-model-and-completion-guarantees.md) | Work model and completion guarantees | Accepted |
+| [0010](0010-provider-agnostic-llm-adapters-and-deterministic-testing.md) | Provider-agnostic LLM adapters and deterministic testing | Accepted |
+| [0011](0011-layered-memory-with-cko-curated-knowledge.md) | Layered memory with CKO-curated knowledge | Accepted |
+| [0012](0012-security-posture.md) | Security posture | Accepted |
+| [0013](0013-governance-autonomy-approvals-and-budgets.md) | Governance: autonomy dial, approvals and budgets | Accepted |
+| [0014](0014-tooling-biome-vitest-conventional-commits.md) | Tooling: Biome, Vitest and Conventional Commits | Accepted |
