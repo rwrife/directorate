@@ -1,0 +1,11 @@
+{
+  "//": "Typechecks every package's sources and tests against each other's sources. Builds use tsconfig.build.json.",
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "paths": {
+      "@directorate/*": ["./packages/*/src/index.ts"]
+    }
+  },
+  "include": ["packages/*/src", "apps/*/src", "vitest.config.ts"]
+}
