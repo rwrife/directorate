@@ -6,5 +6,6 @@ export * from './hlc.js';
 export * from './key-directory.js';
 export * from './keys.js';
 export * from './ledger.js';
+export * from './llm.js';
 export * from './memory-event-store.js';
 export * from './projection.js';
