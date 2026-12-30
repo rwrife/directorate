@@ -1,6 +1,6 @@
 # ADR-0013: Governance: autonomy dial, approvals and budgets
 
-- **Status:** Accepted
+- **Status:** Accepted (amended by [ADR-0019](0019-offline-authority-failover-and-budget-allowances.md): per-office budget allowances)
 - **Date:** 2026-12-30
 - **Deciders:** project maintainers
 
