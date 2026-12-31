@@ -52,19 +52,164 @@ describe('the demo model', () => {
     });
     expect(done.message).toEqual({ content: 'Done.', toolCalls: [] });
 
-    // Work wakes end quietly: the demo model cannot do work.
-    const work = await provider.complete(
-      request(
-        'You were woken because there is work for you: you were assigned a task (@eng-head at 2026-01-01T00:00Z).',
-      ),
-    );
-    expect(work.message.toolCalls).toEqual([]);
-    expect(work.message.content).toContain(
-      'dev has work, but the offline demo model cannot do it.',
-    );
-
     const text = await provider.complete({ ...request('Hi'), tools: [] });
     expect(text.message.toolCalls).toEqual([]);
     expect(text.message.content).toContain('offline demo model');
+  });
+});
+
+const ORG = `# Organization
+
+- @ceo: Chief Executive (ceo, directors)
+- @cto: Chief Technology Officer (cto, directors)
+- @design-head: Head of Design (design-head, heads #design)
+- @eng-head: Head of Engineering (eng-head, heads #eng)
+- @intern: Intern (software-engineer, #eng) [paused]
+- @dev: Developer, Platform (software-engineer, #eng)
+- @qa: Tester (qa, #eng)`;
+
+const id = (prefix: string) => `${prefix}_${'0'.repeat(26)}`;
+const PREFIX: Record<string, string> = { goal: 'gol', initiative: 'ini', task: 'tsk' };
+
+/** A work wake as the runtime's context shows it, for `handle`, with `tools`. */
+function workWake(handle: string, reason: string, card: string, tools: string[]): ModelRequest {
+  const org = ORG.replace(new RegExp(`^(- @${handle}: .*\\))$`, 'm'), '$1 (you)');
+  const kind = card.split(' ')[0]?.toLowerCase() as string;
+  return {
+    model: 'mock/scripted',
+    messages: [
+      { role: 'system', content: `You are @${handle}.\n\n${org}\n\n# How you work` },
+      {
+        role: 'user',
+        content: `You were woken because there is work for you: ${reason} (@ceo at 2026-01-01T00:00Z).\n\n<work id="${id(PREFIX[kind] as string)}" kind="${kind}">\n${card}\n</work>\n\nWhat to do: it.`,
+      },
+    ],
+    metadata: { agent: handle, purpose: 'wake' },
+    tools: tools.map((name) => ({ name, description: name, parameters: { type: 'object' } })),
+  };
+}
+
+const callsOf = async (req: ModelRequest) =>
+  (await createDemoProvider().complete(req)).message.toolCalls.map((c) => ({
+    name: c.name,
+    arguments: c.arguments,
+  }));
+
+describe('the demo model at work', () => {
+  it('plans a goal for the head of the largest department', async () => {
+    const card = [
+      'Goal "Ship the beta" (open, priority high)',
+      'Outcome: Customers can sign up.',
+      'Note: by email.',
+      'Definition of done:',
+      '- Sign-up works',
+      '- Support knows',
+      'Initiatives (0):',
+      '- none yet',
+    ].join('\n');
+    const calls = await callsOf(
+      workWake('ceo', 'the Board set a goal for you to deliver', card, ['goal.plan']),
+    );
+    expect(calls).toEqual([
+      {
+        name: 'goal.plan',
+        arguments: {
+          goal: id('gol'),
+          initiatives: [
+            {
+              title: 'Ship the beta',
+              scope: 'Customers can sign up.\nNote: by email.',
+              dod: ['Sign-up works', 'Support knows'],
+              owner: '@eng-head',
+            },
+          ],
+        },
+      },
+    ]);
+  });
+
+  it('assigns an initiative to the first active member of its department', async () => {
+    const card = [
+      'Initiative "Ship the beta" (open)',
+      `Goal: ${id('gol')} "Ship the beta". Owner: @eng-head.`,
+      'Scope: Customers can sign up.',
+      'Definition of done:',
+      '- Sign-up works',
+      'Tasks (0):',
+      '- none yet',
+    ].join('\n');
+    const calls = await callsOf(
+      workWake('eng-head', 'you were made the owner of an initiative', card, ['task.assign']),
+    );
+    expect(calls).toEqual([
+      {
+        name: 'task.assign',
+        arguments: {
+          initiative: id('ini'),
+          title: 'Ship the beta',
+          description: 'Customers can sign up.',
+          dod: ['Sign-up works'],
+          assignee: '@dev',
+        },
+      },
+    ]);
+  });
+
+  it('starts a ready task and submits a placeholder, then reviews and audits', async () => {
+    const task = (status: string) =>
+      [
+        `Task "Ship the beta" (${status})`,
+        'Description: Customers can sign up.',
+        'Definition of done:',
+        '- Sign-up works',
+      ].join('\n');
+    const tools = ['task.update', 'review.request'];
+    const assigned = await callsOf(
+      workWake('dev', 'you were assigned a task', task('ready'), tools),
+    );
+    expect(assigned.map((c) => c.name)).toEqual(['task.update', 'review.request']);
+    expect(assigned[1]?.arguments).toMatchObject({
+      task: id('tsk'),
+      result: expect.stringContaining('no real work was done'),
+    });
+    const fixing = await callsOf(
+      workWake(
+        'dev',
+        'a reviewer requested changes to your task',
+        task('changes requested, round 1'),
+        tools,
+      ),
+    );
+    expect(fixing.map((c) => c.name)).toEqual(['review.request']);
+
+    const review = await callsOf(
+      workWake('eng-head', 'a task was submitted for your review', task('in review, round 1'), [
+        'review.submit',
+      ]),
+    );
+    expect(review).toEqual([
+      { name: 'review.submit', arguments: { task: id('tsk'), verdict: 'passed', findings: [] } },
+    ]);
+    const audit = await callsOf(
+      workWake(
+        'cto',
+        'every task of an initiative is finished, so it needs your audit',
+        'Initiative "Ship the beta" (in review)',
+        ['work.audit'],
+      ),
+    );
+    expect(audit).toMatchObject([
+      { name: 'work.audit', arguments: { item: id('ini'), verdict: 'passed' } },
+    ]);
+  });
+
+  it('says so instead of acting without the tools for the step', async () => {
+    const reply = await createDemoProvider().complete(
+      workWake('dev', 'you were assigned a task', 'Task "Ship the beta" (ready)', ['task.update']),
+    );
+    expect(reply.message.toolCalls).toEqual([]);
+    expect(reply.message.content).toContain(
+      'dev has work, but the offline demo model cannot do this step.',
+    );
   });
 });

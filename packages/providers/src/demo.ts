@@ -1,25 +1,26 @@
 import type { ModelRequest } from '@directorate/core';
+import { demoWork } from './demo-work.js';
 import { MockProvider, type MockReplySpec, type MockRule } from './mock.js';
 
 /**
  * The offline demo model, `mock/scripted`, which new companies use until a real provider is
  * configured. Every agent answers whoever messaged it with a short scripted note; replies mention
- * no one, so they wake no one. Work wakes end without acting: the demo model cannot do work.
+ * no one, so they wake no one. Work wakes take the next step on the work with placeholder content
+ * (see demo-work.ts), so a goal goes from plan to audit offline.
  */
 
 /** The first line of a wake's user message (see the runtime's context assembly). */
 const WOKEN_BY =
   /^You were woken because (\S+) (sent you a direct message|mentioned you) \(message ([0-9a-f]+) in (.+)\):$/m;
-const WORK_WAKE = /^You were woken because there is work for you: /m;
 
 export function demoReply(request: ModelRequest): MockReplySpec {
   const last = request.messages.at(-1);
   // After a tool result the wake is done.
   if (last?.role !== 'user') return 'Done.';
   const agent = request.metadata?.agent ?? 'an agent';
-  if (WORK_WAKE.test(last.content)) {
-    return `${agent} has work, but the offline demo model cannot do it. Configure a model provider in config.yaml in your Directorate home.`;
-  }
+  const work = demoWork(request, last.content);
+  if (typeof work === 'string') return work;
+  if (work) return { toolCalls: work };
   const body = [
     `This is ${agent}, answering with the offline demo model, so this reply is scripted.`,
     'Configure a model provider in config.yaml in your Directorate home to put me to work.',
