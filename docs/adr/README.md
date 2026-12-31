@@ -37,8 +37,8 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by ADR-N
 | [0018](0018-placement-and-capabilities.md) | Placement and capabilities | Accepted |
 | [0019](0019-offline-authority-failover-and-budget-allowances.md) | Offline authority, failover and budget allowances | Accepted |
 | [0020](0020-conflict-resolution-ladder.md) | Conflict resolution ladder | Accepted (amended by 0026, 0029) |
-| [0021](0021-office-trust-enrollment-keys-and-revocation.md) | Office trust: enrollment, keys and revocation | Accepted (amended by 0029) |
-| [0022](0022-sync-transports-workspaces-and-version-skew.md) | Sync, transports, workspaces and version skew | Accepted |
+| [0021](0021-office-trust-enrollment-keys-and-revocation.md) | Office trust: enrollment, keys and revocation | Accepted (amended by 0029, 0030) |
+| [0022](0022-sync-transports-workspaces-and-version-skew.md) | Sync, transports, workspaces and version skew | Accepted (amended by 0030) |
 | [0023](0023-native-agent-loop-org-records-and-messaging.md) | Native agent loop, org records and messaging | Accepted |
 | [0024](0024-openai-compatible-provider-and-install-config.md) | OpenAI-compatible provider and install configuration | Accepted |
 | [0025](0025-work-engine-goals-tasks-review-gates-and-stalls.md) | Work engine: goals, tasks, review gates and stalls | Accepted |
@@ -46,3 +46,4 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by ADR-N
 | [0027](0027-governance-policy-approvals-budgets-and-hiring.md) | Governance: policy, approvals, budgets and hiring | Accepted |
 | [0028](0028-v0-1-release-real-providers-scenario-and-packaging.md) | The v0.1 release: real providers, the scenario and packaging | Accepted |
 | [0029](0029-roaming-part-1-sync-pairing-company-files-and-home-offices.md) | Roaming, part 1: sync, pairing, company files and home offices | Accepted |
+| [0030](0030-roaming-part-2-trust-between-offices.md) | Roaming, part 2: trust between offices | Accepted |

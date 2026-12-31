@@ -84,12 +84,12 @@ flowchart TB
 ### Keys
 
 - **Office key.** Each office generates an Ed25519 signing keypair on first run and keeps the private key in the OS keychain (encrypted-file fallback). The office id is derived from the public key. Every event the office writes is signed with it.
-- **Board key.** Each device the Board uses holds its **own Board key**. Board approvals are signed with it and are valid from any office. A new Board device is enrolled with approval from an existing Board device.
-- **Company data key.** Events and blobs in transit through relays are encrypted under a symmetric company key per **key epoch**. It is delivered to each enrolled office wrapped to that office's public key, and rotated when an office is revoked.
+- **Board key.** Each device the Board uses holds its **own Board key**, bound to the office that device runs. Board approvals are signed with it and recorded by that office. A new Board device is enrolled with approval from an existing Board device, and a server never needs one ([ADR-0030](adr/0030-roaming-part-2-trust-between-offices.md)).
+- **Company data key.** Events and blobs in transit through relays are encrypted under a symmetric company key per **key epoch**. It is delivered to each enrolled office wrapped to that office's public key, and rotated when an office is revoked. Direct sync does not use it: each request is sealed to the receiving office's own box key ({A}).
 
 ### Trust list
 
-The set of enrolled office keys and Board keys is **derived from the ledger** (`office.enrolled`, `office.revoked`, `board_key.enrolled`) and sealed by checkpoints. An entry from a key not on the trust list at its position in history is rejected.
+The set of enrolled office keys and Board keys is **derived from the ledger** (`office.enrolled`, `office.revoked`, `board.enrolled`, `board.revoked`). An entry from a key not on the trust list in its causal past is rejected ([ADR-0030](adr/0030-roaming-part-2-trust-between-offices.md)).
 
 ### Enrolling an office
 
@@ -115,11 +115,10 @@ The pairing code is high-entropy (256 bits), single-use and short-lived. Both si
 
 A lost laptop or suspected compromise:
 
-1. A Board key signs `office.revoked`, which records a **revocation frontier** (a causal cut of the DAG, not a timestamp, because an offline office can backdate).
-2. A checkpoint seals the cut.
-3. Events from that office that are **not within the frontier** are rejected, whatever HLC they carry. Events within the frontier are kept but **flagged for review**.
-4. The company key rotates to a new epoch that excludes the revoked office.
-5. The CISO runs a **secrets-rotation checklist**: provider keys, git remote credentials and any secrets the office advertised holding.
+1. A Board key signs `office.revoked`. Its **revocation frontier** is its causal past: the revoked office's entries that the revoking device had seen. It is a causal cut of the DAG, not a timestamp, because an offline office can backdate ([ADR-0030](adr/0030-roaming-part-2-trust-between-offices.md)).
+2. Events from that office that are **not within the frontier** are void, whatever HLC they carry. Events within the frontier keep their effect.
+3. Direct sync is sealed to each receiving office, so the revoked office cannot read the others' traffic. The company key, which the git relay uses, rotates to a new epoch that excludes the revoked office.
+4. The CISO runs a **secrets-rotation checklist**: provider keys, git remote credentials and any secrets the office advertised holding.
 
 See [SECURITY](../SECURITY.md) for the threat model.
 
@@ -171,6 +170,8 @@ Current state is a deterministic fold over the merged DAG in `(hlc, office id)` 
 - **Validation happens at apply time.** Each event is checked against policy, the trust list, lease fencing, the task state machine and budget allowances in the state it reaches. An event that is invalid in that state stays in the ledger (history is never edited) but is marked `rejected` in projections, and a [conflict record](#10-conflicts) is opened where a person or agent should look at it.
 
 ### 6.4 Checkpoints and finality
+
+> **Not built yet.** [ADR-0030](adr/0030-roaming-part-2-trust-between-offices.md) found that quorum checkpoints are safe against a faulty office only if every two quorums share an honest office, and that deciding settled history needs the offices to agree on membership. Both wait for a later part. Until then a late entry can rewind the projection without a bound, and reconcile-first replays unsynced entries among the rest.
 
 A **checkpoint** is a signed record of: its epoch number, the **frontier** (head of each office's log), a hash of the projected state, the trust list and the key epoch.
 
@@ -397,7 +398,7 @@ Resolved conflicts feed the CKO as lessons. Open conflicts show in the conflict 
 Machines will not upgrade at the same time.
 
 - Every office advertises its **protocol and event-schema versions** in the sync handshake.
-- The ledger carries a **protocol floor**: the minimum version the mesh requires. Raising it is a deliberate act, taken only once all enrolled offices support it.
+- The ledger carries a **protocol floor**: the minimum version the mesh requires. Raising it is a deliberate act, taken only once all enrolled offices support it. Each entry is judged by the floor in its causal past ([ADR-0030](adr/0030-roaming-part-2-trust-between-offices.md)).
 - An office **below** the floor is **read-only and "reconcile first"**: it can pull and read but cannot write or hold leases until upgraded.
 - Offices **above** the floor keep working with the common subset. New event types and behaviors are gated behind the floor, so older offices are never handed events they cannot understand.
 - Event schemas are versioned with upcasters, as in [ARCHITECTURE](ARCHITECTURE.md#6-event-store-and-projections).
@@ -490,7 +491,7 @@ A mesh is only trustworthy if its failure modes are testable offline, so the tes
 - **Whole-mesh scenario tests:** scripted multi-office company runs (the failure walkthroughs above) with assertions on the merged ledger.
 - **Invariant checks** run on every simulated trace:
   1. No entry is accepted without a valid signature from a trusted key.
-  2. History at or before a final checkpoint never changes.
+  2. History at or before a final checkpoint never changes (once checkpoints exist).
   3. A task is never counted `done` twice.
   4. Spend never exceeds allowances plus in-flight reservations.
   5. After a merge, at most one claim per `(scope, epoch)` is effective.
@@ -501,7 +502,7 @@ A mesh is only trustworthy if its failure modes are testable offline, so the tes
 
 These continue the numbering in the [ROADMAP](ROADMAP.md#open-design-questions).
 
-22. **Checkpoint quorum.** Is a majority of enrolled, non-retired offices right? What does "retired" mean, and how does the Board retire an office that is gone for good? With two offices, finality pauses during any partition; is that acceptable?
+22. **Checkpoint quorum.** Is a majority of enrolled, non-retired offices right? What does "retired" mean, and how does the Board retire an office that is gone for good? With two offices, finality pauses during any partition; is that acceptable? [ADR-0030](adr/0030-roaming-part-2-trust-between-offices.md) defers checkpoints; its alternatives explain why.
 23. **Lease TTLs and clock tolerance.** Default lease lengths, renewal cadence and the HLC future-drift tolerance.
 24. **Duplicate work.** Is the "contribution reviewed by the department head" rule right, or should some work kinds be discarded automatically?
 25. **Honest events from a revoked office.** Entries a lost laptop wrote before revocation but never synced are rejected. Is there a review-and-readmit path if the laptop is found?
