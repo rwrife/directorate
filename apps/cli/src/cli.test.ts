@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type RunningDaemon, silentLogger, startDaemon } from '@directorate/daemon';
@@ -193,6 +193,141 @@ describe('daemon commands', () => {
     };
     expect((await cli(['daemon', 'start', '--no-agents'], { spawnDaemon })).code).toBe(0);
     expect(spawned).toEqual([{ args: ['--home', home, '--no-agents'], detached: false }]);
+  });
+});
+
+describe('provider commands', () => {
+  const config = () => readFile(join(home, 'config.yaml'), 'utf8');
+
+  it('adds, lists and removes providers in config.yaml without a daemon', async () => {
+    const empty = await cli(['provider', 'list']);
+    expect(empty.code).toBe(0);
+    expect(empty.stdout).toMatch(/^mock\s+built-in\s+\(offline demo\)\s+-\s+-$/m);
+    expect(empty.stdout).toContain('The daemon is not running');
+
+    const added = await cli([
+      'provider',
+      'add',
+      'local',
+      '--base-url',
+      'http://127.0.0.1:11434/v1',
+      '--api-key-env',
+      'TEST_LOCAL_KEY',
+      '--requests-per-minute',
+      '30',
+    ]);
+    expect(added.code).toBe(0);
+    expect(added.stdout).toContain('Added provider local (http://127.0.0.1:11434/v1) in ');
+    expect(added.stdout).toContain(
+      'Set TEST_LOCAL_KEY in the environment you start the daemon from',
+    );
+    expect(await config()).toBe(
+      'schema: 1\nproviders:\n  local:\n    kind: openai-compatible\n    base_url: http://127.0.0.1:11434/v1\n    api_key_env: TEST_LOCAL_KEY\n    requests_per_minute: 30\n',
+    );
+    expect((await cli(['provider', 'list'])).stdout).toMatch(
+      /^local\s+openai-compatible\s+http:\/\/127\.0\.0\.1:11434\/v1\s+TEST_LOCAL_KEY \(not set\)\s+30$/m,
+    );
+    expect((await cli(['provider', 'list'], { env: { TEST_LOCAL_KEY: 'sk-1' } })).stdout).toContain(
+      'TEST_LOCAL_KEY (set)',
+    );
+
+    // Comments and other providers are kept; adding again updates.
+    await writeFile(join(home, 'config.yaml'), `# My providers\n${await config()}`);
+    const updated = await cli([
+      'provider',
+      'add',
+      'local',
+      '--base-url',
+      'http://127.0.0.1:1234/v1',
+    ]);
+    expect(updated.stdout).toContain('Updated provider local');
+    await cli(['provider', 'add', 'other', '--base-url', 'https://api.example.test/v1']);
+    expect(await config()).toBe(
+      '# My providers\nschema: 1\nproviders:\n  local:\n    kind: openai-compatible\n    base_url: http://127.0.0.1:1234/v1\n  other:\n    kind: openai-compatible\n    base_url: https://api.example.test/v1\n',
+    );
+
+    const builtIn = await cli(['provider', 'add', 'mock', '--base-url', 'http://x.test/v1']);
+    expect(builtIn).toMatchObject({ code: 1 });
+    expect(builtIn.stderr).toContain(
+      'Cannot add provider "mock": providers.mock: This provider is built in',
+    );
+    expect((await cli(['provider', 'add', 'x', '--base-url', 'ftp://x.test'])).stderr).toContain(
+      'Expected an http or https URL',
+    );
+    expect((await cli(['provider', 'add', 'x'])).code).toBe(2);
+    expect(
+      (
+        await cli([
+          'provider',
+          'add',
+          'x',
+          '--base-url',
+          'http://x.test',
+          '--requests-per-minute',
+          'lots',
+        ])
+      ).code,
+    ).toBe(2);
+
+    expect((await cli(['provider', 'remove', 'other'])).stdout).toContain('Removed provider other');
+    await cli(['provider', 'remove', 'local']);
+    expect(await config()).toBe('# My providers\nschema: 1\n');
+    const missing = await cli(['provider', 'remove', 'local']);
+    expect(missing.code).toBe(1);
+    expect(missing.stderr).toContain('There is no provider "local"');
+  });
+
+  it('has the daemon reload providers, tests them, and sets company models', async () => {
+    await startInProcess();
+    const added = await cli([
+      'provider',
+      'add',
+      'local',
+      '--base-url',
+      'http://127.0.0.1:9/v1',
+      '--api-key-env',
+      'TEST_LOCAL_KEY_UNSET',
+    ]);
+    expect(added.stdout).toContain(
+      'The daemon loaded it, but TEST_LOCAL_KEY_UNSET is not set in its environment',
+    );
+    const listed = await cli(['provider', 'list']);
+    expect(listed.stdout).toMatch(
+      /^local\s+openai-compatible\s+\S+\s+TEST_LOCAL_KEY_UNSET \(not set\)/m,
+    );
+    expect(listed.stdout).not.toContain('not running');
+
+    const tested = await cli(['provider', 'test', 'mock', '--model', 'scripted']);
+    expect(tested.code).toBe(0);
+    expect(tested.stdout).toMatch(/^mock\/scripted answered in [\d,]+ ms: ".+"$/m);
+    const failed = await cli(['provider', 'test', 'local', '--model', 'tiny']);
+    expect(failed.code).toBe(1);
+    expect(failed.stderr).toBe(
+      "error: local/tiny failed: TEST_LOCAL_KEY_UNSET is not set in the daemon's environment; set it and restart the daemon\n",
+    );
+    expect((await cli(['provider', 'test', 'local'])).code).toBe(2);
+
+    await cli(['company', 'create', 'Acme']);
+    expect((await cli(['company', 'model', 'acme', 'local/tiny'])).stdout).toBe(
+      "Acme's agents now use local/tiny\n",
+    );
+    expect(
+      (await cli(['company', 'model', 'acme', 'mock/scripted', '--agent', 'ceo'])).stdout,
+    ).toBe('@ceo now uses mock/scripted\n');
+    expect((await cli(['company', 'model', 'acme', 'local/tiny'])).stdout).toBe(
+      "Acme's agents already used local/tiny\nKeeping their own model: @ceo (mock/scripted)\n",
+    );
+    expect(
+      (await cli(['company', 'model', 'acme', 'mock/scripted', '--tier', 'heads'])).stdout,
+    ).toBe('The heads now use mock/scripted\n');
+    expect((await cli(['company', 'model', 'acme', 'x/y', '--tier', 'interns'])).code).toBe(2);
+    const unknown = await cli(['company', 'model', 'acme', 'nope/x']);
+    expect(unknown.code).toBe(1);
+    expect(unknown.stderr).toContain('This daemon has no provider "nope"');
+
+    expect((await cli(['provider', 'remove', 'local'])).stdout).toContain(
+      'The daemon has dropped it.',
+    );
   });
 });
 

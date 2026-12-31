@@ -37,9 +37,12 @@ import {
   type PageDetail,
   type PageSummary,
   type PolicyRuleInfo,
+  type ProvidersResponse,
+  type ProviderTestResult,
   type QuestionDetail,
   type QuestionSummary,
   type SearchResults,
+  type SetModelResponse,
   type StreamMessage,
   type TaskDetail,
   type TaskSummary,
@@ -81,7 +84,7 @@ afterEach(async () => {
  * Agents only wake when the Board wakes them, unless a test is about them answering by themselves.
  */
 async function start(
-  options: { git?: boolean; agents?: boolean; logger?: Logger } = {},
+  options: { git?: boolean; agents?: boolean; logger?: Logger; configCheckMs?: number } = {},
 ): Promise<RunningDaemon> {
   const daemon = await startDaemon({
     home,
@@ -2516,6 +2519,169 @@ describe('model providers', () => {
     } finally {
       await fake.close();
     }
+  });
+
+  it('reloads providers when config.yaml changes, tests them, and keeps the last good ones', async () => {
+    const fake = await startFakeChatServer();
+    try {
+      const config = join(home, 'config.yaml');
+      const local = (extra = '') =>
+        `schema: 1\nproviders:\n  local:\n    kind: openai-compatible\n    base_url: ${fake.url}\n${extra}`;
+      const daemon = await start({ configCheckMs: 20 });
+      const providers = async () => (await api<ProvidersResponse>(daemon, '/v1/providers')).body;
+      const test = async (id: string, model: string) =>
+        (
+          await api<DataResponse<ProviderTestResult>>(daemon, `/v1/providers/${id}/test`, {
+            method: 'POST',
+            body: { model },
+          })
+        ).body.data;
+      const mock = {
+        id: 'mock',
+        kind: 'built-in',
+        baseUrl: null,
+        apiKeyEnv: null,
+        keySet: true,
+        requestsPerMinute: null,
+      };
+      expect(await providers()).toEqual({ data: [mock], problem: null });
+
+      // The daemon notices the file change by itself.
+      await writeFile(
+        config,
+        local('    api_key_env: TEST_LOCAL_KEY_UNSET\n    requests_per_minute: 600\n'),
+      );
+      await vi.waitFor(async () => expect((await providers()).data).toHaveLength(2), {
+        timeout: 5000,
+      });
+      expect((await providers()).data[1]).toEqual({
+        id: 'local',
+        kind: 'openai-compatible',
+        baseUrl: fake.url,
+        apiKeyEnv: 'TEST_LOCAL_KEY_UNSET',
+        keySet: false,
+        requestsPerMinute: 600,
+      });
+      expect(await test('local', 'tiny')).toEqual({
+        ok: false,
+        model: 'local/tiny',
+        reason:
+          "TEST_LOCAL_KEY_UNSET is not set in the daemon's environment; set it and restart the daemon",
+      });
+      expect(fake.requests).toHaveLength(0);
+
+      // A broken file is reported, and the providers before it stay.
+      await writeFile(config, 'schema: 1\nproviders:\n  mock:\n    kind: x\n');
+      const broken = await api<ProvidersResponse>(daemon, '/v1/providers/reload', {
+        method: 'POST',
+      });
+      expect(broken.body.problem).toMatch(/config\.yaml is invalid: providers\.mock\.kind: /);
+      expect(broken.body.data.map((p) => p.id)).toEqual(['mock', 'local']);
+
+      await writeFile(config, local());
+      const fixed = await api<ProvidersResponse>(daemon, '/v1/providers/reload', {
+        method: 'POST',
+      });
+      expect(fixed.body).toMatchObject({ problem: null, data: [mock, { keySet: true }] });
+      fake.reply({
+        body: chatCompletion(
+          { content: ' Ready. ' },
+          { usage: { prompt_tokens: 20, completion_tokens: 2 } },
+        ),
+      });
+      expect(await test('local', 'tiny')).toMatchObject({
+        ok: true,
+        model: 'local/tiny',
+        answer: 'Ready.',
+        attempts: 1,
+        inputTokens: 20,
+        outputTokens: 2,
+      });
+      expect(fake.requests[0]?.body.model).toBe('tiny');
+      fake.reply({ status: 404, body: { error: { message: 'model "huge" not found' } } });
+      expect(await test('local', 'huge')).toEqual({
+        ok: false,
+        model: 'local/huge',
+        reason: 'local/huge was not found (HTTP 404): model "huge" not found',
+      });
+      expect(await test('nope', 'x')).toMatchObject({
+        ok: false,
+        reason: 'There is no provider "nope"',
+      });
+
+      // Agents use the new provider at once, with no restart.
+      await createCompany(daemon, { name: 'Acme' });
+      const set = await api<SetModelResponse>(daemon, '/v1/companies/acme/model', {
+        method: 'POST',
+        body: { model: 'local/tiny' },
+      });
+      expect(set.body.changed).toBe(true);
+      fake.requests.length = 0;
+      fake.reply({ body: chatCompletion({ content: 'Nothing to do.' }) });
+      const woke = await api<MutationResponse<WakeSummary>>(
+        daemon,
+        '/v1/companies/acme/agents/ceo/wake',
+        { method: 'POST' },
+      );
+      expect(woke.body.data).toMatchObject({ outcome: 'completed', modelCalls: 1 });
+      expect(fake.requests.map((r) => r.body.model)).toEqual(['tiny']);
+    } finally {
+      await fake.close();
+    }
+  });
+
+  it('sets the model of every agent, a tier or one agent, and commits each file', async () => {
+    await writeFile(
+      join(home, 'config.yaml'),
+      'schema: 1\nproviders:\n  local:\n    kind: openai-compatible\n    base_url: http://127.0.0.1:9/v1\n',
+    );
+    const daemon = await start({ git: true });
+    await createCompany(daemon, { name: 'Acme' });
+    const dir = join(homePaths(home).companiesDir, 'acme');
+    const set = (body: unknown) =>
+      api<SetModelResponse & ApiErrorBody>(daemon, '/v1/companies/acme/model', {
+        method: 'POST',
+        body,
+      });
+    const models = (detail: CompanyDetail) =>
+      Object.fromEntries(detail.agents.map((a) => [a.handle, a.model]));
+    const last = () => git(dir, 'log', '-1', '--format=%an%x09%s');
+
+    const all = await set({ model: 'local/tiny' });
+    expect(all.body.changed).toBe(true);
+    expect(new Set(Object.values(models(all.body.data)))).toEqual(new Set(['local/tiny']));
+    expect(last()).toBe("Board\tSet the company's model to local/tiny");
+    // The directors' own default in the template goes too.
+    expect(await readFile(join(dir, 'company.yaml'), 'utf8')).toMatch(
+      /\nmodels:\n {2}default: local\/tiny\n\n/,
+    );
+    expect((await set({ model: 'local/tiny' })).body.changed).toBe(false);
+
+    const heads = await set({ model: 'mock/scripted', tier: 'heads' });
+    expect(models(heads.body.data)).toMatchObject({
+      ceo: 'local/tiny',
+      'eng-head': 'mock/scripted',
+      'software-engineer': 'local/tiny',
+    });
+    expect(last()).toBe("Board\tSet the heads' model to mock/scripted");
+
+    const ceo = await set({ model: 'local/big', agent: '@ceo' });
+    expect(models(ceo.body.data)).toMatchObject({ ceo: 'local/big', cto: 'local/tiny' });
+    expect(last()).toBe("Board\tSet @ceo's model to local/big");
+    expect(git(dir, 'show', '--format=', '--name-only', 'HEAD')).toBe('agents/ceo.md');
+    expect(await readFile(join(dir, 'agents', 'ceo.md'), 'utf8')).toMatch(
+      /^---\n[\s\S]*\nmodel: local\/big\n---\n/,
+    );
+    // An agent's own model outlasts the company's.
+    const again = await set({ model: 'mock/scripted' });
+    expect(models(again.body.data)).toMatchObject({ ceo: 'local/big', cto: 'mock/scripted' });
+    expect(git(dir, 'status', '--porcelain')).toBe('');
+
+    const unknown = await set({ model: 'nope/x' });
+    expect(unknown.status).toBe(400);
+    expect(unknown.body.error.message).toContain('This daemon has no provider "nope"');
+    expect((await set({ model: 'local/x', tier: 'heads', agent: 'ceo' })).status).toBe(400);
+    expect((await set({ model: 'local/x', agent: 'nobody' })).status).toBe(404);
   });
 
   it('refuses to start with an invalid config.yaml', async () => {

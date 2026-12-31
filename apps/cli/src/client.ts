@@ -35,6 +35,8 @@ import {
   type PolicyRuleInfo,
   type PolicyRuleRequestInput,
   type PostMessageRequest,
+  type ProvidersResponse,
+  type ProviderTestResult,
   type QuestionDetail,
   type QuestionSummary,
   type RejectCandidatesRequest,
@@ -43,12 +45,15 @@ import {
   type SearchResults,
   type SetBudgetRequest,
   type SetGoalRequest,
+  type SetModelRequest,
+  type SetModelResponse,
   type ShutdownResponse,
   type SignOffGoalRequest,
   type StreamMessage,
   type TaskDetail,
   type TaskSummary,
   type TemplateSummary,
+  type TestProviderRequest,
   type UpdateCompanyRequest,
   type WakeSummary,
 } from '@directorate/shared';
@@ -92,6 +97,8 @@ export interface FollowOptions {
  * wake that takes longer goes on in the daemon.
  */
 export const WAKE_TIMEOUT_MS = 280_000;
+/** A provider test can retry for a minute and a half in the daemon. */
+const PROVIDER_TEST_TIMEOUT_MS = 120_000;
 
 /** Typed client for the daemon's `/v1` API. Clients only ever talk to the daemon through this. */
 export class DaemonClient {
@@ -140,6 +147,30 @@ export class DaemonClient {
     request: UpdateCompanyRequest,
   ): Promise<MutationResponse<CompanyDetail>> {
     return this.#request('PATCH', `/companies/${enc(slug)}`, request, randomUUID());
+  }
+
+  setModel(slug: string, request: SetModelRequest): Promise<SetModelResponse> {
+    return this.#request('POST', `/companies/${enc(slug)}/model`, request, randomUUID());
+  }
+
+  providers(): Promise<ProvidersResponse> {
+    return this.#request('GET', '/providers');
+  }
+
+  reloadProviders(): Promise<ProvidersResponse> {
+    return this.#request('POST', '/providers/reload');
+  }
+
+  async testProvider(id: string, request: TestProviderRequest): Promise<ProviderTestResult> {
+    return (
+      await this.#request<DataResponse<ProviderTestResult>>(
+        'POST',
+        `/providers/${enc(id)}/test`,
+        request,
+        undefined,
+        PROVIDER_TEST_TIMEOUT_MS,
+      )
+    ).data;
   }
 
   async budget(slug: string): Promise<BudgetView> {
