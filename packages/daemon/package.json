@@ -19,6 +19,8 @@
   ],
   "dependencies": {
     "@directorate/core": "workspace:*",
+    "@directorate/providers": "workspace:*",
+    "@directorate/runtime": "workspace:*",
     "@directorate/shared": "workspace:*",
     "@directorate/storage-sqlite": "workspace:*",
     "ws": "^8.23.4"

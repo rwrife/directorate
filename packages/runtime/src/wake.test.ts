@@ -1,37 +1,19 @@
+import type { ModelProvider, ModelRequest, ModelResponse } from '@directorate/core';
 import {
-  draftMessage,
-  type ModelProvider,
-  type ModelRequest,
-  type ModelResponse,
-} from '@directorate/core';
-import {
+  boardPost,
   foundTestCompany,
   miniTemplateFiles,
   seededIds,
   type TestCompany,
+  withTools,
 } from '@directorate/core/testing';
 import { MockProvider, type MockRule } from '@directorate/providers';
 import { type Actor, DEFAULT_RUNTIME_LIMITS, EVENT_TYPES } from '@directorate/shared';
 import { describe, expect, it } from 'vitest';
 import { runWake, type WakeOptions, type WakeTrigger } from './wake.js';
 
-/** The mini template, with message.send for everyone. */
-function files(): Map<string, string> {
-  const result = miniTemplateFiles();
-  for (const [path, text] of result) {
-    if (!path.startsWith('agents/')) continue;
-    result.set(
-      path,
-      text.includes('tools:')
-        ? text.replace('tools: [', 'tools: [message.send, ')
-        : text.replace(/^reports_to: .*$/m, '$&\ntools: [message.send]'),
-    );
-  }
-  return result;
-}
-
 async function setup(rules: MockRule[] = []) {
-  const test = await foundTestCompany({ files: files() });
+  const test = await foundTestCompany({ files: withTools(miniTemplateFiles(), ['message.send']) });
   const { handles } = (await test.model()).org;
   const ids = {
     ceo: handles.ceo as Actor,
@@ -62,16 +44,6 @@ function wake(
     ids: seededIds(7),
     ...overrides,
   });
-}
-
-async function boardPost(test: TestCompany, to: string, body: string) {
-  const model = await test.model();
-  const drafted = draftMessage(model.org, model.messaging, { author: 'board', to, body, hops: 0 });
-  if (!drafted.ok) throw new Error(drafted.reason);
-  const [event] = await test.ledger.append(drafted.draft);
-  const message = (await test.model()).messaging.messages[event?.id as string];
-  if (!message) throw new Error('message rejected');
-  return message;
 }
 
 /** A provider that answers with whatever the test returns, tool calls included. */

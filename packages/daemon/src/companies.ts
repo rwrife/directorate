@@ -11,12 +11,14 @@ import {
   type KeyDirectory,
   type Ledger,
   loadCompany,
+  type ModelProvider,
   type OrgIndex,
   type OrgIndexEntry,
   openCompany,
   orgSeedDrafts,
   ProjectionRunner,
 } from '@directorate/core';
+import { Scheduler } from '@directorate/runtime';
 import {
   AGENT_ID_REGEX,
   type AgentDetail,
@@ -26,6 +28,7 @@ import {
   type CompanySummary,
   EVENT_TYPES,
   insertYamlKeys,
+  runtimeLimits,
   type SignedEvent,
   SLUG_REGEX,
   slugify,
@@ -48,6 +51,8 @@ export interface HostedCompany {
   readonly directory: KeyDirectory;
   readonly runner: ProjectionRunner<CompanyModel>;
   readonly unfollow: () => void;
+  /** Wakes this office's agents (ADR-0023). */
+  readonly scheduler: Scheduler;
   definition: CompanyDefinition;
   /** The company repo's current commit; null if it is not versioned or has no commits. */
   head: string | null;
@@ -61,6 +66,10 @@ export interface CompanyServiceOptions {
   logger: Logger;
   /** Versions company repos with git (ADR-0006). Without it, files are written but not committed. */
   git?: GitVersioning | undefined;
+  /** Serves every model agents use. */
+  provider: ModelProvider;
+  /** Wake agents for messages and mentions; when false only the Board wakes them. Default true. */
+  agents?: boolean | undefined;
 }
 
 const STATE_DIRS = new Set(['.directorate', '.git']);
@@ -175,8 +184,15 @@ export class CompanyService {
           company: company.id,
           template: request.template,
         });
+        await company.scheduler.start();
         return { company, events: [founded.genesis, ...seed] };
       } catch (error) {
+        const hosted = this.#companies.get(slug);
+        if (hosted) {
+          await hosted.scheduler.stop();
+          hosted.unfollow();
+          this.#companies.delete(slug);
+        }
         await store?.close();
         await rm(paths.dir, { recursive: true, force: true });
         throw error;
@@ -241,6 +257,7 @@ export class CompanyService {
 
   async close(): Promise<void> {
     for (const company of this.#companies.values()) {
+      await company.scheduler.stop();
       company.unfollow();
       await company.runner.idle();
       await company.store.close();
@@ -267,8 +284,10 @@ export class CompanyService {
       });
       company = await this.#host(slug, paths.dir, store, opened, definition.value);
       await this.#seedOrg(company);
+      await company.scheduler.start();
     } catch (error) {
       if (company) {
+        await company.scheduler.stop();
         company.unfollow();
         await company.runner.idle();
         this.#companies.delete(slug);
@@ -325,6 +344,38 @@ export class CompanyService {
       }),
     );
     await runner.idle();
+    const { logger, office, clock, provider, agents } = this.#options;
+    const handle = (agent: string) => runner.state.org.agents[agent]?.handle ?? agent;
+    const scheduler = new Scheduler({
+      ledger: opened.ledger,
+      state: async () => {
+        await runner.idle();
+        return runner.state;
+      },
+      definition: () => company.definition,
+      limits: () => runtimeLimits(company.definition.config),
+      office: office.keys.officeId,
+      provider,
+      clock,
+      automatic: agents !== false,
+      onWake: (agent, result) => {
+        if (result.status === 'skipped') {
+          logger.info('Wake skipped', { slug, agent: handle(agent), reason: result.reason });
+          return;
+        }
+        logger.info('Agent slept', {
+          slug,
+          agent: handle(agent),
+          outcome: result.outcome,
+          ...(result.limit ? { limit: result.limit } : {}),
+          ...(result.error ? { error: result.error } : {}),
+          modelCalls: result.modelCalls,
+          posted: result.posted.length,
+        });
+      },
+      onError: (error) =>
+        logger.error('Scheduling agents failed', { slug, error: (error as Error).message }),
+    });
     const company: HostedCompany = {
       id: opened.company,
       slug,
@@ -334,6 +385,7 @@ export class CompanyService {
       directory: opened.directory,
       runner,
       unfollow,
+      scheduler,
       definition,
       head: (await this.#options.git?.head(dir)) ?? null,
     };
@@ -375,7 +427,7 @@ export function describe(company: HostedCompany): CompanyDetail {
       sponsor: d.sponsor,
       reviewGate: d.review_gate !== null,
     })),
-    agents: index.agents.map(agentSummary),
+    agents: index.agents.map((entry) => agentSummary(company, entry)),
     orgProblems: [...index.problems],
     rejected: state.rejected.length,
     repo: { path: company.dir, head: company.head },
@@ -397,7 +449,7 @@ export function findAgent(company: HostedCompany, ref: string): OrgIndexEntry {
   return entry;
 }
 
-export function agentSummary(entry: OrgIndexEntry): AgentSummary {
+export function agentSummary(company: HostedCompany, entry: OrgIndexEntry): AgentSummary {
   return {
     id: entry.id,
     handle: entry.handle,
@@ -409,18 +461,28 @@ export function agentSummary(entry: OrgIndexEntry): AgentSummary {
     model: entry.model,
     status: entry.status,
     homeOffice: entry.homeOffice,
+    awake: company.runner.state.wakes.active[entry.id] !== undefined,
   };
 }
 
-export function agentDetail(entry: OrgIndexEntry): AgentDetail {
+export function agentDetail(company: HostedCompany, entry: OrgIndexEntry): AgentDetail {
+  const activity = company.runner.state.wakes.agents[entry.id];
   return {
-    ...agentSummary(entry),
+    ...agentSummary(company, entry),
     source: entry.source,
     hiredBy: entry.hiredBy,
     tools: [...entry.tools],
     skills: [...entry.skills],
     definitionPath: entry.definitionPath,
     persona: entry.persona,
+    activity: {
+      wakes: activity?.wakes ?? 0,
+      modelCalls: activity?.modelCalls ?? 0,
+      inputTokens: activity?.inputTokens ?? 0,
+      outputTokens: activity?.outputTokens ?? 0,
+      lastWokeAt: activity?.lastWokeAt ? new Date(activity.lastWokeAt).toISOString() : null,
+      lastOutcome: activity?.lastOutcome ?? null,
+    },
   };
 }
 

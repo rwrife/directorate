@@ -4,6 +4,7 @@ import { HANDLE_REGEX } from './company-files.js';
 import type { SignedEvent } from './events.js';
 import { MESSAGE_BODY_MAX } from './messaging.js';
 import type { AgentStatus, HireSource } from './org.js';
+import type { WakeLimit, WakeOutcome } from './wake.js';
 
 /**
  * The daemon's client API, version 1 (ADR-0003, docs/ARCHITECTURE.md section 12). Requests are
@@ -125,6 +126,18 @@ export interface AgentSummary {
   status: AgentStatus;
   /** The office that runs this agent. */
   homeOffice: string;
+  /** In a wake right now. */
+  awake: boolean;
+}
+
+/** What an agent's wakes have used so far. */
+export interface AgentActivity {
+  wakes: number;
+  modelCalls: number;
+  inputTokens: number;
+  outputTokens: number;
+  lastWokeAt: string | null;
+  lastOutcome: WakeOutcome | null;
 }
 
 /** `GET /v1/companies/:slug/agents/:ref`, where `ref` is an agent id or handle. */
@@ -137,6 +150,29 @@ export interface AgentDetail extends AgentSummary {
   /** The agent's file in the company repo; null if it is missing. */
   definitionPath: string | null;
   persona: string;
+  activity: AgentActivity;
+}
+
+/**
+ * `POST /v1/companies/:slug/agents/:ref/wake`: the Board wakes an agent and the response comes
+ * once it is asleep again. A wake that cannot run (the agent is paused or works from another
+ * office) is a `conflict` error.
+ */
+export interface WakeSummary {
+  agent: string;
+  handle: string;
+  wake: string;
+  outcome: WakeOutcome;
+  /** The limit that ended the wake, if one did. */
+  limit: WakeLimit | null;
+  error: string | null;
+  modelCalls: number;
+  inputTokens: number;
+  outputTokens: number;
+  /** Messages the agent read. */
+  read: number;
+  /** Messages the agent posted. */
+  posted: MessageInfo[];
 }
 
 export interface OrgProblemInfo {

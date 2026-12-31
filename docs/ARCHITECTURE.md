@@ -379,8 +379,9 @@ Sandboxed execution, egress allowlists, secrets in the OS keychain (encrypted-fi
 | `GET /v1/templates` | Available company templates. |
 | `GET`, `POST /v1/companies` | List companies; create one from a template. |
 | `GET`, `PATCH /v1/companies/:slug` | Company detail (offices, departments, agents, org problems, repo commit); change the autonomy level. |
-| `GET /v1/companies/:slug/agents` | Hired agents (identity and status from the ledger, model from their files) and any disagreements between the two. |
-| `GET /v1/companies/:slug/agents/:ref` | One agent by id or handle, with tools, skills and persona. |
+| `GET /v1/companies/:slug/agents` | Hired agents (identity and status from the ledger, model from their files, whether each is awake) and any disagreements between the two. |
+| `GET /v1/companies/:slug/agents/:ref` | One agent by id or handle, with tools, skills, persona and activity (wakes, model calls, tokens, last outcome). |
+| `POST /v1/companies/:slug/agents/:ref/wake` | The Board wakes an agent and gets an answer once it is asleep again: outcome, usage and the messages it posted. Agents also wake by themselves for direct messages and mentions, unless the daemon runs with `--no-agents`. |
 | `GET /v1/companies/:slug/agents/:ref/inbox` | The agent's unread messages: its channels plus mentions, excluding its own. |
 | `GET /v1/companies/:slug/channels` | `#company`, every department channel, and direct conversations that have messages. |
 | `GET /v1/companies/:slug/channels/:channel/messages?limit` | The latest messages of a channel, named by id, `#name` or `@handle` (a DM with the Board). |

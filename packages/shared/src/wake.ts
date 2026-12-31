@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { MODEL_REF_REGEX, TOOL_NAME_REGEX } from './company-files.js';
 import { EVENT_ID_REGEX } from './events.js';
+import { AGENT_ID_REGEX } from './ids.js';
 import { MESSAGE_BODY_MAX } from './messaging.js';
 
 /**
@@ -88,6 +89,17 @@ export const agentSleptPayloadSchema = z.strictObject({
   error: shortText.nullable(),
 });
 export type AgentSleptPayload = z.infer<typeof agentSleptPayloadSchema>;
+
+export const TRIGGER_DROP_REASONS = ['hop_limit', 'rate_limit'] as const;
+export type TriggerDropReason = (typeof TRIGGER_DROP_REASONS)[number];
+
+/** A message that would have woken an agent but did not, written by the system. */
+export const triggerDroppedPayloadSchema = z.strictObject({
+  agent: z.string().regex(AGENT_ID_REGEX, 'Expected an agent id'),
+  trigger: z.strictObject({ kind: z.enum(['message', 'mention']), message: eventId }),
+  reason: z.enum(TRIGGER_DROP_REASONS),
+});
+export type TriggerDroppedPayload = z.infer<typeof triggerDroppedPayloadSchema>;
 
 /** Arguments of the `message.send` tool. Unknown keys are ignored: models add them. */
 export const messageSendArgumentsSchema = z.object({

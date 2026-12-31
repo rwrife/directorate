@@ -1,0 +1,346 @@
+import type { ModelProvider, ModelRequest, ModelResponse, ToolCall } from '@directorate/core';
+import {
+  boardPost,
+  foundTestCompany,
+  miniTemplateFiles,
+  seededIds,
+  type TestCompany,
+  withTools,
+} from '@directorate/core/testing';
+import { createDemoProvider } from '@directorate/providers';
+import {
+  type Actor,
+  DEFAULT_RUNTIME_LIMITS,
+  EVENT_TYPES,
+  newId,
+  type RuntimeLimits,
+} from '@directorate/shared';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Scheduler } from './scheduler.js';
+
+interface Answer {
+  readonly content?: string;
+  readonly toolCalls?: readonly ToolCall[];
+}
+
+/** What an agent (by handle) says when it wakes; after a tool result it always says "Done." */
+type Script = (agent: string, request: ModelRequest) => Answer | null;
+
+const send = (to: string, body: string): Answer => ({
+  toolCalls: [{ id: 'call_1', name: 'message.send', arguments: { to, body } }],
+});
+
+class TestProvider implements ModelProvider {
+  readonly id = 'mock';
+  readonly requests: ModelRequest[] = [];
+  readonly #script: Script;
+  #held: { promise: Promise<void>; release: () => void } | null = null;
+
+  constructor(script: Script) {
+    this.#script = script;
+  }
+
+  /** Makes calls wait until `release()`, or until their wake is aborted. */
+  hold(): void {
+    let release = () => {};
+    const promise = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.#held = { promise, release };
+  }
+
+  release(): void {
+    this.#held?.release();
+    this.#held = null;
+  }
+
+  async complete(request: ModelRequest): Promise<ModelResponse> {
+    this.requests.push(request);
+    if (this.#held) await abortable(this.#held.promise, request.signal);
+    const answer =
+      request.messages.at(-1)?.role === 'tool'
+        ? null
+        : this.#script(request.metadata?.agent ?? '', request);
+    const toolCalls = answer?.toolCalls ?? [];
+    return {
+      model: request.model,
+      message: { content: answer?.content ?? 'Done.', toolCalls },
+      stopReason: toolCalls.length > 0 ? 'tool_calls' : 'end',
+      usage: { inputTokens: 100, outputTokens: 10 },
+      latencyMs: 1,
+    };
+  }
+}
+
+function abortable(promise: Promise<void>, signal: AbortSignal | undefined): Promise<void> {
+  if (!signal) return promise;
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) reject(signal.reason);
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    promise.then(resolve, reject);
+  });
+}
+
+const running: Scheduler[] = [];
+const errors: unknown[] = [];
+
+afterEach(async () => {
+  for (const scheduler of running.splice(0)) await scheduler.stop();
+  expect(errors.splice(0)).toEqual([]);
+});
+
+async function setup(
+  options: {
+    script?: Script;
+    provider?: ModelProvider;
+    limits?: Partial<RuntimeLimits>;
+    automatic?: boolean;
+  } = {},
+) {
+  const test = await foundTestCompany({ files: withTools(miniTemplateFiles(), ['message.send']) });
+  const { handles } = (await test.model()).org;
+  const ids = {
+    ceo: handles.ceo as string,
+    head: handles['eng-head'] as string,
+    dev: handles.dev as string,
+  };
+  const provider = new TestProvider(options.script ?? (() => null));
+  const limits: RuntimeLimits = {
+    ...DEFAULT_RUNTIME_LIMITS,
+    maxActiveAgents: 2,
+    ...options.limits,
+  };
+  const scheduler = new Scheduler({
+    ledger: test.ledger,
+    state: test.model,
+    definition: () => test.definition,
+    limits: () => limits,
+    office: test.keys.officeId,
+    provider: options.provider ?? provider,
+    clock: test.clock,
+    ids: seededIds(7),
+    onError: (error) => errors.push(error),
+    ...(options.automatic === false ? { automatic: false } : {}),
+  });
+  running.push(scheduler);
+  return { test, ids, provider, scheduler };
+}
+
+async function entries(test: TestCompany, type: string) {
+  return (await test.store.readOrdered(null, 10_000)).filter((e) => e.type === type);
+}
+
+async function wokeFor(test: TestCompany, agent: string) {
+  return (await entries(test, EVENT_TYPES.agentWoke))
+    .filter((e) => e.actor === agent)
+    .map((e) => (e.payload as { trigger: { kind: string; message: string | null } }).trigger);
+}
+
+describe('the scheduler', () => {
+  it('wakes the other member of a direct message, who answers', async () => {
+    const { test, ids, provider, scheduler } = await setup({
+      script: (agent) => (agent === 'dev' ? send('board', 'On it.') : null),
+    });
+    await scheduler.start();
+    const dm = await boardPost(test, '@dev', 'Can you fix the login bug?');
+    await scheduler.idle();
+
+    const model = await test.model();
+    expect(await wokeFor(test, ids.dev)).toEqual([{ kind: 'message', message: dm.id }]);
+    expect(model.wakes.agents[ids.dev]).toMatchObject({ wakes: 1, lastOutcome: 'completed' });
+    expect(model.wakes.active).toEqual({});
+    expect(model.messaging.read[ids.dev]?.[dm.id]).toBe(true);
+    const reply = Object.values(model.messaging.messages).find((m) => m.author === ids.dev);
+    expect(reply).toMatchObject({ channel: dm.channel, body: 'On it.', hops: 1 });
+    expect(provider.requests).toHaveLength(2);
+    expect(scheduler.status()).toEqual({ running: [], queued: [] });
+  });
+
+  it('wakes the agents a message mentions, but not its author', async () => {
+    const { test, ids, scheduler } = await setup({
+      script: (agent) => (agent === 'eng-head' ? send('#eng', 'Thanks @dev, I will look.') : null),
+    });
+    await scheduler.start();
+    const question = await boardPost(test, '#eng', '@eng-head who owns the build?');
+    await scheduler.idle();
+
+    expect(await wokeFor(test, ids.head)).toEqual([{ kind: 'mention', message: question.id }]);
+    // The head's answer mentions @dev, who wakes for it; the head does not wake for its own post.
+    const answer = Object.values((await test.model()).messaging.messages).find(
+      (m) => m.author === ids.head,
+    );
+    expect(await wokeFor(test, ids.dev)).toEqual([{ kind: 'mention', message: answer?.id }]);
+    expect(await wokeFor(test, ids.ceo)).toEqual([]);
+  });
+
+  it('stops a conversation between agents at the hop limit and records why', async () => {
+    const { test, ids, scheduler } = await setup({
+      limits: { maxHops: 3 },
+      script: (agent) =>
+        agent === 'dev'
+          ? send('@eng-head', 'ping')
+          : agent === 'eng-head'
+            ? send('@dev', 'pong')
+            : null,
+    });
+    await scheduler.start();
+    await boardPost(test, '@dev', 'Talk to your lead.');
+    await scheduler.idle();
+
+    const model = await test.model();
+    expect(model.wakes.agents[ids.dev]?.wakes).toBe(2);
+    expect(model.wakes.agents[ids.head]?.wakes).toBe(1);
+    const last = Object.values(model.messaging.messages).find((m) => m.hops === 3);
+    expect(last).toMatchObject({ author: ids.dev, body: 'ping' });
+    const dropped = await entries(test, EVENT_TYPES.triggerDropped);
+    expect(dropped.map((e) => [e.actor, e.payload])).toEqual([
+      [
+        'system',
+        { agent: ids.head, trigger: { kind: 'message', message: last?.id }, reason: 'hop_limit' },
+      ],
+    ]);
+    expect(dropped[0]?.causationId).toBe(last?.id);
+  });
+
+  it('coalesces triggers that arrive during a wake into one more wake', async () => {
+    const { test, ids, provider, scheduler } = await setup();
+    await scheduler.start();
+    provider.hold();
+    const first = await boardPost(test, '@dev', 'one');
+    await vi.waitFor(() => expect(provider.requests).toHaveLength(1));
+    await boardPost(test, '@dev', 'two');
+    const third = await boardPost(test, '@dev', 'three');
+    expect(scheduler.status()).toEqual({ running: [ids.dev], queued: [] });
+    provider.release();
+    await scheduler.idle();
+
+    expect(await wokeFor(test, ids.dev)).toEqual([
+      { kind: 'message', message: first.id },
+      { kind: 'message', message: third.id },
+    ]);
+    const read = (await test.model()).messaging.read[ids.dev] ?? {};
+    expect(Object.keys(read)).toHaveLength(3);
+  });
+
+  it('runs at most max_active_agents wakes at once', async () => {
+    const { test, ids, provider, scheduler } = await setup({ limits: { maxActiveAgents: 1 } });
+    await scheduler.start();
+    provider.hold();
+    await boardPost(test, '@dev', 'one');
+    await boardPost(test, '@eng-head', 'two');
+    await vi.waitFor(() => expect(provider.requests).toHaveLength(1));
+    expect(scheduler.status()).toEqual({ running: [ids.dev], queued: [ids.head] });
+    provider.release();
+    await scheduler.idle();
+
+    const { agents } = (await test.model()).wakes;
+    expect([agents[ids.dev]?.wakes, agents[ids.head]?.wakes]).toEqual([1, 1]);
+  });
+
+  it('drops automatic wakes over the hourly rate limit, but not manual ones', async () => {
+    const { test, ids, scheduler } = await setup({ limits: { maxWakesPerHour: 1 } });
+    await scheduler.start();
+    await boardPost(test, '@dev', 'one');
+    await scheduler.idle();
+    const second = await boardPost(test, '@dev', 'two');
+    await scheduler.idle();
+
+    expect((await test.model()).wakes.agents[ids.dev]?.wakes).toBe(1);
+    const dropped = await entries(test, EVENT_TYPES.triggerDropped);
+    expect(dropped.map((e) => e.payload)).toEqual([
+      { agent: ids.dev, trigger: { kind: 'message', message: second.id }, reason: 'rate_limit' },
+    ]);
+
+    const result = await scheduler.wake(ids.dev);
+    expect(result).toMatchObject({ status: 'slept', outcome: 'completed', read: [second.id] });
+    expect((await test.model()).wakes.agents[ids.dev]?.wakes).toBe(2);
+  });
+
+  it('runs a manual wake after the wake already running', async () => {
+    const { test, ids, provider, scheduler } = await setup();
+    await scheduler.start();
+    provider.hold();
+    await boardPost(test, '@dev', 'one');
+    await vi.waitFor(() => expect(provider.requests).toHaveLength(1));
+    const manual = scheduler.wake(ids.dev);
+    expect(scheduler.status()).toEqual({ running: [ids.dev], queued: [ids.dev] });
+    provider.release();
+
+    expect(await manual).toMatchObject({ status: 'slept', outcome: 'completed' });
+    expect((await wokeFor(test, ids.dev)).map((t) => t.kind)).toEqual(['message', 'manual']);
+  });
+
+  it('closes wakes a stopped office left open, then answers what is unread', async () => {
+    const { test, ids, scheduler } = await setup();
+    const wake = newId('wak', seededIds(9));
+    await test.ledger.append({
+      type: EVENT_TYPES.agentWoke,
+      actor: ids.dev as Actor,
+      subject: ids.dev,
+      payload: { wake, trigger: { kind: 'manual', message: null } },
+    });
+    const dm = await boardPost(test, '@dev', 'Are you there?');
+    await scheduler.start();
+    await scheduler.idle();
+
+    const slept = await entries(test, EVENT_TYPES.agentSlept);
+    expect(slept[0]?.payload).toMatchObject({
+      wake,
+      outcome: 'failed',
+      error: 'interrupted',
+      read: [],
+    });
+    expect(await wokeFor(test, ids.dev)).toEqual([
+      { kind: 'manual', message: null },
+      { kind: 'message', message: dm.id },
+    ]);
+    expect((await test.model()).wakes.agents[ids.dev]?.lastOutcome).toBe('completed');
+  });
+
+  it('interrupts running wakes when it stops', async () => {
+    const { test, ids, provider, scheduler } = await setup();
+    await scheduler.start();
+    provider.hold();
+    await boardPost(test, '@dev', 'one');
+    await vi.waitFor(() => expect(provider.requests).toHaveLength(1));
+    await scheduler.stop();
+
+    const model = await test.model();
+    expect(model.wakes.active).toEqual({});
+    expect(model.wakes.agents[ids.dev]?.lastOutcome).toBe('failed');
+    expect(await scheduler.wake(ids.dev)).toEqual({
+      status: 'skipped',
+      reason: 'The daemon is stopping',
+    });
+  });
+
+  it('wakes no one by itself when automatic wakes are off', async () => {
+    const { test, ids, scheduler } = await setup({ automatic: false });
+    await scheduler.start();
+    const dm = await boardPost(test, '@dev', 'one');
+    await scheduler.idle();
+    expect((await test.model()).wakes.agents[ids.dev]).toBeUndefined();
+
+    expect(await scheduler.wake(ids.dev)).toMatchObject({ status: 'slept', read: [dm.id] });
+  });
+
+  it('lets the offline demo model answer direct messages and mentions without looping', async () => {
+    const { test, ids, scheduler } = await setup({ provider: createDemoProvider() });
+    await scheduler.start();
+    const dm = await boardPost(test, '@dev', 'Hello?');
+    const question = await boardPost(test, '#eng', '@eng-head status?');
+    await scheduler.idle();
+
+    const messages = Object.values((await test.model()).messaging.messages);
+    expect(messages).toHaveLength(4);
+    expect(messages.map((m) => [m.author, m.channel, m.replyTo])).toEqual(
+      expect.arrayContaining([
+        ['board', dm.channel, null],
+        ['board', question.channel, null],
+        [ids.dev, dm.channel, null],
+        [ids.head, question.channel, question.id],
+      ]),
+    );
+    expect(messages.every((m) => m.mentions.length === 0 || m.author === 'board')).toBe(true);
+  });
+});

@@ -2,7 +2,8 @@ import { randomBytes } from 'node:crypto';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { type Clock, systemClock } from '@directorate/core';
+import { type Clock, type ModelProvider, ModelRouter, systemClock } from '@directorate/core';
+import { createDemoProvider } from '@directorate/providers';
 import { type DaemonInfo, DEFAULT_DAEMON_PORT, daemonInfoSchema } from '@directorate/shared';
 import { CompanyService } from './companies.js';
 import { GitVersioning } from './git.js';
@@ -29,6 +30,10 @@ export interface DaemonOptions {
   templatesDir?: string;
   /** Version company repos with git (ADR-0006). Defaults to true; skipped if git is not installed. */
   git?: boolean;
+  /** Wake agents for messages and mentions (ADR-0023). Defaults to true; the Board can always wake them. */
+  agents?: boolean;
+  /** Serves the models agents use. Defaults to the offline demo model. */
+  provider?: ModelProvider;
   clock?: Clock;
   logger?: Logger;
 }
@@ -93,6 +98,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     templates,
     logger,
     git,
+    provider: options.provider ?? new ModelRouter([createDemoProvider()]),
+    agents: options.agents,
   });
   await companies.openAll();
 

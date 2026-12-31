@@ -7,6 +7,7 @@ import type {
   EventRecord,
   MessageInfo,
   OrgProblemInfo,
+  WakeSummary,
 } from '@directorate/shared';
 
 /** Left-aligned columns separated by two spaces, with an upper-case header row. */
@@ -86,7 +87,7 @@ export function agentRows(agents: readonly AgentSummary[]): string {
       String(a.tier),
       a.department ?? '-',
       a.reportsTo,
-      a.status,
+      a.awake ? `${a.status}, awake` : a.status,
       a.model,
     ]),
   );
@@ -105,7 +106,7 @@ export function agentCard(agent: AgentDetail): string {
       ['tier', `${agent.tier} (${TIERS[agent.tier]})`],
       ['department', agent.department ?? '-'],
       ['reports to', agent.reportsTo],
-      ['status', agent.status],
+      ['status', agent.awake ? `${agent.status}, awake now` : agent.status],
       ['home office', agent.homeOffice],
       ['model', agent.model],
       ['tools', agent.tools.length > 0 ? agent.tools.join(', ') : '(none)'],
@@ -115,6 +116,7 @@ export function agentCard(agent: AgentDetail): string {
         'hired',
         `${agent.source === 'template' ? 'from the template' : 'by the Board'} (${agent.hiredBy.slice(0, 12)})`,
       ],
+      ['activity', activity(agent.activity)],
     ]),
   ];
   const persona = agent.persona.trim();
@@ -123,6 +125,33 @@ export function agentCard(agent: AgentDetail): string {
 }
 
 const TIERS = { 1: 'director', 2: 'department head', 3: 'individual contributor' } as const;
+
+function activity(a: AgentDetail['activity']): string {
+  if (a.wakes === 0) return 'never woken';
+  const usage = `${count(a.wakes, 'wake')}, ${count(a.modelCalls, 'model call')}, ${count(a.inputTokens + a.outputTokens, 'token')}`;
+  const last = a.lastWokeAt ? `; last woke ${minute(a.lastWokeAt)}` : '';
+  return `${usage}${last}${a.lastOutcome ? ` (${a.lastOutcome})` : ''}`;
+}
+
+/** What a wake did, then the messages it posted. */
+export function wakeLines(summary: WakeSummary): string {
+  const how =
+    summary.outcome === 'failed'
+      ? `failed: ${summary.error ?? 'unknown error'}`
+      : summary.outcome === 'limit'
+        ? `stopped at the ${summary.limit?.replace('_', ' ')} limit`
+        : 'done';
+  const lines = [
+    `@${summary.handle} woke and went back to sleep (${how}): ${count(summary.modelCalls, 'model call')}, ${count(summary.inputTokens + summary.outputTokens, 'token')}, read ${count(summary.read, 'message')}.`,
+  ];
+  if (summary.posted.length === 0) lines.push('It posted nothing.');
+  else lines.push('', messageLines(summary.posted, { channel: true }));
+  return lines.join('\n');
+}
+
+function count(n: number, noun: string): string {
+  return `${n.toLocaleString('en-US')} ${noun}${n === 1 ? '' : 's'}`;
+}
 
 export function channelRows(channels: readonly ChannelInfo[]): string {
   return table(

@@ -48,6 +48,12 @@ importers:
       '@directorate/core':
         specifier: workspace:*
         version: link:../core
+      '@directorate/providers':
+        specifier: workspace:*
+        version: link:../providers
+      '@directorate/runtime':
+        specifier: workspace:*
+        version: link:../runtime
       '@directorate/shared':
         specifier: workspace:*
         version: link:../shared
