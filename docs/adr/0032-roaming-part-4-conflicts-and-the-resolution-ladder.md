@@ -95,6 +95,12 @@ The two new entries, and `baseHash` on page revisions, change how entries fold, 
   - A conflict is named by its id or a unique prefix of 8 or more characters, and `--against` takes 8 or more characters of the hash, or `none` where there is no file.
   - Before the Board resolves, the daemon records hand edits, so an edit made since `conflict show` counts as a change and the resolution is refused. Afterwards each office writes what the resolution keeps to disk, as it does for other offices' file changes.
   - `office list` counts open conflicts and those waiting for the Board, as `company show` does. The event log shows resolutions and escalations as it shows other entries.
+- **As built** (#143), for pages:
+  - Each revision records the page's snapshot once it applied, merged or not, so the wiki mirror and `wiki.write` name the snapshot of the revision their writer read. Bodies merge with a final newline added, then trimmed.
+  - A merged revision adds its sources, as any revision does. Taking a revision that lost adds its sources, checked with its candidates so neither widens who can read what they cite; merged text adds none.
+  - The curator's `wiki.write` refuses a change that would only be kept as a conflict, and asks it to read the page again, so an office never records a conflict with itself; it says when a change was merged. The Board's revisions through the API still carry no `baseHash`, and are refused when stale.
+  - The wiki mirror records a hand edit made against an older revision with that revision's snapshot, so it merges or becomes a conflict rather than a candidate; it is still a candidate when the snapshot is unknown or the page was archived.
+  - `conflict show` shows a page as its title, department and readers, then its body, and `conflict resolve --file` gives the page a new body.
 
 ### Testing
 

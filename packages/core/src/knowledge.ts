@@ -1,6 +1,9 @@
 import {
   type Actor,
   agentSleptPayloadSchema,
+  type ConflictKeep,
+  conflictEscalatedPayloadSchema,
+  conflictResolvedPayloadSchema,
   EVENT_TYPES,
   type EventDraft,
   goalSignedOffPayloadSchema,
@@ -9,6 +12,7 @@ import {
   knowledgeRejectedPayloadSchema,
   knowledgeReviewRequestedPayloadSchema,
   OPEN_QUESTIONS_MAX,
+  PAGE_BODY_MAX,
   PAGE_FOLDERS,
   type PageAcl,
   type PageKind,
@@ -28,6 +32,8 @@ import {
   wikiPageWrittenPayloadSchema,
   workAuditedPayloadSchema,
 } from '@directorate/shared';
+import { type ConflictEscalation, contentHash } from './files.js';
+import { mergeLines } from './merge.js';
 import type { MessagingState } from './messaging.js';
 import type { OrgState } from './org.js';
 import { actorName, ceoOf, type WorkState } from './work.js';
@@ -44,6 +50,65 @@ export interface PageRevisionInfo {
   readonly version: number;
   readonly by: Actor;
   readonly at: number;
+  /** The page's snapshot once it applied, merged or not: what a writer who read it names. */
+  readonly snapshot: string;
+}
+
+/** What a revision reads and writes: the parts of a page its `baseHash` names (ADR-0032). */
+export interface PageSnapshot {
+  readonly title: string;
+  readonly kind: PageKind;
+  readonly department: string | null;
+  readonly acl: PageAcl | null;
+  readonly body: string;
+}
+
+export const snapshotOf = (page: PageSnapshot): PageSnapshot => ({
+  title: page.title,
+  kind: page.kind,
+  department: page.department,
+  acl: page.acl,
+  body: page.body,
+});
+
+/** The hash a revision names as `baseHash`, the same at every office. */
+export function pageSnapshotHash(page: PageSnapshot): string {
+  return contentHash(
+    JSON.stringify([page.title, page.kind, page.department, page.acl?.read ?? null, page.body]),
+  );
+}
+
+/** A page revision that did not apply because the page changed since it was read (ADR-0032). */
+export interface PageConflict {
+  readonly page: string;
+  readonly path: string;
+  /** The revision that lost. */
+  readonly change: string;
+  readonly office: string;
+  readonly by: Actor;
+  readonly at: number;
+  /** Snapshots: what it read, what it would have written, and what stayed. */
+  readonly base: string;
+  readonly proposed: string;
+  readonly current: string;
+  /** The revision that wrote what stayed. */
+  readonly kept: string;
+  /** When the later of the two was written. */
+  readonly since: number;
+  readonly reason: string;
+  /** What the revision drew on, and the candidates it would have promoted. */
+  readonly sources: readonly string[];
+  readonly candidates: readonly string[];
+  readonly escalated: ConflictEscalation | null;
+}
+
+export interface ResolvedPageConflict {
+  readonly conflict: PageConflict;
+  readonly entry: string;
+  readonly by: Actor;
+  readonly keep: ConflictKeep;
+  readonly reason: string;
+  readonly at: number;
 }
 
 export interface PageRecord {
@@ -56,6 +121,8 @@ export interface PageRecord {
   readonly body: string;
   /** The current revision: the entry that wrote the current text. */
   readonly revision: string;
+  /** The hash of its snapshot (ADR-0032). */
+  readonly snapshot: string;
   readonly version: number;
   readonly status: PageStatus;
   readonly supersededBy: string | null;
@@ -176,6 +243,11 @@ export interface KnowledgeState {
    * when there is none.
    */
   readonly curation: readonly KnowledgeNotice[];
+  /** Every page snapshot written, merged or proposed, by hash, to merge revisions against. */
+  readonly snapshots: Readonly<Record<string, PageSnapshot>>;
+  /** Page revisions that lost, until resolved, oldest first; and those resolved. */
+  readonly conflicts: readonly PageConflict[];
+  readonly resolved: readonly ResolvedPageConflict[];
 }
 
 export const emptyKnowledge = (): KnowledgeState => ({
@@ -184,6 +256,9 @@ export const emptyKnowledge = (): KnowledgeState => ({
   questions: {},
   notices: {},
   curation: [],
+  snapshots: {},
+  conflicts: [],
+  resolved: [],
 });
 
 /** What the knowledge rules read besides knowledge itself. */
@@ -581,13 +656,13 @@ function writePage(view: KnowledgeView, event: SignedEvent): KnowledgeResult {
   const existing = state.pages[p.page];
   if (existing) {
     if (p.base === null) return { reject: 'The page exists; name the revision you read as base' };
-    if (p.base !== existing.revision) {
+    if (p.kind !== existing.kind) return { reject: "A page's kind cannot change" };
+    if (p.path !== existing.path) return { reject: "A page's path cannot change" };
+    if (p.baseHash === undefined && p.base !== existing.revision) {
       return {
         reject: `The page changed since you read it; it is now version ${existing.version}`,
       };
     }
-    if (p.kind !== existing.kind) return { reject: "A page's kind cannot change" };
-    if (p.path !== existing.path) return { reject: "A page's path cannot change" };
   } else {
     if (p.base !== null) return { reject: `There is no page ${p.page}` };
     const path = p.path.toLowerCase();
@@ -615,16 +690,24 @@ function writePage(view: KnowledgeView, event: SignedEvent): KnowledgeResult {
   );
   if (widened) return { reject: widened };
 
+  const proposed = snapshotOf(p);
+  let body = p.body;
+  if (existing && p.baseHash !== undefined && p.baseHash !== existing.snapshot) {
+    const merged = mergeRevision(state, existing, p.baseHash, proposed, p.resolves);
+    if ('reason' in merged) {
+      return pageConflict(state, existing, event, p.baseHash, proposed, merged.reason, p);
+    }
+    body = merged.body;
+  }
+  const snapshot = { ...proposed, body };
+  const hash = pageSnapshotHash(snapshot);
   const version = (existing?.version ?? 0) + 1;
   const page: PageRecord = {
     id: p.page,
     path: p.path,
-    title: p.title,
-    kind: p.kind,
-    department: p.department,
-    acl: p.acl,
-    body: p.body,
+    ...snapshot,
     revision: event.id,
+    snapshot: hash,
     version,
     status: 'published',
     supersededBy: null,
@@ -632,7 +715,7 @@ function writePage(view: KnowledgeView, event: SignedEvent): KnowledgeResult {
     sources: append(existing?.sources ?? [], p.sources),
     revisions: [
       ...(existing?.revisions ?? []),
-      { entry: event.id, version, by: event.actor, at: event.ts },
+      { entry: event.id, version, by: event.actor, at: event.ts, snapshot: hash },
     ],
     createdBy: existing?.createdBy ?? event.actor,
     createdAt: existing?.createdAt ?? event.ts,
@@ -648,13 +731,257 @@ function writePage(view: KnowledgeView, event: SignedEvent): KnowledgeResult {
       resolution: { entry: event.id, by: event.actor, page: page.id, reason: null, at: event.ts },
     };
   }
-  const after = { ...state, pages: { ...state.pages, [page.id]: page }, candidates };
+  const after = {
+    ...state,
+    pages: { ...state.pages, [page.id]: page },
+    candidates,
+    snapshots: withSnapshots(state.snapshots, [proposed, snapshot]),
+  };
   const goals = p.sources.filter((ref) => refKind(ref) === 'goal');
   return forget(
     forget(forget(after, p.resolves, ['review_requested']), [page.id], ['page_stale']),
     goals,
     ['goal_closed'],
   );
+}
+
+function withSnapshots(
+  snapshots: KnowledgeState['snapshots'],
+  pages: readonly PageSnapshot[],
+): KnowledgeState['snapshots'] {
+  let next = snapshots;
+  for (const page of pages) {
+    const hash = pageSnapshotHash(page);
+    if (next[hash] === undefined) next = { ...next, [hash]: page };
+  }
+  return next;
+}
+
+const sameSettings = (a: PageSnapshot, b: PageSnapshot) =>
+  a.title === b.title &&
+  a.kind === b.kind &&
+  a.department === b.department &&
+  JSON.stringify(a.acl) === JSON.stringify(b.acl);
+
+/**
+ * A revision made against an older snapshot of `page`, merged with the changes since: only bodies
+ * merge, line by line (ADR-0032). The reason it is a conflict instead, if it is one.
+ */
+function mergeRevision(
+  state: KnowledgeState,
+  page: PageRecord,
+  baseHash: string,
+  proposed: PageSnapshot,
+  promotes: readonly string[],
+): { body: string } | { reason: string } {
+  const base = state.snapshots[baseHash];
+  if (!base) return { reason: 'It was made against a version of the page this ledger never had' };
+  if (page.status === 'archived') return { reason: 'The page was archived meanwhile' };
+  if (promotes.length > 0) return { reason: 'It promotes candidates, which go with its text' };
+  const present = snapshotOf(page);
+  if (!sameSettings(base, present) || !sameSettings(base, proposed)) {
+    return { reason: 'The title, department or readers changed meanwhile' };
+  }
+  const merged = mergeLines(`${base.body}\n`, `${present.body}\n`, `${proposed.body}\n`);
+  if (merged === null) return { reason: 'It changed the same lines as another revision' };
+  const body = merged.trim();
+  if (!body || body.length > PAGE_BODY_MAX) {
+    return { reason: 'The merged page would be empty or too long' };
+  }
+  return { body };
+}
+
+function pageConflict(
+  state: KnowledgeState,
+  page: PageRecord,
+  event: SignedEvent,
+  base: string,
+  proposed: PageSnapshot,
+  reason: string,
+  revision: { readonly sources: readonly string[]; readonly resolves: readonly string[] },
+): KnowledgeState {
+  const keptAt = page.revisions.find((r) => r.entry === page.revision)?.at ?? page.updatedAt;
+  const conflict: PageConflict = {
+    page: page.id,
+    path: page.path,
+    change: event.id,
+    office: event.office,
+    by: event.actor,
+    at: event.ts,
+    base,
+    proposed: pageSnapshotHash(proposed),
+    current: page.snapshot,
+    kept: page.revision,
+    since: Math.max(event.ts, keptAt),
+    reason,
+    sources: revision.sources,
+    candidates: revision.resolves,
+    escalated: null,
+  };
+  return {
+    ...state,
+    snapshots: withSnapshots(state.snapshots, [proposed]),
+    conflicts: [...state.conflicts, conflict],
+  };
+}
+
+/**
+ * Why a revision written now would be kept as a conflict rather than applied or merged, or null.
+ * Tools refuse such a write, so an office never records a conflict with itself.
+ */
+export function pageRevisionConflict(
+  knowledge: KnowledgeState,
+  revision: {
+    readonly page: string;
+    readonly baseHash?: string | undefined;
+    readonly title: string;
+    readonly kind: PageKind;
+    readonly department: string | null;
+    readonly acl: PageAcl | null;
+    readonly body: string;
+    readonly resolves: readonly string[];
+  },
+): string | null {
+  const page = knowledge.pages[revision.page];
+  if (!page || revision.baseHash === undefined || revision.baseHash === page.snapshot) return null;
+  const merged = mergeRevision(
+    knowledge,
+    page,
+    revision.baseHash,
+    snapshotOf(revision),
+    revision.resolves,
+  );
+  return 'reason' in merged ? merged.reason : null;
+}
+
+/** Whether `conflict` names a page conflict, open or resolved. */
+export function isPageConflict(knowledge: KnowledgeState, conflict: string): boolean {
+  return (
+    knowledge.conflicts.some((c) => c.change === conflict) ||
+    knowledge.resolved.some((r) => r.conflict.change === conflict)
+  );
+}
+
+function openPageConflict(state: KnowledgeState, id: string): PageConflict | { reject: string } {
+  const open = state.conflicts.find((c) => c.change === id);
+  if (open) return open;
+  return { reject: `Conflict ${id.slice(0, 12)} was resolved already` };
+}
+
+/** The curator resolves page conflicts; the Board without one (ADR-0032). */
+export const pageConflictOwner = (org: OrgState): string | null => curatorOf(org);
+
+/** Applies `conflict.resolved` to a page conflict. */
+export function resolvePageConflict(view: KnowledgeView, event: SignedEvent): KnowledgeResult {
+  const { org, knowledge: state } = view;
+  const parsed = parsePayload(conflictResolvedPayloadSchema, event.payload);
+  if (!parsed.ok) return { reject: parsed.reason };
+  const { conflict: id, against, keep, content, reason } = parsed.value;
+  const conflict = openPageConflict(state, id);
+  if ('reject' in conflict) return conflict;
+  if (event.actor !== 'board') {
+    const owner = pageConflictOwner(org);
+    if (event.actor !== owner) {
+      const handle = owner ? org.agents[owner]?.handle : undefined;
+      return {
+        reject: handle
+          ? `Only @${handle} or the Board resolves this conflict`
+          : 'Only the Board resolves this conflict',
+      };
+    }
+  }
+  const page = state.pages[conflict.page] as PageRecord;
+  if (page.snapshot !== against) {
+    return { reject: `${page.path} changed since the conflict was shown; look at it again` };
+  }
+  const settled: KnowledgeState = {
+    ...state,
+    conflicts: state.conflicts.filter((c) => c.change !== id),
+    resolved: [
+      ...state.resolved,
+      { conflict, entry: event.id, by: event.actor, keep, reason, at: event.ts },
+    ],
+  };
+  if (keep === 'current') return settled;
+  if (page.status === 'archived') {
+    return { reject: 'The page was archived; it can only keep what is there' };
+  }
+  let snapshot: PageSnapshot;
+  let sources: readonly string[] = [];
+  if (keep === 'proposed') {
+    snapshot = state.snapshots[conflict.proposed] as PageSnapshot;
+    const problem =
+      departmentProblem(org, snapshot.department) ??
+      aclProblem(org, snapshot.acl) ??
+      conflict.sources
+        .map((ref) => (refAudience(view, ref) ? null : `There is no ${ref}`))
+        .find((missing) => missing !== null) ??
+      widensProblem(
+        view,
+        event.actor,
+        aclAudience(org, snapshot.acl),
+        [...conflict.candidates.filter((c) => state.candidates[c]), ...conflict.sources],
+        'The page',
+      );
+    if (problem) return { reject: problem };
+    sources = conflict.sources;
+  } else {
+    const body = (content as string).trim();
+    if (!body || body.length > PAGE_BODY_MAX) {
+      return {
+        reject: `Merged text for a page is its body, of 1 to ${PAGE_BODY_MAX} characters`,
+      };
+    }
+    snapshot = { ...snapshotOf(page), body };
+  }
+  const hash = pageSnapshotHash(snapshot);
+  const version = page.version + 1;
+  const next: PageRecord = {
+    ...page,
+    ...snapshot,
+    revision: event.id,
+    snapshot: hash,
+    version,
+    status: 'published',
+    supersededBy: null,
+    sources: append(page.sources, sources),
+    revisions: [
+      ...page.revisions,
+      { entry: event.id, version, by: event.actor, at: event.ts, snapshot: hash },
+    ],
+    updatedAt: event.ts,
+    reviewedAt: event.ts,
+    lastChange: changeOf(event),
+  };
+  return forget(
+    {
+      ...settled,
+      pages: { ...state.pages, [page.id]: next },
+      snapshots: withSnapshots(state.snapshots, [snapshot]),
+    },
+    [page.id],
+    ['page_stale'],
+  );
+}
+
+/** Applies `conflict.escalated` to a page conflict: its owner hands it to the Board, once. */
+export function escalatePageConflict(view: KnowledgeView, event: SignedEvent): KnowledgeResult {
+  const { org, knowledge: state } = view;
+  const parsed = parsePayload(conflictEscalatedPayloadSchema, event.payload);
+  if (!parsed.ok) return { reject: parsed.reason };
+  const conflict = openPageConflict(state, parsed.value.conflict);
+  if ('reject' in conflict) return conflict;
+  const owner = pageConflictOwner(org);
+  if (owner === null) return { reject: 'The Board owns this conflict already' };
+  if (event.actor !== owner) {
+    return { reject: `Only @${org.agents[owner]?.handle} hands this conflict to the Board` };
+  }
+  if (conflict.escalated) return { reject: 'The conflict was handed to the Board already' };
+  const escalated = { entry: event.id, by: event.actor, reason: parsed.value.reason, at: event.ts };
+  return {
+    ...state,
+    conflicts: state.conflicts.map((c) => (c.change === conflict.change ? { ...c, escalated } : c)),
+  };
 }
 
 function curatedPage(

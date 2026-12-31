@@ -106,9 +106,13 @@ function applyCompanyModelEvent(model: CompanyModel, event: SignedEvent): Compan
   if ('reject' in governance) return reject(governance.reject);
   const changed = applyFileEvent(model.files, event);
   if ('reject' in changed) return reject(changed.reject);
-  const files = applyConflictEvent(changed, org, event);
-  if ('reject' in files) return reject(files.reject);
-  return { ...company, org, messaging, wakes, work, knowledge, governance, files };
+  const settled = applyConflictEvent(
+    { files: changed, knowledge },
+    { org, work, messaging },
+    event,
+  );
+  if ('reject' in settled) return reject(settled.reject);
+  return { ...company, org, messaging, wakes, work, governance, ...settled };
 }
 
 /**

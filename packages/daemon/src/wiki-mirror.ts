@@ -8,6 +8,7 @@ import {
   type Ledger,
   type PageChange,
   type PageRecord,
+  type PageSnapshot,
   type ProjectionRunner,
 } from '@directorate/core';
 import {
@@ -86,6 +87,7 @@ export interface WikiMirrorOptions {
 
 const PAGE_EVENTS = new Set<string>([
   EVENT_TYPES.wikiPageWritten,
+  EVENT_TYPES.conflictResolved,
   EVENT_TYPES.wikiPageReviewed,
   EVENT_TYPES.wikiPageArchived,
   EVENT_TYPES.knowledgeMarkedStale,
@@ -204,7 +206,7 @@ export class WikiMirror {
       }
       const hash = sha256(text);
       if (hash === entry.hash || hash === entry.handled) continue;
-      draft(page.path, outsideEdit(page, text, entry.revision));
+      draft(page.path, outsideEdit(page, text, entry.revision, model.knowledge.snapshots));
       handled.set(id, hash);
     }
 
@@ -214,7 +216,12 @@ export class WikiMirror {
         const page = byPath.get(path);
         if (page) {
           // A page without a logged export: keep the file's text unless it is the page's own.
-          draft(path, outsideEdit(page, text, page.revision, { asCandidate: true }));
+          draft(
+            path,
+            outsideEdit(page, text, page.revision, model.knowledge.snapshots, {
+              asCandidate: true,
+            }),
+          );
           handled.set(page.id, sha256(text));
           continue;
         }
@@ -505,33 +512,40 @@ export function parsePageFile(text: string): ParsedPageFile {
 }
 
 /**
- * The Board's entry for a file a person changed: a new revision when the file was based on the
- * page's current revision, else a candidate for the curator. Null if nothing that matters changed.
+ * The Board's entry for a file a person changed: a new revision of the page, made against the
+ * revision the file was exported from. When the page has changed since, the revision names the
+ * snapshot it was exported from, so the two merge or become a conflict for the curator (ADR-0032);
+ * if that snapshot is unknown, the edit becomes a candidate. Null if nothing that matters changed.
  */
 function outsideEdit(
   page: PageRecord,
   text: string,
   base: string,
+  snapshots: Readonly<Record<string, PageSnapshot>>,
   options: { asCandidate?: boolean } = {},
 ): EventDraft | null {
   const parsed = parsePageFile(text);
   const body = parsed.ok ? parsed.body : text.replace(/\r\n?/g, '\n').trim();
   if (!body) return null;
+  const baseHash =
+    base === page.revision ? undefined : page.revisions.find((r) => r.entry === base)?.snapshot;
+  const exported = baseHash === undefined ? undefined : snapshots[baseHash];
+  const from = exported ?? page;
   const content = {
-    title: (parsed.ok ? parsed.title : undefined) ?? page.title,
+    title: (parsed.ok ? parsed.title : undefined) ?? from.title,
     kind: page.kind,
-    department: parsed.ok && parsed.department !== undefined ? parsed.department : page.department,
-    acl: parsed.ok && parsed.acl !== undefined ? parsed.acl : page.acl,
+    department: parsed.ok && parsed.department !== undefined ? parsed.department : from.department,
+    acl: parsed.ok && parsed.acl !== undefined ? parsed.acl : from.acl,
     body,
   };
-  const unchanged =
-    content.title === page.title &&
-    content.department === page.department &&
-    JSON.stringify(content.acl) === JSON.stringify(page.acl) &&
-    content.body === page.body;
-  if (unchanged) return null;
+  const same = (other: PageSnapshot) =>
+    content.title === other.title &&
+    content.department === other.department &&
+    JSON.stringify(content.acl) === JSON.stringify(other.acl) &&
+    content.body === other.body;
+  if (same(page) || (exported && same(exported))) return null;
   const current = parsed.ok && !options.asCandidate && page.status !== 'archived';
-  if (current && base === page.revision) {
+  if (current && (base === page.revision || exported)) {
     return {
       type: EVENT_TYPES.wikiPageWritten,
       actor: 'board',
@@ -539,6 +553,7 @@ function outsideEdit(
       payload: {
         page: page.id,
         base,
+        ...(exported ? { baseHash: baseHash as string } : {}),
         path: page.path,
         ...content,
         sources: [],

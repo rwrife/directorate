@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { HANDLE_REGEX } from './company-files.js';
 import { EVENT_ID_REGEX } from './events.js';
+import { SHA256_HEX_REGEX } from './file-events.js';
 import { AGENT_ID_REGEX } from './ids.js';
 
 /**
@@ -160,6 +161,12 @@ export const wikiPageWrittenPayloadSchema = z
     page: pageId,
     /** The revision the writer read: the entry that wrote it. Null for a new page. */
     base: eventId.nullable(),
+    /**
+     * The snapshot the writer read: the hash of the page's title, kind, department, readers and
+     * body (protocol 4, ADR-0032). A revision with one merges with changes made since; one without,
+     * from an earlier release, applies only to the revision it names.
+     */
+    baseHash: z.string().regex(SHA256_HEX_REGEX, 'Expected a SHA-256 hash').optional(),
     path: pagePath,
     ...pageContent,
     resolves: pageFieldSchemas.resolves,
@@ -167,6 +174,10 @@ export const wikiPageWrittenPayloadSchema = z
   .refine((p) => pathFolder(p.path) === PAGE_FOLDERS[p.kind], {
     message: 'The path must be in the folder for its kind',
     path: ['path'],
+  })
+  .refine((p) => p.base !== null || p.baseHash === undefined, {
+    message: 'A new page has no base to name',
+    path: ['baseHash'],
   });
 export type WikiPageWrittenPayload = z.infer<typeof wikiPageWrittenPayloadSchema>;
 

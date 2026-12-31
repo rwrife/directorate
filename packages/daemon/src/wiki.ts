@@ -236,8 +236,15 @@ export function findPage(company: HostedCompany, ref: string): PageRecord {
   throw new ApiError('not_found', `No page "${ref}" in ${company.slug}`);
 }
 
+/** The Board's revision, made against the revision it names (it has no `baseHash`). */
 function pageWritten(payload: WikiPageWrittenPayload): EventDraft {
-  return { type: EVENT_TYPES.wikiPageWritten, actor: 'board', subject: payload.page, payload };
+  const { baseHash: _none, ...written } = payload;
+  return {
+    type: EVENT_TYPES.wikiPageWritten,
+    actor: 'board',
+    subject: payload.page,
+    payload: written,
+  };
 }
 
 /** Checks a Board entry against the knowledge rules, then records it. */

@@ -10,6 +10,7 @@ import {
   knowledgeBatchDenial,
   type PageRecord,
   pagePathFor,
+  pageRevisionConflict,
   pageSections,
   pageSectionText,
   resolveCandidateRef,
@@ -282,6 +283,8 @@ export const wikiWrite: Tool = {
 
     let page: PageRecord | null = null;
     let base: string | null = null;
+    /** The snapshot the agent read, so changes made since merge with its revision (ADR-0032). */
+    let baseHash: string | undefined;
     // A path that names no page yet, given without a base, is written as a new page.
     const found = a.page ? resolvePageRef(knowledge, a.page) : null;
     if (found && !found.ok && (a.base || found.ambiguous || !/^wiki\//i.test(a.page ?? ''))) {
@@ -303,6 +306,7 @@ export const wikiWrite: Tool = {
         return { error: `${page.id} has no revision "${a.base}"; read it again with wiki.read` };
       }
       base = revision.entry;
+      baseHash = revision.snapshot;
       if (a.kind && a.kind !== page.kind) return { error: "A page's kind cannot change" };
     } else {
       if (a.base && !a.page) return { error: 'A base is for revising a page; name the page too' };
@@ -359,13 +363,32 @@ export const wikiWrite: Tool = {
     if (actor === curator) {
       const id = page?.id ?? newId('pag', run.ids);
       const path = page?.path ?? pagePathFor(knowledge, content.kind, content.title);
+      const conflict = pageRevisionConflict(knowledge, {
+        page: id,
+        baseHash,
+        ...content,
+        resolves,
+      });
+      if (conflict) {
+        return {
+          error: `The page changed since you read it, and your change does not merge: ${conflict.charAt(0).toLowerCase()}${conflict.slice(1)}. Read it again with wiki.read`,
+        };
+      }
       return checked(
         run,
         {
           type: EVENT_TYPES.wikiPageWritten,
           actor,
           subject: id,
-          payload: { page: id, base, path, ...content, sources, resolves },
+          payload: {
+            page: id,
+            base,
+            ...(baseHash === undefined ? {} : { baseHash }),
+            path,
+            ...content,
+            sources,
+            resolves,
+          },
         },
         (_events, after) => {
           const written = after.knowledge.pages[id];
@@ -375,6 +398,9 @@ export const wikiWrite: Tool = {
             status: 'published',
             version: written?.version ?? null,
             revision: written?.revision ?? null,
+            ...(page && base !== page.revision
+              ? { note: 'The page had changed since you read it; your change was merged with it.' }
+              : {}),
           };
         },
       );

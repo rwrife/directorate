@@ -3,7 +3,11 @@ import {
   type FileConflict,
   fileConflictOwner,
   modelDenial,
+  type PageConflict,
+  type PageSnapshot,
+  pageConflictOwner,
   type ResolvedFileConflict,
+  type ResolvedPageConflict,
   waitsForBoard,
 } from '@directorate/core';
 import {
@@ -23,35 +27,75 @@ import type { HostedCompany } from './companies.js';
 import { ApiError } from './errors.js';
 import { actorName } from './messages.js';
 
-/** A conflict, open or resolved (ADR-0032). */
-interface Found {
-  readonly conflict: FileConflict;
-  readonly resolution: ResolvedFileConflict | null;
-}
+/** A conflict on a company file or a wiki page, open or resolved (ADR-0032). */
+type Found =
+  | {
+      readonly kind: 'file';
+      readonly conflict: FileConflict;
+      readonly resolution: ResolvedFileConflict | null;
+    }
+  | {
+      readonly kind: 'page';
+      readonly conflict: PageConflict;
+      readonly resolution: ResolvedPageConflict | null;
+    };
 
 const iso = (ms: number) => new Date(ms).toISOString();
 
+/** Open conflicts, oldest first, then resolved ones in the order they were resolved. */
 function all(company: HostedCompany): Found[] {
-  const { files } = company.runner.state;
-  return [
-    ...files.conflicts.map((conflict) => ({ conflict, resolution: null })),
-    ...files.resolved.map((resolution) => ({ conflict: resolution.conflict, resolution })),
-  ];
+  const { files, knowledge } = company.runner.state;
+  const open: Found[] = [
+    ...files.conflicts.map((conflict) => ({ kind: 'file' as const, conflict, resolution: null })),
+    ...knowledge.conflicts.map((conflict) => ({
+      kind: 'page' as const,
+      conflict,
+      resolution: null,
+    })),
+  ].sort((a, b) => a.conflict.since - b.conflict.since);
+  const resolved: Found[] = [
+    ...files.resolved.map((resolution) => ({
+      kind: 'file' as const,
+      conflict: resolution.conflict,
+      resolution,
+    })),
+    ...knowledge.resolved.map((resolution) => ({
+      kind: 'page' as const,
+      conflict: resolution.conflict,
+      resolution,
+    })),
+  ].sort((a, b) => (a.resolution?.at ?? 0) - (b.resolution?.at ?? 0));
+  return [...open, ...resolved];
 }
 
 const escalateMs = (company: HostedCompany) =>
   conflictSettings(company.definition.config).escalateMinutes * 60_000;
 
+/** Who resolves a conflict now: an agent's id, or null for the Board. */
+function ownerOf(company: HostedCompany, found: Found): string | null {
+  const { org } = company.runner.state;
+  return found.kind === 'file'
+    ? fileConflictOwner(org, found.conflict.path)
+    : pageConflictOwner(org);
+}
+
+/** What is present where a conflict is: a file's content hash or a page's snapshot hash. */
+function presentOf(company: HostedCompany, found: Found): string | null {
+  const { files, knowledge } = company.runner.state;
+  return found.kind === 'file'
+    ? (files.files[found.conflict.path]?.hash ?? null)
+    : (knowledge.pages[found.conflict.page]?.snapshot ?? null);
+}
+
 /** Open conflicts, and how many of them wait for the Board. */
 export function conflictCounts(company: HostedCompany): ConflictCounts {
-  const { org, files } = company.runner.state;
+  const open = all(company).filter((f) => f.resolution === null);
   const now = company.now();
   const limit = escalateMs(company);
   return {
-    open: files.conflicts.length,
-    waitingForBoard: files.conflicts.filter((c) =>
-      waitsForBoard(c, fileConflictOwner(org, c.path), now, limit),
-    ).length,
+    open: open.length,
+    waitingForBoard: open.filter((f) => waitsForBoard(f.conflict, ownerOf(company, f), now, limit))
+      .length,
   };
 }
 
@@ -68,17 +112,30 @@ export async function listConflicts(
   };
 }
 
+/** A page as text: its title, department and readers, then its body. */
+function pageText(page: PageSnapshot | undefined): string | null {
+  if (!page) return null;
+  const readers = page.acl ? page.acl.read.join(', ') : 'everyone';
+  return `title: ${page.title}\ndepartment: ${page.department ?? 'none'}\nreaders: ${readers}\n\n${page.body}\n`;
+}
+
 /** A conflict with both sides, what each changed from the base, and what is present now. */
 export async function conflictDetail(company: HostedCompany, ref: string): Promise<ConflictDetail> {
   const found = findConflict(company, ref);
-  const { conflict } = found;
-  const { contents, files } = company.runner.state.files;
-  const text = (hash: string | null) => (hash === null ? null : (contents[hash] ?? null));
-  const present = files[conflict.path]?.hash ?? null;
-  const baseText = text(conflict.base);
+  const present = presentOf(company, found);
+  const { contents } = company.runner.state.files;
+  const { snapshots } = company.runner.state.knowledge;
+  const text = (hash: string | null) =>
+    hash === null
+      ? null
+      : found.kind === 'file'
+        ? (contents[hash] ?? null)
+        : pageText(snapshots[hash]);
+  const { base, proposed } = found.conflict;
+  const baseText = text(base);
   const presentText = text(present);
-  const proposedText = text(conflict.proposed);
-  const known = conflict.base === null || baseText !== null;
+  const proposedText = text(proposed);
+  const known = base === null || baseText !== null;
   const changes = (after: string | null) =>
     known ? lines(diffLines(baseText ?? '', after ?? '')) : [];
   return {
@@ -93,9 +150,9 @@ export async function conflictDetail(company: HostedCompany, ref: string): Promi
 
 /**
  * The Board resolves a conflict, against what it reviewed as present (ADR-0032): `against` is
- * the hash `conflict show` printed, or a prefix of it. If the file changed since, it is refused.
- * Hand edits are recorded first, so one made since counts as a change; what the resolution keeps
- * is then written to disk.
+ * the hash `conflict show` printed, or a prefix of it. If the file or page changed since, it is
+ * refused. Hand edits to company files are recorded first, so one made since counts as a change;
+ * what the resolution keeps is then written to disk.
  */
 export async function resolveConflict(
   company: HostedCompany,
@@ -103,13 +160,14 @@ export async function resolveConflict(
   request: ResolveConflictRequest,
 ): Promise<{ conflict: ConflictDetail; events: SignedEvent[] }> {
   await company.files.sync();
-  const { conflict, resolution } = findConflict(company, ref);
+  const found = findConflict(company, ref);
+  const { conflict, resolution } = found;
   if (resolution) {
     const by = resolution.by === 'board' ? 'the Board' : actorName(company, resolution.by);
     throw new ApiError('conflict', `The conflict was resolved already, by ${by}`);
   }
   const state = company.runner.state;
-  const present = state.files.files[conflict.path]?.hash ?? null;
+  const present = presentOf(company, found);
   const seen =
     request.against === CONFLICT_AGAINST_NONE
       ? present === null
@@ -140,7 +198,8 @@ export async function resolveConflict(
   if (rejected) {
     throw new ApiError('conflict', `The resolution was recorded but rejected: ${rejected.reason}`);
   }
-  await company.files.sync();
+  if (found.kind === 'file') await company.files.sync();
+  else await company.wiki.sync();
   return { conflict: await conflictDetail(company, conflict.change), events };
 }
 
@@ -180,12 +239,13 @@ function view(company: HostedCompany, found: Found, kept: Map<string, SignedEven
     at: iso(at),
   });
   const keptEntry = conflict.kept ? kept.get(conflict.kept) : undefined;
-  const owner = fileConflictOwner(org, conflict.path);
+  const owner = ownerOf(company, found);
   const handle = owner ? org.agents[owner]?.handle : undefined;
   return {
     id: conflict.change,
-    kind: 'file',
+    kind: found.kind,
     path: conflict.path,
+    page: found.kind === 'page' ? found.conflict.page : null,
     reason: conflict.reason,
     lost: side(conflict.change, conflict.by, conflict.office, conflict.at),
     kept: keptEntry ? side(keptEntry.id, keptEntry.actor, keptEntry.office, keptEntry.ts) : null,
