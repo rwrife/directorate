@@ -1,20 +1,19 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
+  type BoxKeys,
   type Clock,
-  type CompanyKey,
   type Ledger,
   ledgerPeer,
+  meshOfficeInfo,
   meshResponseHeader,
   type OfficeKeys,
   openMeshMessage,
-  sealMeshMessage,
+  sealMeshResponse,
 } from '@directorate/core';
 import {
   MESH_BODY_MAX,
   MESH_PAIR_PATH,
   MESH_PATHS,
-  MESH_PROTOCOL,
-  type MeshOfficeInfo,
   meshReadRequestSchema,
   meshWriteRequestSchema,
   type SignedEvent,
@@ -22,9 +21,9 @@ import {
 import type { Logger } from './logger.js';
 
 /**
- * The mesh listener's routes (ADR-0029), served apart from the Board's API. Which office listens
- * is public; everything about a company travels sealed and signed, and only enrolled offices are
- * answered.
+ * The mesh listener's routes (ADR-0029), served apart from the Board's API. Which office listens,
+ * and its box key, are public; everything about a company travels sealed to the receiving office
+ * and signed, and only enrolled offices are answered (ADR-0030).
  */
 
 /** A company this office syncs: what the listener needs to answer for it. */
@@ -32,7 +31,6 @@ export interface MeshCompany {
   readonly id: string;
   /** How logs name it. */
   readonly slug: string;
-  readonly key: CompanyKey;
   readonly ledger: Ledger;
   /** The public key of an office enrolled in it. */
   readonly publicKeyFor: (office: string) => string | undefined;
@@ -41,6 +39,8 @@ export interface MeshCompany {
 export interface MeshHandlerOptions {
   /** This office's keys. */
   readonly keys: OfficeKeys;
+  /** The key requests to this office are sealed to. */
+  readonly box: BoxKeys;
   readonly clock: Clock;
   readonly logger: Logger;
   /** The company with this id, if this office syncs it. */
@@ -57,8 +57,9 @@ const JOIN_REQUEST_MAX = 16 * 1024;
 export function createMeshHandler(
   options: MeshHandlerOptions,
 ): (request: IncomingMessage, response: ServerResponse) => void {
+  const info = meshOfficeInfo(options.keys, options.box);
   return (request, response) => {
-    handle(options, request, response).catch((error: unknown) => {
+    handle(options, info, request, response).catch((error: unknown) => {
       options.logger.error('A mesh request failed', {
         path: request.url,
         error: error instanceof Error ? error.message : String(error),
@@ -71,14 +72,14 @@ export function createMeshHandler(
 
 async function handle(
   options: MeshHandlerOptions,
+  info: unknown,
   request: IncomingMessage,
   response: ServerResponse,
 ): Promise<void> {
-  const { keys, clock, logger } = options;
+  const { keys, box, clock, logger } = options;
   const path = request.url ?? '/';
   if (path === MESH_PATHS.office) {
     if (request.method !== 'GET') return refuse(response, 405, 'method_not_allowed', 'Use GET');
-    const info: MeshOfficeInfo = { office: keys.officeId, protocol: MESH_PROTOCOL };
     return send(response, 200, info);
   }
   if (path === MESH_PAIR_PATH) {
@@ -116,10 +117,9 @@ async function handle(
   const opened = openMeshMessage(envelope, {
     company: company.id,
     self: keys.officeId,
-    key: company.key,
     publicKeyFor: company.publicKeyFor,
     now: clock.now(),
-    expect: { kind: 'request', method: 'POST', path },
+    expect: { kind: 'request', method: 'POST', path, box },
   });
   if (!opened.ok) {
     if (opened.security) {
@@ -155,7 +155,7 @@ async function handle(
     }
   }
   const header = meshResponseHeader(opened.header, status, clock.now());
-  send(response, status, sealMeshMessage(header, body, company.key, keys));
+  send(response, status, sealMeshResponse(header, body, opened.header, opened.secret, keys));
 }
 
 /** The request body, or null if it is larger than `max` bytes. */

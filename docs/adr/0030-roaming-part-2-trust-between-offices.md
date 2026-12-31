@@ -95,6 +95,7 @@ The Board is the human. It acts through devices, and a server is not one of them
 - **Sealing.** For each request the caller makes a fresh X25519 key. The request is sealed with a key derived by HKDF-SHA256 from the secret between that key and the receiver's box key, bound to the company, both office ids and the request header. The response is sealed with the same secret in the other direction. Messages are still signed with the sender's office key.
 - **Revocation** therefore also ends a revoked office's view of traffic between the others: it never holds their box keys or the callers' fresh keys. It keeps what it already had, and offices refuse its requests once they know it is revoked.
 - **The company key** no longer seals traffic between offices. Pairing still hands it over, unchanged, because part 5's git relay needs a key every office shares. Rotating it on revocation is part 5's job.
+- **The envelope** names the caller's fresh key in its header (`box`), in place of the company key's epoch, so the mesh protocol becomes 2 with sealing. An office on protocol 1 is refused with a message naming both versions. A caller keeps each office's box key between rounds, and fetches it again after a request sealed to it is refused.
 
 ### The protocol floor
 

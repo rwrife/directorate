@@ -1,6 +1,5 @@
 import {
   type Clock,
-  type CompanyKey,
   type CompanyModel,
   enrolledOffices,
   type Ledger,
@@ -132,7 +131,6 @@ export interface MeshSyncOptions {
     /** When this office last synced with each other office; the sync records it here too. */
     readonly lastSynced: Map<string, number>;
   };
-  readonly key: CompanyKey;
   readonly keys: OfficeKeys;
   readonly publicKeyFor: (office: string) => string | undefined;
   readonly clock: Clock;
@@ -147,6 +145,8 @@ export interface MeshSyncOptions {
 export class MeshSync {
   readonly #options: MeshSyncOptions;
   readonly #links = new Map<string, Link>();
+  /** Box keys of the other offices, checked against their office keys (ADR-0030). */
+  readonly #boxKeys = new Map<string, string>();
   #timer: ReturnType<typeof setTimeout> | null = null;
   #timerAt = Number.POSITIVE_INFINITY;
   #round: Promise<void> | null = null;
@@ -368,14 +368,14 @@ export class MeshSync {
   }
 
   #peer(url: string, office: string, timeoutMs = this.#options.timeoutMs) {
-    const { company, key, keys, publicKeyFor, clock } = this.#options;
+    const { company, keys, publicKeyFor, clock } = this.#options;
     return httpMeshPeer({
       url,
       company: company.id,
       office,
-      key,
       keys,
       publicKeyFor,
+      boxKeys: this.#boxKeys,
       clock,
       signal: this.#stop.signal,
       ...(timeoutMs ? { timeoutMs } : {}),

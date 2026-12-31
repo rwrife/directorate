@@ -257,11 +257,10 @@ export class CompanyService {
   /** What the mesh listener needs to answer for a company, if this office syncs it. */
   meshCompany(id: string): MeshCompany | undefined {
     const company = this.byId(id);
-    if (!company?.companyKey) return undefined;
+    if (!company) return undefined;
     return {
       id: company.id,
       slug: company.slug,
-      key: company.companyKey,
       ledger: company.ledger,
       publicKeyFor: enrolledKey(company),
     };
@@ -280,7 +279,6 @@ export class CompanyService {
       listening: this.#meshUrl,
       advertised: [...(this.#meshAddresses ?? [])],
       syncSeconds: this.syncSeconds,
-      canSync: company.companyKey !== null,
       offices: Object.values(state.offices).map((office) => {
         const link = links.get(office.id);
         return {
@@ -311,13 +309,7 @@ export class CompanyService {
   /** Syncs a company with every office that can be reached now. */
   async syncNow(slug: string): Promise<HostedCompany> {
     const company = this.require(slug);
-    if (!company.sync) {
-      throw new ApiError(
-        'conflict',
-        'This office has no key for the company, so it cannot sync it',
-      );
-    }
-    await company.sync.syncNow();
+    await company.sync?.syncNow();
     await company.runner.idle();
     return company;
   }
@@ -550,7 +542,6 @@ export class CompanyService {
             url: answered.url,
             company: invite.company,
             office: inviter.office,
-            key: companyKey,
             keys: office.keys,
             publicKeyFor: (id) => (id === inviter.office ? inviter.publicKey : undefined),
             clock,
@@ -653,7 +644,7 @@ export class CompanyService {
   }
 
   #startSync(company: HostedCompany): void {
-    if (!company.companyKey || company.sync) return;
+    if (company.sync) return;
     const { office, clock, logger } = this.#options;
     company.sync = new MeshSync({
       company: {
@@ -664,7 +655,6 @@ export class CompanyService {
         idle: () => company.runner.idle(),
         lastSynced: company.lastSynced,
       },
-      key: company.companyKey,
       keys: office.keys,
       publicKeyFor: enrolledKey(company),
       clock,
@@ -678,7 +668,7 @@ export class CompanyService {
 
   async #advertise(company: HostedCompany): Promise<void> {
     const addresses = this.#meshAddresses;
-    if (!addresses || !company.companyKey) return;
+    if (!addresses) return;
     await company.runner.idle();
     const self = this.#options.office.keys.officeId;
     const boardKey = this.#options.office.boardKeys.publicKey;
@@ -1631,7 +1621,7 @@ export class CompanyService {
 
   /**
    * This office's copy of the company's key, or a new one if it founded the company before keys
-   * existed (ADR-0029). An office that joined without keeping its key cannot sync the company.
+   * existed (ADR-0029). Pairing hands it over; an office without it syncs, but cannot invite.
    */
   async #companyKey(company: HostedCompany): Promise<CompanyKey | null> {
     const { office, logger } = this.#options;
@@ -1639,7 +1629,7 @@ export class CompanyService {
     try {
       key = await readCompanyKey(office, company.id);
     } catch (error) {
-      logger.error('The company key cannot be read, so this office cannot sync the company', {
+      logger.error('The company key cannot be read, so this office cannot invite offices to it', {
         slug: company.slug,
         error: (error as Error).message,
       });
@@ -1647,7 +1637,7 @@ export class CompanyService {
     }
     if (key) return key;
     if (company.runner.state.company?.foundingOffice !== office.keys.officeId) {
-      logger.warn('This office has no key for the company, so it cannot sync it', {
+      logger.warn('This office has no key for the company, so it cannot invite offices to it', {
         slug: company.slug,
       });
       return null;

@@ -22,6 +22,8 @@ Terms used across the Directorate docs. If you introduce a new term, add it here
 
 **Board key.** A signing key held by one device the Board uses. Board approvals are signed with it and are valid on every office.
 
+**Box key.** An office's X25519 key, served from its mesh listener signed with its office key. Other offices seal their requests to it, so only that office can read them.
+
 **Budget.** A spending limit, in tokens or currency, scoped to a company, department, goal/initiative or agent. Enforced in tiers: warn at 80%, pause at 100%, human can raise the cap.
 
 **Buddy.** An existing agent assigned to guide a new hire through onboarding.

@@ -2,12 +2,16 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import {
+  type BoxKeys,
   type Clock,
   COMPANY_KEY_BYTES,
   type CompanyKey,
+  exportBoxKeys,
   exportPrivateKey,
+  generateBoxKeys,
   generateCompanyKey,
   generateOfficeKeys,
+  importBoxKeys,
   importPrivateKey,
   type OfficeKeys,
 } from '@directorate/core';
@@ -21,6 +25,8 @@ export interface Office {
    * the company enrolls it, at founding or with `board grant` (ADR-0030).
    */
   readonly boardKeys: OfficeKeys;
+  /** The key other offices seal their requests to, served signed by the mesh listener (ADR-0030). */
+  readonly boxKeys: BoxKeys;
   readonly name: string;
   readonly createdAt: string;
   /** Where the key of each company this office belongs to is kept (ADR-0029). */
@@ -53,6 +59,7 @@ export async function loadOrCreateOffice(
     return {
       keys,
       boardKeys: await loadOrCreateBoardKeys(paths),
+      boxKeys: await loadOrCreateBoxKeys(paths),
       name: info.name ?? defaultName(),
       createdAt: info.createdAt ?? new Date(0).toISOString(),
       companyKeysDir: paths.companyKeysDir,
@@ -64,6 +71,7 @@ export async function loadOrCreateOffice(
   const office: Office = {
     keys,
     boardKeys: await loadOrCreateBoardKeys(paths),
+    boxKeys: await loadOrCreateBoxKeys(paths),
     name: (options.name ?? defaultName()).trim().slice(0, 120) || 'office',
     createdAt: new Date(options.clock.now()).toISOString(),
     companyKeysDir: paths.companyKeysDir,
@@ -79,16 +87,38 @@ export async function loadOrCreateOffice(
 }
 
 /** The Board key, made on first run, or by the first daemon after an upgrade that added it. */
-async function loadOrCreateBoardKeys(paths: HomePaths): Promise<OfficeKeys> {
-  const existing = await readIfExists(paths.boardKey);
-  if (existing !== undefined) return importPrivateKey(existing.trim());
+function loadOrCreateBoardKeys(paths: HomePaths): Promise<OfficeKeys> {
+  return loadOrCreateKey(paths, paths.boardKey, {
+    generate: generateOfficeKeys,
+    export: exportPrivateKey,
+    import: importPrivateKey,
+  });
+}
+
+/** The box key, made on first run, or by the first daemon after an upgrade that added it. */
+function loadOrCreateBoxKeys(paths: HomePaths): Promise<BoxKeys> {
+  return loadOrCreateKey(paths, paths.boxKey, {
+    generate: generateBoxKeys,
+    export: exportBoxKeys,
+    import: importBoxKeys,
+  });
+}
+
+async function loadOrCreateKey<K>(
+  paths: HomePaths,
+  path: string,
+  kind: { generate: () => K; export: (keys: K) => string; import: (text: string) => K },
+): Promise<K> {
+  const existing = await readIfExists(path);
+  if (existing !== undefined) return kind.import(existing.trim());
   await mkdir(paths.officeDir, { recursive: true, mode: 0o700 });
-  const keys = generateOfficeKeys();
+  const keys = kind.generate();
   try {
-    await writeFile(paths.boardKey, `${exportPrivateKey(keys)}\n`, { mode: 0o600, flag: 'wx' });
+    // `wx` fails if another process created the key first, rather than overwriting it.
+    await writeFile(path, `${kind.export(keys)}\n`, { mode: 0o600, flag: 'wx' });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-    return importPrivateKey(((await readIfExists(paths.boardKey)) ?? '').trim());
+    return kind.import(((await readIfExists(path)) ?? '').trim());
   }
   return keys;
 }

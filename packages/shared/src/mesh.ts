@@ -2,13 +2,16 @@ import { z } from 'zod';
 import { OFFICE_ID_REGEX } from './ids.js';
 
 /**
- * Messages between offices (ADR-0029). Every request and response is one envelope: a header in the
- * clear, a body sealed with the company key, and the sender's signature over both. These schemas
- * check the shape of an envelope; `core` checks who sent it and opens it.
+ * Messages between offices (ADR-0029, ADR-0030). Every request and response is one envelope: a
+ * header in the clear, a body sealed to the receiving office's box key, and the sender's signature
+ * over both. These schemas check the shape of an envelope; `core` checks who sent it and opens it.
  */
 
-/** The mesh protocol's major version. An office refuses a major version it does not know. */
-export const MESH_PROTOCOL = 1;
+/**
+ * The mesh protocol's major version. An office refuses a major version it does not know. Version 2
+ * seals requests to the receiving office's box key rather than with the company key (ADR-0030).
+ */
+export const MESH_PROTOCOL = 2;
 
 /** How far a message's timestamp may be from the receiver's clock. */
 export const MESH_CLOCK_SKEW_MS = 5 * 60_000;
@@ -31,8 +34,11 @@ export const meshHeaderSchema = z.strictObject({
   company: z.string().min(1).max(64),
   from: officeId,
   to: officeId,
-  /** The company key's epoch; 1 until part 2 rotates keys. */
-  epoch: z.number().int().positive(),
+  /**
+   * The caller's fresh X25519 key for this request, raw and base64url; its secret with the
+   * receiver's box key seals the request and its response (ADR-0030). A response repeats it.
+   */
+  box: base64url(43),
   method: z.enum(['GET', 'POST']),
   /** The path with its query, as the request names it; a response repeats its request's. */
   path: z.string().startsWith('/').max(2000),
@@ -111,10 +117,17 @@ export const MESH_PATHS = {
   write: (company: string) => `/mesh/v1/companies/${company}/write`,
 } as const;
 
-/** What `GET /mesh/v1/office` answers, unsealed: which office listens here. */
+/**
+ * What `GET /mesh/v1/office` answers, unsealed: which office listens here, and from protocol 2 its
+ * box key, signed with its office key, which requests to it are sealed to (ADR-0030).
+ */
 export const meshOfficeInfoSchema = z.strictObject({
   office: officeId,
   protocol: z.number().int().positive(),
+  /** A raw X25519 public key, base64url. */
+  boxKey: base64url(43).optional(),
+  /** The office key's Ed25519 signature over its id and box key. */
+  sig: base64url(86).optional(),
 });
 export type MeshOfficeInfo = z.infer<typeof meshOfficeInfoSchema>;
 

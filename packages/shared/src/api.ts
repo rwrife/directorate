@@ -317,8 +317,6 @@ export interface MeshView {
   /** Where this office tells the company's other offices to reach it. */
   advertised: string[];
   syncSeconds: number;
-  /** Whether this office holds the company key, without which it cannot sync. */
-  canSync: boolean;
   offices: MeshOfficeView[];
   /** Entries from other offices that wait for an earlier entry to arrive. */
   deferred: number;

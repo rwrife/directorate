@@ -9,7 +9,7 @@ import {
   createInvite,
   decodePairingCode,
   foundCompany,
-  generateCompanyKey,
+  generateBoxKeys,
   instantiateTemplate,
   MemoryEventStore,
   openCompany,
@@ -217,9 +217,13 @@ describe('office identity', () => {
     const first = await loadOrCreateOffice(paths, { name: 'Laptop', clock });
     const second = await loadOrCreateOffice(paths, { name: 'Ignored', clock });
     expect(second.keys.officeId).toBe(first.keys.officeId);
+    expect(second.boxKeys.publicKey).toBe(first.boxKeys.publicKey);
     expect(second.name).toBe('Laptop');
-    if (process.platform !== 'win32')
-      expect((await stat(paths.officeKey)).mode & 0o777).toBe(0o600);
+    if (process.platform !== 'win32') {
+      for (const path of [paths.officeKey, paths.boxKey]) {
+        expect((await stat(path)).mode & 0o777).toBe(0o600);
+      }
+    }
   });
 
   it('refuses an office.json that does not match the key', async () => {
@@ -254,14 +258,14 @@ describe('company keys', () => {
     const remade = daemon.companies.require('acme').companyKey;
     expect(remade?.secret).toHaveLength(32);
     expect(remade).not.toEqual(made);
-    // A key that cannot be read stops this office syncing the company, not working on it.
+    // A key that cannot be read stops this office inviting others, not working on the company.
     await writeFile(path, '{"epoch":1,"secret":"short"}');
     await stop(daemon);
     const logged: string[] = [];
     daemon = await start({ logger: { ...silentLogger, error: (message) => logged.push(message) } });
     expect(daemon.companies.require('acme').companyKey).toBeNull();
     expect(logged).toEqual([
-      'The company key cannot be read, so this office cannot sync the company',
+      'The company key cannot be read, so this office cannot invite offices to it',
     ]);
   });
 });
@@ -287,10 +291,14 @@ describe('the mesh', () => {
     const desk = daemon.office.keys;
     expect(company.runner.state.offices[desk.officeId]).toMatchObject({
       addresses: [daemon.meshUrl],
-      protocol: 1,
+      protocol: 2,
     });
     const url = daemon.meshUrl as string;
-    expect(await fetchOfficeInfo(url)).toEqual({ office: desk.officeId, protocol: 1 });
+    expect(await fetchOfficeInfo(url)).toMatchObject({
+      office: desk.officeId,
+      protocol: 2,
+      boxKey: daemon.office.boxKeys.publicKey,
+    });
     // The Board's API is not served to other offices.
     expect((await fetch(`${url}/v1/companies`)).status).toBe(404);
 
@@ -308,16 +316,18 @@ describe('the mesh', () => {
       company: company.id,
       bootstrap: [{ office: desk.officeId, publicKey: desk.publicKey }],
     });
-    const key = company.companyKey;
-    if (!key) throw new Error('The company has no key');
-    const peerFor = (keys = laptop, secret = key, id = company.id) =>
+    const deskKey = (office: string) => (office === desk.officeId ? desk.publicKey : undefined);
+    const peerFor = (
+      keys = laptop,
+      { id = company.id, boxKeys = new Map<string, string>(), publicKeyFor = deskKey } = {},
+    ) =>
       httpMeshPeer({
         url,
         company: id,
         office: desk.officeId,
-        key: secret,
         keys,
-        publicKeyFor: (office) => (office === desk.officeId ? desk.publicKey : undefined),
+        publicKeyFor,
+        boxKeys,
         clock: systemClock,
       });
 
@@ -331,14 +341,14 @@ describe('the mesh', () => {
       type: EVENT_TYPES.officeAdvertised,
       actor: 'system',
       subject: laptop.officeId,
-      payload: { office: laptop.officeId, addresses: ['http://laptop.local:7420'], protocol: 1 },
+      payload: { office: laptop.officeId, addresses: ['http://laptop.local:7420'], protocol: 2 },
     });
     const pushed = await syncWith(joined.ledger, peerFor());
     expect(pushed.pushed).toMatchObject({ accepted: 1, rejected: [] });
     await company.runner.idle();
     expect(company.runner.state.offices[laptop.officeId]).toMatchObject({
       addresses: ['http://laptop.local:7420'],
-      protocol: 1,
+      protocol: 2,
     });
     expect(company.runner.state.rejected).toEqual([]);
 
@@ -347,16 +357,30 @@ describe('the mesh', () => {
         () => null,
         (error: unknown) => {
           if (!(error instanceof MeshRequestError)) throw error;
-          return { status: error.status, security: error.security };
+          return { status: error.status, security: error.security, message: error.message };
         },
       );
-    // Without the company's key, or from an office it never enrolled.
-    expect(await refusal(peerFor(laptop, generateCompanyKey()))).toEqual({
+    // Sealed to a box key that is not the desk's, as one it replaced: refused, and asked for again.
+    const stale = new Map([[desk.officeId, generateBoxKeys().publicKey]]);
+    expect(await refusal(peerFor(laptop, { boxKeys: stale }))).toMatchObject({
       status: 403,
       security: true,
     });
-    expect(await refusal(peerFor(testOfficeKeys(3)))).toEqual({ status: 403, security: true });
-    expect(await refusal(peerFor(laptop, key, 'cmp_01ARYZ6S410000000000000000'))).toEqual({
+    expect(stale.has(desk.officeId)).toBe(false);
+    expect(await refusal(peerFor(laptop, { boxKeys: stale }))).toBeNull();
+    expect(stale.get(desk.officeId)).toBe(daemon.office.boxKeys.publicKey);
+    // A box key the desk's office key did not sign is not used.
+    expect(await refusal(peerFor(laptop, { publicKeyFor: () => laptop.publicKey }))).toEqual({
+      status: null,
+      security: true,
+      message: `${url} sent a box key that ${desk.officeId} did not sign`,
+    });
+    // From an office it never enrolled, or for a company it does not sync.
+    expect(await refusal(peerFor(testOfficeKeys(3)))).toMatchObject({
+      status: 403,
+      security: true,
+    });
+    expect(await refusal(peerFor(laptop, { id: 'cmp_01ARYZ6S410000000000000000' }))).toMatchObject({
       status: 404,
       security: false,
     });
@@ -369,6 +393,7 @@ describe('the mesh', () => {
     const server = createServer(
       createMeshHandler({
         keys: laptop,
+        box: generateBoxKeys(),
         clock: systemClock,
         logger: silentLogger,
         company: (id) => (served?.id === id ? served : undefined),
@@ -381,8 +406,6 @@ describe('the mesh', () => {
       await createCompany(daemon, { name: 'Acme' });
       const company = daemon.companies.require('acme');
       const desk = daemon.office.keys;
-      const key = company.companyKey;
-      if (!key) throw new Error('The company has no key');
       const joined = await openCompany({
         keys: laptop,
         store: new MemoryEventStore(),
@@ -397,7 +420,6 @@ describe('the mesh', () => {
       served = {
         id: company.id,
         slug: 'acme',
-        key,
         ledger: joined.ledger,
         publicKeyFor: (office) => keysOf.get(office),
       };
@@ -426,7 +448,7 @@ describe('the mesh', () => {
         type: EVENT_TYPES.officeAdvertised,
         actor: 'system',
         subject: laptop.officeId,
-        payload: { office: laptop.officeId, addresses: [laptopUrl], protocol: 1 },
+        payload: { office: laptop.officeId, addresses: [laptopUrl], protocol: 2 },
       });
       const synced = await api<DataResponse<MeshView>>(daemon, '/v1/companies/acme/mesh/sync', {
         method: 'POST',
@@ -437,7 +459,6 @@ describe('the mesh', () => {
         listening: daemon.meshUrl,
         advertised: [daemon.meshUrl],
         syncSeconds: 5,
-        canSync: true,
         deferred: 0,
         fileConflicts: 0,
       });

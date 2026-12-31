@@ -450,7 +450,7 @@ describe('company commands', () => {
     expect(list.stdout).toMatch(/^NAME\s+ID\s+STATUS\s+AGENTS\s+LAST SYNC\s+REACHED AT$/m);
     expect(list.stdout).toMatch(/^Test Office\s+ofc_\w+\s+this office\s+12\s+-\s+-$/m);
     const synced = await cli(['office', 'sync', 'acme', '--json']);
-    expect(JSON.parse(synced.stdout)).toMatchObject({ canSync: true, listening: null });
+    expect(JSON.parse(synced.stdout)).toMatchObject({ listening: null });
     expect(await cli(['office', 'list', 'nope'])).toMatchObject({ code: 1 });
     // Pairing needs the mesh listener, which this daemon does not run.
     expect(await cli(['office', 'invite', 'acme'])).toMatchObject({
