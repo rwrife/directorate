@@ -1900,6 +1900,8 @@ describe('budgets', () => {
       cap: 5_000_000,
       spent: 0,
       status: 'ok',
+      byOffice: [],
+      apart: null,
     });
     expect(founded.scopes.map((s) => s.name)).toEqual([
       'Acme',
@@ -1917,6 +1919,9 @@ describe('budgets', () => {
     expect(used).toBeGreaterThan(0);
     expect(spent.scopes.find((s) => s.name === '#engineering')?.spent).toBe(used);
     expect(spent.scopes[0]?.spent).toBe(used);
+    expect(spent.scopes[0]?.byOffice).toEqual([
+      { office: expect.stringMatching(/^ofc_/), name: expect.any(String), spent: used },
+    ]);
 
     const capped = await setBudget(daemon, { scope: '#engineering', tokens: 100_000 });
     expect(capped.status).toBe(200);

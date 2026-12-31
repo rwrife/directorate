@@ -66,6 +66,8 @@ As built (#147): the budget projection keeps `spentBy`, by scope, period and off
 - `budget show` lists each capped scope's spend by office when more than one office has spent in it. While this office is apart from offices that may spend in a scope, it says from which offices, and what this office and those in touch with it may still spend.
 - `GET /v1/companies/:slug/budgets` carries the same.
 
+As built (#148): the route is `GET /v1/companies/:slug/budget`. Each scope has `byOffice`, what each office spent in the period, most first, and `apart`, null unless offices that may spend in it are apart from this one: the offices apart and the group in touch, by name, the group's share, what it spent, and what is left. `budget show` adds "Spent by office" for capped scopes more than one office spent in, and a table of the shares.
+
 ### Testing
 
 - **Unit tests** cover:

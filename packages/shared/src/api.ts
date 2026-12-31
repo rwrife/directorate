@@ -608,6 +608,34 @@ export interface BudgetScopeInfo {
   spent: number;
   /** Null when the scope has no cap. */
   status: BudgetStatus | null;
+  /** What each office's entries spent in the period, most first (ADR-0033). */
+  byOffice: BudgetOfficeSpend[];
+  /**
+   * While offices that may spend in the scope are apart from this one, what this office and those
+   * in touch with it may spend between them (ADR-0033); null otherwise.
+   */
+  apart: BudgetApartShare | null;
+}
+
+export interface BudgetOfficeSpend {
+  office: string;
+  /** The office's name. */
+  name: string;
+  spent: number;
+}
+
+/** A group of offices' share of a capped scope while others are apart (ADR-0033). */
+export interface BudgetApartShare {
+  /** The offices that may spend in the scope and are apart from this one, by name. */
+  from: string[];
+  /** This office and those in touch with it, by name. */
+  group: string[];
+  /** What the group may spend in the period before the pause point. */
+  share: number;
+  /** What the group has spent in the period. */
+  spent: number;
+  /** What is left of the share, never below zero. */
+  left: number;
 }
 
 /** `GET /v1/companies/:slug/budget`. */

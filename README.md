@@ -121,7 +121,7 @@ node apps/cli/dist/main.js messages acme-studio eng-head    # the reply cites th
 node apps/cli/dist/main.js search acme-studio "sign-up"     # work, messages and answers, ranked
 node apps/cli/dist/main.js question list acme-studio --board  # questions nobody else answered
 node apps/cli/dist/main.js goal sign-off acme-studio <goal-id>
-node apps/cli/dist/main.js budget show acme-studio          # tokens spent this month, by scope
+node apps/cli/dist/main.js budget show acme-studio          # tokens spent this month, by scope and by office
 node apps/cli/dist/main.js budget set acme-studio "#engineering" 500k
 node apps/cli/dist/main.js approval list acme-studio        # decisions agents asked you for
 node apps/cli/dist/main.js approval approve acme-studio <approval-id> --note "Go ahead."

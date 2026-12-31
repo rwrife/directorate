@@ -1,5 +1,13 @@
-import { budgetPeriod, resolveWorkRef, scopeBudget } from '@directorate/core';
 import {
+  apartShare,
+  apartViewOf,
+  budgetPeriod,
+  resolveWorkRef,
+  scopeBudget,
+  spentByOffice,
+} from '@directorate/core';
+import {
+  allowanceSettings,
   type BudgetScopeInfo,
   type BudgetSetPayload,
   type BudgetView,
@@ -12,15 +20,46 @@ import { ApiError } from './errors.js';
 
 /** Token budgets as the Board sees and sets them (ADR-0027). */
 
-/** The company, every department, and the agents and goals with a cap or spend this period. */
-export function budgetView(company: HostedCompany, now: number): BudgetView {
+/**
+ * The company, every department, and the agents and goals with a cap or spend this period, with
+ * what each office spent and this office's share while offices are apart (ADR-0033).
+ */
+export async function budgetView(company: HostedCompany, now: number): Promise<BudgetView> {
+  const forks = await company.ledger.forks();
   const state = company.runner.state;
   const { org, work } = state;
   const budget = state.governance.budget;
-  const info = (scope: string, name: string): BudgetScopeInfo => ({
-    ...scopeBudget(budget, scope, now),
-    name,
-  });
+  const self = company.presence.self;
+  const apartMs = allowanceSettings(company.definition.config).apartMinutes * 60_000;
+  const view = apartViewOf(
+    {
+      away: company.isAway,
+      forked: (office) => forks.has(office),
+      lastHeard: (office) => company.presence.lastHeard(office, now),
+    },
+    self,
+    now,
+    apartMs,
+  );
+  const officeName = (id: string) => state.offices[id]?.name ?? id;
+  const info = (scope: string, name: string): BudgetScopeInfo => {
+    const row = scopeBudget(budget, scope, now);
+    const share = apartShare(state, self, scope, now, view);
+    return {
+      ...row,
+      name,
+      byOffice: Object.entries(spentByOffice(budget, scope, row.period))
+        .map(([office, spent]) => ({ office, name: officeName(office), spent }))
+        .sort((a, b) => b.spent - a.spent || (a.office < b.office ? -1 : 1)),
+      apart: share && {
+        from: share.apart.map(officeName),
+        group: share.group.map(officeName),
+        share: share.allowance,
+        spent: share.spent,
+        left: Math.max(0, share.allowance - share.spent),
+      },
+    };
+  };
   const interesting = (row: BudgetScopeInfo) => row.cap !== null || row.spent > 0;
   const departments = Object.values(org.departments)
     .sort((a, b) => (a.id < b.id ? -1 : 1))
@@ -97,7 +136,7 @@ export async function setBudget(
   const levelsKept = !isCompany || (warnAt === budget.warnAt && pauseAt === budget.pauseAt);
   const recorded = budget.caps[scope] !== undefined || !isCompany;
   if (recorded && cap === request.tokens && levelsKept) {
-    return { budget: budgetView(company, companies.clock.now()), events: [] };
+    return { budget: await budgetView(company, companies.clock.now()), events: [] };
   }
   const payload: BudgetSetPayload = {
     scope,
@@ -133,5 +172,5 @@ export async function setBudget(
       events[0]?.id,
     );
   }
-  return { budget: budgetView(company, companies.clock.now()), events };
+  return { budget: await budgetView(company, companies.clock.now()), events };
 }
