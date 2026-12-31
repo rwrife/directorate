@@ -622,6 +622,61 @@ describe('wiki commands', () => {
     expect((await cli(['wiki', 'edit', 'acme', ref])).stderr).toBe('error: Nothing to change\n');
     expect((await cli(['wiki', 'show', 'acme', 'wiki/faq/none.md'])).code).toBe(1);
   });
+
+  it('reviews pages and rejects candidates', async () => {
+    const write = (title: string) =>
+      cli(['wiki', 'write', 'acme', title, '--kind', 'faq', '--body', `${title}.`]);
+    await write('Release days');
+    await write('Release schedule');
+    expect(
+      (await cli(['wiki', 'review', 'acme', 'wiki/faq/release-schedule.md', '--note', 'Checked.']))
+        .stdout,
+    ).toBe('Confirmed wiki/faq/release-schedule.md is current\n');
+    const superseded = await cli([
+      'wiki',
+      'review',
+      'acme',
+      'wiki/faq/release-days.md',
+      '--superseded-by',
+      'wiki/faq/release-schedule.md',
+    ]);
+    expect(superseded.stdout).toBe(
+      'Marked wiki/faq/release-days.md superseded by wiki/faq/release-schedule.md\n',
+    );
+    expect((await cli(['wiki', 'list', 'acme'])).stdout).toMatch(
+      /^wiki\/faq\/release-days\.md\s+superseded\s/m,
+    );
+
+    const company = (daemon as RunningDaemon).companies.require('acme');
+    const candidate = newId('kcd');
+    await company.ledger.append({
+      type: EVENT_TYPES.knowledgeCandidateProposed,
+      actor: company.runner.state.org.handles['software-engineer'] as `agt_${string}`,
+      payload: {
+        candidate,
+        page: null,
+        base: null,
+        title: 'When we release',
+        kind: 'faq',
+        department: null,
+        acl: null,
+        body: 'Fridays.',
+        sources: [],
+      },
+    });
+    await company.runner.idle();
+    expect((await cli(['wiki', 'reject', 'acme', candidate, 'Covered already.'])).stdout).toBe(
+      `Rejected ${candidate}\n`,
+    );
+    expect((await cli(['wiki', 'candidates', 'acme', '--status', 'rejected'])).stdout).toContain(
+      candidate,
+    );
+    expect(await cli(['wiki', 'reject', 'acme', candidate, 'Again.'])).toMatchObject({
+      code: 1,
+      stderr: `error: Candidate ${candidate} is rejected\n`,
+    });
+    expect((await cli(['wiki', 'review', 'acme', 'wiki/faq/none.md'])).code).toBe(1);
+  });
 });
 
 describe('question commands', () => {

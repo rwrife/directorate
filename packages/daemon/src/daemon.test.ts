@@ -1275,6 +1275,97 @@ describe('knowledge', () => {
     expect((await list('?status=all&board=true')).body.data.map((q) => q.id)).toEqual([unclaimed]);
   });
 
+  it('lets the Board review pages and reject candidates', async () => {
+    const daemon = await start();
+    await createCompany(daemon, { name: 'Acme' });
+    type Page = MutationResponse<PageDetail> & ApiErrorBody;
+    const wiki = '/v1/companies/acme/wiki';
+    const create = async (title: string) =>
+      (
+        await api<Page>(daemon, wiki, {
+          method: 'POST',
+          body: { title, kind: 'faq', body: `${title}.` },
+        })
+      ).body.data;
+    const old = await create('Release days');
+    const current = await create('Release schedule');
+    const review = (ref: string, body: unknown) =>
+      api<Page>(daemon, `${wiki}/${encodeURIComponent(ref)}/review`, { method: 'POST', body });
+
+    const confirmed = await review(current.path, { verdict: 'current', note: 'Still true.' });
+    expect(confirmed.status).toBe(200);
+    expect(confirmed.body.data).toMatchObject({ status: 'published', supersededBy: null });
+    expect(confirmed.body.events[0]?.payload).toMatchObject({
+      revision: current.revision,
+      note: 'Still true.',
+    });
+    const superseded = await review(old.id, {
+      verdict: 'superseded',
+      supersededBy: current.path,
+      revision: old.revision,
+    });
+    expect(superseded.body.data).toMatchObject({ status: 'superseded', supersededBy: current.id });
+    expect((await review(old.id, { verdict: 'superseded' })).status).toBe(400);
+    expect((await review(old.id, { verdict: 'current', supersededBy: current.id })).status).toBe(
+      400,
+    );
+    expect(
+      (await review(old.id, { verdict: 'superseded', supersededBy: 'wiki/faq/none.md' })).status,
+    ).toBe(400);
+    expect(
+      (await review(old.id, { verdict: 'current', revision: 'f'.repeat(64) })).body.error,
+    ).toMatchObject({ code: 'conflict', message: expect.stringContaining('has no revision') });
+    expect((await review('wiki/faq/none.md', { verdict: 'current' })).status).toBe(404);
+
+    const company = daemon.companies.require('acme');
+    const propose = async (title: string) => {
+      const candidate = newId('kcd');
+      await company.ledger.append({
+        type: EVENT_TYPES.knowledgeCandidateProposed,
+        actor: company.runner.state.org.handles['software-engineer'] as `agt_${string}`,
+        payload: {
+          candidate,
+          page: null,
+          base: null,
+          title,
+          kind: 'faq',
+          department: null,
+          acl: null,
+          body: `${title}.`,
+          sources: [],
+        },
+      });
+      await company.runner.idle();
+      return candidate;
+    };
+    const first = await propose('When we release');
+    const second = await propose('Release timing');
+    type Rejected = MutationResponse<CandidateInfo[]> & ApiErrorBody;
+    const reject = (body: unknown) =>
+      api<Rejected>(daemon, '/v1/companies/acme/knowledge/candidates/reject', {
+        method: 'POST',
+        body,
+      });
+    const rejected = await reject({ candidates: [first, second, first], reason: 'Covered.' });
+    expect(rejected.status).toBe(200);
+    expect(rejected.body.data.map((c) => [c.id, c.status])).toEqual([
+      [first, 'rejected'],
+      [second, 'rejected'],
+    ]);
+    expect(rejected.body.data[0]?.resolution).toMatchObject({
+      by: { id: 'board' },
+      page: null,
+      reason: 'Covered.',
+    });
+    expect((await reject({ candidates: [first], reason: 'Again.' })).body.error).toMatchObject({
+      code: 'conflict',
+      message: `Candidate ${first} is rejected`,
+    });
+    expect((await reject({ candidates: ['kcd_nothing'], reason: 'No.' })).status).toBe(404);
+    expect((await reject({ candidates: [], reason: 'No.' })).status).toBe(400);
+    expect(company.runner.state.rejected).toEqual([]);
+  });
+
   it('mirrors pages to wiki/ and records edits made to the files', async () => {
     let daemon = await start();
     await createCompany(daemon, { name: 'Acme' });

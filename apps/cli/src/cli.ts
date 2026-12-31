@@ -686,6 +686,47 @@ const COMMANDS: readonly Command[] = [
     },
   },
   {
+    name: ['wiki', 'review'],
+    args: ['<slug>', '<page>'],
+    summary: 'Confirm a wiki page is current, clearing a stale mark, or mark it superseded',
+    options: { 'superseded-by': { type: 'string' }, note: { type: 'string' } },
+    optionHelp: [
+      ['--superseded-by <page>', 'The page that replaces it: an id, id prefix or path'],
+      ['--note <text>', 'What you checked'],
+    ],
+    run: async (ctx) => {
+      const [slug, ref] = ctx.args as [string, string];
+      const values = ctx.values as Record<string, unknown>;
+      const by = values['superseded-by'] as string | undefined;
+      const note = values.note as string | undefined;
+      const { client } = await discover(ctx.home);
+      const { data } = await client.reviewPage(slug, ref, {
+        verdict: by ? 'superseded' : 'current',
+        ...(by ? { supersededBy: by } : {}),
+        ...(note ? { note } : {}),
+      });
+      if (ctx.json) ctx.print(data);
+      else if (data.supersededBy) {
+        const replacement = await client.page(slug, data.supersededBy);
+        ctx.out(`Marked ${data.path} superseded by ${replacement.path}`);
+      } else ctx.out(`Confirmed ${data.path} is current`);
+      return 0;
+    },
+  },
+  {
+    name: ['wiki', 'reject'],
+    args: ['<slug>', '<candidate>', '<reason>'],
+    summary: 'Reject a knowledge candidate, so it never becomes a page',
+    run: async (ctx) => {
+      const [slug, candidate, reason] = ctx.args as [string, string, string];
+      const { client } = await discover(ctx.home);
+      const { data } = await client.rejectCandidates(slug, { candidates: [candidate], reason });
+      if (ctx.json) ctx.print(data);
+      else ctx.out(`Rejected ${data.map((c) => c.id).join(', ')}`);
+      return 0;
+    },
+  },
+  {
     name: ['wiki', 'candidates'],
     args: ['<slug>'],
     summary: 'List knowledge candidates: proposed pages and answered questions',

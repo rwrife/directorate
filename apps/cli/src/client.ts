@@ -29,6 +29,8 @@ import {
   type PostMessageRequest,
   type QuestionDetail,
   type QuestionSummary,
+  type RejectCandidatesRequest,
+  type ReviewPageRequest,
   type RevisePageRequest,
   type SearchResults,
   type SetGoalRequest,
@@ -326,6 +328,33 @@ export class DaemonClient {
   }
 
   /** Knowledge candidates; pending ones unless `status` says otherwise. */
+  /** Confirms a page is current, or marks it superseded by another. */
+  reviewPage(
+    slug: string,
+    ref: string,
+    request: ReviewPageRequest,
+  ): Promise<MutationResponse<PageDetail>> {
+    return this.#request(
+      'POST',
+      `/companies/${enc(slug)}/wiki/${enc(ref)}/review`,
+      request,
+      randomUUID(),
+    );
+  }
+
+  /** Rejects candidates, so they never become pages. */
+  rejectCandidates(
+    slug: string,
+    request: RejectCandidatesRequest,
+  ): Promise<MutationResponse<CandidateInfo[]>> {
+    return this.#request(
+      'POST',
+      `/companies/${enc(slug)}/knowledge/candidates/reject`,
+      request,
+      randomUUID(),
+    );
+  }
+
   async candidates(slug: string, filter: { status?: string } = {}): Promise<CandidateInfo[]> {
     const suffix = filter.status ? `?${new URLSearchParams({ status: filter.status })}` : '';
     return (
