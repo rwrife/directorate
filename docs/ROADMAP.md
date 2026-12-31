@@ -126,7 +126,7 @@ Design: [ADR-0028](adr/0028-v0-1-release-real-providers-scenario-and-packaging.m
 
 ### Phase 7: Roaming (mesh), after v0.1
 
-Builds the [mesh](MESH.md) on the Phase 1 foundations. Order approximate:
+Builds the [mesh](MESH.md) on the Phase 1 foundations, in parts, each with its own design. Order approximate:
 
 1. **Test first:** the network simulator and convergence property tests, with the mesh invariants as assertions.
 2. **Trust:** office and Board keys, trust list, pairing-code enrollment, revocation, key epochs.
@@ -135,6 +135,18 @@ Builds the [mesh](MESH.md) on the Phase 1 foundations. Order approximate:
 5. **Repair:** checkpoints with quorum co-signing, reconcile-first, conflict records and the resolution ladder.
 6. **Money and work:** per-office allowances, failover with workspace branches, the content-addressed store.
 7. **Views:** office map, lease holders, conflict queue, partition indicator, per-office cost and placement views.
+
+**Part 1** ([ADR-0029](adr/0029-roaming-part-1-sync-pairing-company-files-and-home-offices.md)): one company on two or more machines, synced directly, with each agent working at its home office.
+
+1. Design: ADR-0029.
+2. The sync engine: `MeshPeer` and anti-entropy in `core`, the simulator syncing through it with duplicated and interrupted delivery, and the first invariant checks.
+3. Company files in the ledger: `file.written` and `file.removed`, path rules, the three-way merge, values owned by domain events, recording against a baseline, applying remote changes and reloading.
+4. Home offices: `agent.rehomed`, `agent move`, the office fence on wakes and work, and the scheduler following moves.
+5. Direct sync: the company key, the mesh listener with sealed and signed messages, `office.advertised`, peers, the sync loop and `office list`.
+6. Pairing: `office invite`, `office join` and `office revoke`.
+7. Two offices in CI: daemons pair, sync both ways, work at their agents' home offices, edit the same files and converge, including after a partition.
+
+Later parts: trust and finality (Board keys, key rotation, revocation frontiers, checkpoints, the protocol floor); the Overseer (capabilities, task leases, failover, placement); repair and money (conflict records, contributions, allowances); reach and views (the git relay, LAN discovery, the mesh views).
 
 **Definition of done:** a simulated three-office company survives partitions, offline gaps and a revoked office in CI, converging to identical projections with every mesh invariant holding; then the same scenario runs across real machines.
 

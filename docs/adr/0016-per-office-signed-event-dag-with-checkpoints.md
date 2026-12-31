@@ -1,6 +1,6 @@
 # ADR-0016: Per-office signed event DAG with checkpoints
 
-- **Status:** Accepted
+- **Status:** Accepted (amended by [ADR-0029](0029-roaming-part-1-sync-pairing-company-files-and-home-offices.md): company files sync as file events in the ledger, not through git)
 - **Date:** 2026-12-30
 - **Deciders:** project maintainers
 - **Supersedes:** [ADR-0004](0004-event-log-as-source-of-truth.md)

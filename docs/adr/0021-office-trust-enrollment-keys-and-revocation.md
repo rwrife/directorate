@@ -1,6 +1,6 @@
 # ADR-0021: Office trust: enrollment, keys and revocation
 
-- **Status:** Accepted
+- **Status:** Accepted (amended by [ADR-0029](0029-roaming-part-1-sync-pairing-company-files-and-home-offices.md): the high-entropy pairing code authenticates the exchange directly, without a PAKE, and the invite is the Board's approval)
 - **Date:** 2026-12-30
 - **Deciders:** project maintainers
 
