@@ -343,11 +343,44 @@ export interface MeshView {
   readOnly: string | null;
   /** Minutes an office may go unheard from before it is away (ADR-0031). */
   awayMinutes: number;
+  /** Minutes after the Overseer reports an office away before it moves the office's agents. */
+  fallbackMinutes: number;
+  /** The office that writes the Overseer's entries, as this one sees it; null if none can. */
+  overseer: string | null;
+  /**
+   * Whether this office hears from no other office, so it cannot tell whether they went away or
+   * it did; its Overseer then reports offices away but moves none of their agents.
+   */
+  isolated: boolean;
+  /** Agents that cannot work where they are, by agent id. */
+  stranded: StrandedAgentView[];
   offices: MeshOfficeView[];
   /** Entries from other offices that wait for an earlier entry to arrive. */
   deferred: number;
   fileConflicts: number;
   definitionProblem: string | null;
+}
+
+/** An agent that cannot work where it is (ADR-0031). */
+export interface StrandedAgentView {
+  agent: string;
+  handle: string;
+  /** The office it works from. */
+  office: string;
+  officeName: string;
+  reason: 'away' | 'below_floor' | 'revoked' | 'retired' | 'ineligible';
+  /** Why its office cannot host it, when that office is present. */
+  reasons: string[];
+  /** When its office was reported away or below the floor; null until it is. */
+  reportedAt: string | null;
+  /** Whether it is pinned to an office, so the Overseer leaves it where it is. */
+  pinned: boolean;
+  /** The offices that can host it, by name. */
+  eligible: string[];
+  /** Where the Overseer's fallback would move it, and why; null if pinned or no office can host it. */
+  moveTo: { office: string; name: string; reason: string } | null;
+  /** When the fallback moves it; null if it will not. */
+  movesAt: string | null;
 }
 
 export interface MeshOfficeView {

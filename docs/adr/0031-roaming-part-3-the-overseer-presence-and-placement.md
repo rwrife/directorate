@@ -86,6 +86,13 @@ Tasks are not placed on their own yet. A task is worked in its assignee's wakes,
 
   The fallback moves a stranded CEO like any other agent, so a company whose CEO was on the laptop gets its CEO back. With no eligible office it moves nothing, and the report says why.
 - **Present but not eligible.** The fallback does not move agents whose office is present but not eligible. That office is up, so it can be fixed there, and nothing in the ledger shows the problem to every office alike.
+- **As built** (#138):
+  - **An office that hears from no other does not fail over.** A laptop on a train believes every other office is away and that it is the acting office, so as designed it would pull the company's agents onto itself, and in a company of two offices each side would take the other's. It cannot tell whether they went away or it did. So an office that hears from no other office that can write still reports absences, but its fallback moves no agent away from an office that is away. Agents of a revoked or retired office still move at once, since every office agrees on that. In a company of two offices, the CEO and the Board place the agents of the one that goes away.
+  - A report covers an absence while it gives the same reason and, for an office that is away, nobody has heard from the office since the time the report says it was last heard from.
+  - The fallback places stranded agents in order of id, counting each one it will move towards its new office, so several agents spread across the eligible offices rather than all going to the emptiest.
+  - An office takes over a piece of the acting office's work, a report or a move, once it has seen it due for `fallback_minutes`; it remembers when it first saw it in memory, so a restart starts the wait again.
+  - The daemon also runs the Overseer right after the Board revokes an office, and `office revoke` says which agents moved where and which stay.
+  - `MeshView` carries `fallbackMinutes`, `overseer` (the acting office), `isolated`, and `stranded`, each with why, the offices that can host it, where the fallback would move it, and when.
 
 ### Who may move agents
 

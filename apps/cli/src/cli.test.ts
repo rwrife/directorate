@@ -598,6 +598,10 @@ describe('company commands', () => {
       floor: 3,
       readOnly: 'This company needs Directorate protocol 3; upgrade this office',
       awayMinutes: 60,
+      fallbackMinutes: 30,
+      overseer: 'ofc_b',
+      isolated: false,
+      stranded: [],
       offices: [
         {
           ...office,
@@ -660,6 +664,105 @@ describe('company commands', () => {
         '  Laptop: has not said',
         '  Server: has not said',
       ].join('\n'),
+    );
+    expect(lines).not.toContain('Agents that cannot work where they are');
+  });
+
+  it('lists agents that cannot work where they are, and what the Overseer will do', () => {
+    const office = {
+      status: 'enrolled',
+      addresses: [],
+      protocol: 3,
+      capabilities: null,
+      agents: 1,
+      behind: false,
+      forkedAt: null,
+      address: null,
+      lastSynced: null,
+      lastAttempt: null,
+      lastError: null,
+      nextAttempt: null,
+      failures: 0,
+      pulled: 0,
+      pushed: 0,
+      lastHeard: null,
+      away: false,
+    };
+    const agent = {
+      agent: 'agt_1',
+      office: 'ofc_b',
+      officeName: 'Laptop',
+      reason: 'away' as const,
+      reasons: [],
+      reportedAt: null,
+      pinned: false,
+      eligible: ['Desk'],
+      moveTo: { office: 'ofc_a', name: 'Desk', reason: 'Desk can host it' },
+      movesAt: null,
+    };
+    const mesh = {
+      listening: null,
+      advertised: [],
+      syncSeconds: 30,
+      protocol: 3,
+      floor: 3,
+      readOnly: null,
+      awayMinutes: 60,
+      fallbackMinutes: 30,
+      overseer: 'ofc_a',
+      isolated: false,
+      offices: [
+        { ...office, id: 'ofc_a', name: 'Desk', self: true },
+        { ...office, id: 'ofc_b', name: 'Laptop', self: false, away: true },
+      ],
+      deferred: 0,
+      fileConflicts: 0,
+      definitionProblem: null,
+    };
+    const lines = meshLines({
+      ...mesh,
+      stranded: [
+        { ...agent, handle: 'cto' },
+        {
+          ...agent,
+          handle: 'cfo',
+          reportedAt: '2026-01-02T03:04:00.000Z',
+          movesAt: '2026-01-02T03:34:00.000Z',
+        },
+        { ...agent, handle: 'ios', pinned: true, moveTo: null },
+        { ...agent, handle: 'ml', eligible: [], moveTo: null },
+        { ...agent, handle: 'ops', officeName: 'Old', reason: 'retired', movesAt: 'now' },
+        {
+          ...agent,
+          handle: 'qa',
+          officeName: 'Server',
+          reason: 'ineligible',
+          reasons: ['Server does not serve ollama'],
+        },
+      ],
+    });
+    expect(lines).toContain(
+      [
+        'Agents that cannot work where they are (the Overseer acts at this office)',
+        '  @cto: Laptop is away. The Overseer reports Laptop, then moves it to Desk 30 minutes later, unless the CEO or the Board moves it first.',
+        '  @cfo: Laptop is away (reported 2026-01-02 03:04). The Overseer moves it to Desk at 2026-01-02 03:34, unless the CEO or the Board moves it first.',
+        '  @ios: Laptop is away. It is pinned, so the Overseer leaves it there.',
+        '  @ml: Laptop is away. No office can host it.',
+        '  @ops: Old was retired. The Overseer moves it to Desk.',
+        '  @qa: Server cannot host it: Server does not serve ollama. Desk can; move it there or fix Server.',
+      ].join('\n'),
+    );
+
+    const alone = meshLines({
+      ...mesh,
+      isolated: true,
+      stranded: [{ ...agent, handle: 'cto', reportedAt: '2026-01-02T03:04:00.000Z' }],
+    });
+    expect(alone).toContain(
+      'This office hears from no other, so it cannot tell whether they went away or it did. Its Overseer reports them away but moves none of their agents.',
+    );
+    expect(alone).toContain(
+      '  @cto: Laptop is away (reported 2026-01-02 03:04). Desk can host it.',
     );
   });
 });

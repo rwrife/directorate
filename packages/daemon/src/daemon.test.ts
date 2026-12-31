@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   buildJoinRequest,
+  type Clock,
   createInvite,
   decodeHlc,
   decodePairingCode,
@@ -126,6 +127,7 @@ async function start(
     logger?: Logger;
     configCheckMs?: number;
     mesh?: MeshConfig;
+    clock?: Clock;
   } = {},
 ): Promise<RunningDaemon> {
   const daemon = await startDaemon({
@@ -385,6 +387,115 @@ describe('the mesh', () => {
     await stop(daemon);
     daemon = await start();
     expect(await view()).toMatchObject({ lastHeard: written, away: false });
+  });
+
+  it('reports an office that went away and moves its agents when the fallback’s time has passed', async () => {
+    let offset = 0;
+    const clock: Clock = { now: () => Date.now() + offset };
+    const daemon = await start({ clock });
+    await createCompany(daemon, { name: 'Acme' });
+    const company = daemon.companies.require('acme');
+    const desk = daemon.office.keys.officeId;
+    // The desk acts for the Overseer while it has the lowest id of the offices it hears from.
+    const keys = Array.from({ length: 40 }, (_, i) => testOfficeKeys(i + 2));
+    const laptop = keys[0] as (typeof keys)[number];
+    const server = keys.slice(1).find((k) => k.officeId > desk) as (typeof keys)[number];
+    const office = async (k: typeof laptop, name: string) => {
+      await company.ledger.append({
+        type: EVENT_TYPES.officeEnrolled,
+        actor: 'board',
+        subject: k.officeId,
+        payload: { office: k.officeId, publicKey: k.publicKey, name },
+      });
+      const joined = await openCompany({
+        keys: k,
+        store: new MemoryEventStore(),
+        clock,
+        company: company.id,
+        bootstrap: [{ office: desk, publicKey: daemon.office.keys.publicKey }],
+      });
+      // Writes, as the office, that it is there and what it can do.
+      return async () => {
+        await joined.ledger.ingest(await company.store.readOrdered(null, 10_000));
+        const written = await joined.ledger.append({
+          type: EVENT_TYPES.officeAdvertised,
+          actor: 'system',
+          subject: k.officeId,
+          payload: {
+            office: k.officeId,
+            addresses: [],
+            protocol: MESH_PROTOCOL,
+            capabilities: { os: 'linux', arch: 'x64', providers: ['mock'], tools: [], labels: {} },
+          },
+        });
+        await company.ledger.ingest(written);
+        await company.runner.idle();
+        return decodeHlc(written[0]?.hlc as string).wall;
+      };
+    };
+    const atLaptop = await office(laptop, 'Laptop');
+    const atServer = await office(server, 'Server');
+    const lastHeard = await atLaptop();
+    await atServer();
+    const cto = company.runner.state.org.handles.cto as string;
+    await company.ledger.append({
+      type: EVENT_TYPES.agentRehomed,
+      actor: 'board',
+      subject: cto,
+      payload: { agent: cto, office: laptop.officeId },
+    });
+    expect(await daemon.companies.oversee('acme')).toEqual([]);
+
+    // Two hours later the laptop has not been heard from, and the server has.
+    offset += 2 * 3_600_000;
+    await atServer();
+    const [report] = await daemon.companies.oversee('acme');
+    expect(report).toMatchObject({
+      type: EVENT_TYPES.officeAway,
+      actor: 'overseer',
+      office: desk,
+      payload: { office: laptop.officeId, lastHeard, reason: 'away' },
+    });
+    const view = async () =>
+      (await api<DataResponse<MeshView>>(daemon, '/v1/companies/acme/mesh')).body.data;
+    const reportedAt = new Date(report?.ts as number).toISOString();
+    expect(await view()).toMatchObject({
+      fallbackMinutes: 30,
+      overseer: desk,
+      isolated: false,
+      stranded: [
+        {
+          agent: cto,
+          handle: 'cto',
+          officeName: 'Laptop',
+          reason: 'away',
+          reportedAt,
+          pinned: false,
+          moveTo: { office: server.officeId, name: 'Server' },
+          movesAt: new Date((report?.ts as number) + 30 * 60_000).toISOString(),
+        },
+      ],
+    });
+    expect(await daemon.companies.oversee('acme')).toEqual([]);
+
+    // When nobody else moves it, the Overseer does.
+    offset += 30 * 60_000;
+    await atServer();
+    const [moved] = await daemon.companies.oversee('acme');
+    expect(moved).toMatchObject({
+      type: EVENT_TYPES.agentRehomed,
+      actor: 'overseer',
+      payload: {
+        agent: cto,
+        office: server.officeId,
+        from: laptop.officeId,
+        away: report?.id,
+        reason: 'Laptop is away; Server can host @cto; 0 other agents work there',
+      },
+    });
+    expect(company.runner.state.org.agents[cto]?.homeOffice).toBe(server.officeId);
+    expect(company.runner.state.rejected).toEqual([]);
+    expect((await view()).stranded).toEqual([]);
   });
 
   it('syncs a company with another office over sealed messages, and only with enrolled offices', async () => {
@@ -876,7 +987,7 @@ describe('the mesh', () => {
     });
   });
 
-  it('revokes an office, which can no longer sync or join, and frees its agents to move', async () => {
+  it('revokes an office, which can no longer sync or join, and the Overseer moves its agents', async () => {
     const desk = await start({ mesh: listening() });
     await createCompany(desk, { name: 'Acme' });
     const laptop = await startDaemon({
@@ -917,9 +1028,11 @@ describe('the mesh', () => {
     );
     const revoked = await revoke('laptop', { reason: 'Left on a train' });
     expect(revoked.status).toBe(200);
+    // The laptop's agents move at once to an office that can host them: here, the desk.
     expect(revoked.body.data).toEqual({
       office: { id: laptopId, name: 'Laptop', status: 'revoked' },
-      agents: ['cfo'],
+      agents: [],
+      moved: [{ agent: 'cfo', office: 'Test Office' }],
     });
     expect(revoked.body.events[0]?.payload).toEqual({
       office: laptopId,
@@ -927,8 +1040,10 @@ describe('the mesh', () => {
     });
     expect((await revoke(laptopId)).status).toBe(404);
 
-    // The laptop never synced with the desk, but its word no longer counts, so nothing is forced.
-    expect((await move('Test Office')).status).toBe(200);
+    const company = desk.companies.require('acme');
+    const cfo = company.runner.state.org.handles.cfo as string;
+    expect(company.runner.state.org.agents[cfo]?.homeOffice).toBe(deskId);
+    expect(revoked.body.events).toHaveLength(1);
     const mesh = (await api<DataResponse<MeshView>>(desk, '/v1/companies/acme/mesh')).body.data;
     expect(mesh.offices.find((o) => o.id === laptopId)).toMatchObject({
       status: 'revoked',

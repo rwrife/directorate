@@ -52,5 +52,8 @@ concurrency:
 
 # Optional placement settings, shown with their defaults, for a company run on several machines.
 # An office nobody has heard from in away_minutes is away, and agents are not moved to it.
+# The Overseer reports an away office with agents homed there, and moves them to offices that
+# can host them fallback_minutes later, unless the CEO or the Board moves them first.
 # placement:
 #   away_minutes: 60
+#   fallback_minutes: 30

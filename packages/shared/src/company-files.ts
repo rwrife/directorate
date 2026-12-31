@@ -89,6 +89,8 @@ export const companyDefaultsSchema = z.strictObject({
     .strictObject({
       /** Minutes an office may go unheard from before it is away. */
       away_minutes: z.int().min(1).max(10_080).optional(),
+      /** Minutes after the Overseer reports an office away before it moves the office's agents. */
+      fallback_minutes: z.int().min(1).max(10_080).optional(),
     })
     .optional(),
 });
@@ -140,13 +142,20 @@ export function knowledgeSettings(config: CompanyDefaults): KnowledgeSettings {
 export interface PlacementSettings {
   /** Minutes an office may go unheard from before it is away. */
   readonly awayMinutes: number;
+  /** Minutes after the Overseer reports an office away before it moves the office's agents. */
+  readonly fallbackMinutes: number;
 }
 
-export const DEFAULT_PLACEMENT_SETTINGS: PlacementSettings = { awayMinutes: 60 };
+export const DEFAULT_PLACEMENT_SETTINGS: PlacementSettings = {
+  awayMinutes: 60,
+  fallbackMinutes: 30,
+};
 
 export function placementSettings(config: CompanyDefaults): PlacementSettings {
   return {
     awayMinutes: config.placement?.away_minutes ?? DEFAULT_PLACEMENT_SETTINGS.awayMinutes,
+    fallbackMinutes:
+      config.placement?.fallback_minutes ?? DEFAULT_PLACEMENT_SETTINGS.fallbackMinutes,
   };
 }
 

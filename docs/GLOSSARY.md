@@ -108,7 +108,7 @@ Terms used across the Directorate docs. If you introduce a new term, add it here
 
 **Onboarding packet.** The charter, department standards and recent decisions given to a new hire.
 
-**Overseer.** The deterministic, LLM-free control plane, identical on every office, that manages membership, leases, sync, placement fallback, checkpoints and conflict routing. It keeps the mesh coherent so the CEO can focus on judgement. The present office with the lowest id writes its entries ([ADR-0031](adr/0031-roaming-part-3-the-overseer-presence-and-placement.md)).
+**Overseer.** The deterministic, LLM-free control plane, identical on every office, that manages membership, leases, sync, placement fallback, checkpoints and conflict routing. It keeps the mesh coherent so the CEO can focus on judgement. The present office with the lowest id writes its entries, as the `overseer` actor: it reports offices that went away (`office.away`) and, `placement.fallback_minutes` later, moves their agents to offices that can host them ([ADR-0031](adr/0031-roaming-part-3-the-overseer-presence-and-placement.md)).
 
 **Presence.** When an office last heard from another, by syncing with it, holding its entries, or being told by a third office. An office heard from by nobody for `placement.away_minutes` is **away**, and its agents are **stranded** until it returns or they move ([ADR-0031](adr/0031-roaming-part-3-the-overseer-presence-and-placement.md)).
 

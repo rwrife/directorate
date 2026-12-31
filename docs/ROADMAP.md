@@ -162,7 +162,7 @@ Builds the [mesh](MESH.md) on the Phase 1 foundations, in parts, each with its o
 2. Capabilities and eligibility: protocol 3, detection, `office.labels`, capabilities in the advertisement, the agent `placement` block, `eligibility`, and its use by `agent move` and hires. ✅ (#135)
 3. Presence: observations carried in sync, `placement.away_minutes`, and `office list`. ✅ (#136)
 4. Who may move agents: `office.away`, the projection's rules for moves by the Board, the CEO and the Overseer, the scheduler following every change of home, and invariant 10 in the simulator. ✅ (#137)
-5. The Overseer: the report, the acting office, reporting absences, the fallback, and `office list`.
+5. The Overseer: the report, the acting office, reporting absences, the fallback, and `office list`. ✅ (#138)
 6. The CEO: woken by `office.away`, the placement context, and `org.place`.
 7. Tests across offices: an office going away, the CEO placing its agents, the fallback, and its return across daemons in CI.
 

@@ -86,14 +86,18 @@ describe('runtimeLimits', () => {
     expect(settings({ typo: 1 })).toMatch(/knowledge/);
   });
 
-  it('reads how long an office may go unheard from before it is away', () => {
+  it('reads how long an office may go unheard from before it is away, and before its agents move', () => {
     const settings = (placement?: unknown) => {
       const config = validate(companyDefaultsSchema, { ...base, placement });
       return config.ok ? placementSettings(config.value) : config.reason;
     };
-    expect(settings()).toEqual({ awayMinutes: 60 });
-    expect(settings({ away_minutes: 15 })).toEqual({ awayMinutes: 15 });
+    expect(settings()).toEqual({ awayMinutes: 60, fallbackMinutes: 30 });
+    expect(settings({ away_minutes: 15, fallback_minutes: 5 })).toEqual({
+      awayMinutes: 15,
+      fallbackMinutes: 5,
+    });
     expect(settings({ away_minutes: 0 })).toMatch(/^placement\.away_minutes/);
+    expect(settings({ fallback_minutes: 10_081 })).toMatch(/^placement\.fallback_minutes/);
     expect(settings({ fallback: 1 })).toMatch(/^placement/);
   });
 });

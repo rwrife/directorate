@@ -142,6 +142,8 @@ export interface MeshSyncOptions {
   readonly peers: MeshPeers;
   /** Records edits to the company's files before each round, so they travel with it. */
   readonly beforeRound: () => Promise<void>;
+  /** Runs after each round that synced with an office, such as the Overseer (ADR-0031). */
+  readonly afterRound?: () => Promise<void>;
   readonly timeoutMs?: number;
 }
 
@@ -361,6 +363,7 @@ export class MeshSync {
           });
         }
         await Promise.all(due.map((office) => this.#syncWith(office)));
+        if (!this.#closed) await this.#options.afterRound?.();
       } finally {
         this.#round = null;
         this.#schedule();
