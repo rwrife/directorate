@@ -17,6 +17,7 @@ import {
   type CompanyDetail,
   type CompanySummary,
   type CreateCompanyRequest,
+  type CreateInviteRequestInput,
   type CreatePageRequest,
   type DataResponse,
   type DecideApprovalRequest,
@@ -26,6 +27,9 @@ import {
   type HealthResponse,
   type HireRequestInput,
   type InitiativeDetail,
+  type InviteResponse,
+  type JoinCompanyRequest,
+  type JoinResponse,
   type MeshView,
   type MessageInfo,
   type MessagesPage,
@@ -173,6 +177,20 @@ export class DaemonClient {
         PROVIDER_TEST_TIMEOUT_MS,
       )
     ).data;
+  }
+
+  async invite(slug: string, request: CreateInviteRequestInput = {}): Promise<InviteResponse> {
+    return (
+      await this.#request<DataResponse<InviteResponse>>(
+        'POST',
+        `/companies/${enc(slug)}/invites`,
+        request,
+      )
+    ).data;
+  }
+
+  async join(request: JoinCompanyRequest): Promise<JoinResponse> {
+    return (await this.#request<DataResponse<JoinResponse>>('POST', '/office/join', request)).data;
   }
 
   async mesh(slug: string): Promise<MeshView> {

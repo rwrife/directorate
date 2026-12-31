@@ -193,6 +193,54 @@ const COMMANDS: readonly Command[] = [
     },
   },
   {
+    name: ['office', 'invite'],
+    args: ['<slug>'],
+    summary: 'Make a code that adds another machine to a company',
+    options: { ttl: { type: 'string' } },
+    optionHelp: [['--ttl <minutes>', 'How long the code works, 1-1440 (default 15)']],
+    run: async (ctx) => {
+      const ttl = integerOption(ctx.values.ttl, 'ttl', undefined);
+      const { client } = await discover(ctx.home);
+      const invite = await client.invite(ctx.args[0] as string, {
+        ...(ttl === undefined ? {} : { ttl_minutes: ttl }),
+      });
+      if (ctx.json) ctx.print(invite);
+      else
+        ctx.out(
+          [
+            `Invite to ${invite.company} from ${invite.office.name} (${invite.office.id}), for one machine until ${invite.expiresAt}.`,
+            'On the new machine, with its daemon running, run:',
+            '',
+            `  directorate office join ${invite.code}`,
+            '',
+            'Anyone with the code can join the company until it is used, so pass it on privately.',
+          ].join('\n'),
+        );
+      return 0;
+    },
+  },
+  {
+    name: ['office', 'join'],
+    args: ['<code>'],
+    summary: 'Join a company with a code from one of its offices',
+    options: { slug: { type: 'string' } },
+    optionHelp: [['--slug <slug>', 'Host the company under this slug instead of its own']],
+    run: async (ctx) => {
+      const slug = typeof ctx.values.slug === 'string' ? ctx.values.slug : undefined;
+      const { client } = await discover(ctx.home);
+      const joined = await client.join({ code: ctx.args[0] as string, ...(slug ? { slug } : {}) });
+      if (ctx.json) ctx.print(joined);
+      else
+        ctx.out(
+          [
+            `Joined ${joined.company.name} (${joined.company.slug}) through ${joined.through.name} (${joined.through.id}).`,
+            `This office is ${joined.office.name} (${joined.office.id}); its agents work from their home offices until you move them here.`,
+          ].join('\n'),
+        );
+      return 0;
+    },
+  },
+  {
     name: ['office', 'sync'],
     args: ['<slug>'],
     summary: 'Sync a company with every office this one can reach, now',

@@ -184,6 +184,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
           clock,
           logger,
           company: (id) => companies.meshCompany(id),
+          pair: (request) => companies.acceptJoin(request),
         }),
       );
       meshServer.requestTimeout = 60_000;

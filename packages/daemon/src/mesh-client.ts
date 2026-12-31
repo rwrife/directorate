@@ -8,7 +8,9 @@ import {
   sealMeshMessage,
 } from '@directorate/core';
 import {
+  type JoinRequest,
   MESH_BODY_MAX,
+  MESH_PAIR_PATH,
   MESH_PATHS,
   type MeshOfficeInfo,
   meshErrorSchema,
@@ -16,6 +18,7 @@ import {
   meshOfficeInfoSchema,
   meshPageSchema,
   meshWriteResultSchema,
+  type PairingInvite,
 } from '@directorate/shared';
 
 /** Reaching another office of the same company over HTTP (ADR-0029). */
@@ -141,6 +144,38 @@ export async function fetchOfficeInfo(
     throw new MeshRequestError(`${url} does not answer as a Directorate office`, status, false);
   }
   return parsed.data;
+}
+
+/**
+ * Sends a join request to the office that made the invite, at each address in the code until one
+ * answers. Returns the answer, unchecked, and the address that gave it.
+ */
+export async function requestToJoin(
+  invite: PairingInvite,
+  request: JoinRequest,
+  timeoutMs: number = MESH_TIMEOUT_MS,
+): Promise<{ url: string; answer: unknown }> {
+  let failure = 'it has no address';
+  for (const url of invite.addresses) {
+    let result: { status: number; answer: unknown };
+    try {
+      result = await exchange(url, MESH_PAIR_PATH, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(request),
+        signal: withTimeout(timeoutMs, undefined),
+      });
+    } catch (error) {
+      failure = (error as Error).message;
+      continue;
+    }
+    const refused = meshErrorSchema.safeParse(result.answer);
+    if (refused.success) {
+      throw new MeshRequestError(refused.data.error.message, result.status, result.status === 403);
+    }
+    return { url, answer: result.answer };
+  }
+  throw new MeshRequestError(failure, null, false);
 }
 
 function withTimeout(timeoutMs: number, signal: AbortSignal | undefined): AbortSignal {

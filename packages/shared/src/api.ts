@@ -61,6 +61,8 @@ export const ERROR_CODES = [
   'payload_too_large',
   'unsupported_media_type',
   'internal',
+  /** Another office could not be reached, or refused. */
+  'bad_gateway',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 

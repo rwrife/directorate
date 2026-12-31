@@ -10,6 +10,7 @@ import {
   archivePageRequestSchema,
   cancelWorkRequestSchema,
   createCompanyRequestSchema,
+  createInviteRequestSchema,
   createPageRequestSchema,
   decideApprovalRequestSchema,
   EVENTS_PAGE_DEFAULT,
@@ -17,6 +18,7 @@ import {
   type EventsPage,
   type HealthResponse,
   hireRequestSchema,
+  joinCompanyRequestSchema,
   MESSAGES_PAGE_DEFAULT,
   MESSAGES_PAGE_MAX,
   offboardRequestSchema,
@@ -173,6 +175,12 @@ export function createApiHandler(
       { public: true },
     ),
     route('/office', { GET: () => ok({ data: officeInfo(context.office) }) }),
+    route('/office/join', {
+      POST: async (request) => {
+        const input = request.body(joinCompanyRequestSchema);
+        return ok({ data: await companies.join(input) }, 201);
+      },
+    }),
     route('/daemon/shutdown', {
       POST: () => ({
         status: 202,
@@ -223,6 +231,15 @@ export function createApiHandler(
         const company = companies.require(params.slug as string);
         await company.runner.idle();
         return ok({ data: companies.meshView(company) });
+      },
+    }),
+    route('/companies/:slug/invites', {
+      POST: (request) => {
+        const input = request.body(createInviteRequestSchema);
+        return ok(
+          { data: companies.invite(request.params.slug as string, input.ttl_minutes) },
+          201,
+        );
       },
     }),
     route('/companies/:slug/mesh/sync', {

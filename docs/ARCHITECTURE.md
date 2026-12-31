@@ -454,6 +454,8 @@ Sandboxed execution, egress allowlists, secrets in the OS keychain (encrypted-fi
 | `GET /v1/companies/:slug/agents/:ref` | One agent by id or handle, with tools, skills, persona and activity (wakes, model calls, tokens, last outcome). |
 | `POST /v1/companies/:slug/agents` | The Board hires an individual contributor into a department, like a colleague or with its own role, tools and persona; its file is written from the ledger and it wakes to an onboarding packet. |
 | `POST /v1/companies/:slug/agents/:ref/pause`, `…/resume` | The Board pauses an agent, so it does not wake, or resumes it. |
+| `POST /v1/companies/:slug/invites` | A single-use code that adds another office to the company, valid for `ttl_minutes` (15 by default, up to a day). Needs the mesh listener. |
+| `POST /v1/office/join` | Joins a company with a code from one of its offices and hosts it here, under `slug` if given. |
 | `GET /v1/companies/:slug/mesh`, `POST …/mesh/sync` | The company's offices and how this office syncs with each: addresses, agents, last sync, last error, entries taken and given; deferred entries and file conflicts. `sync` runs a round at once. |
 | `POST /v1/companies/:slug/agents/:ref/move` | The Board moves an agent to another enrolled office, by its name or id, which wakes it from then on; `force` moves it from an office that has not synced lately. |
 | `POST /v1/companies/:slug/agents/:ref/offboard` | The Board offboards an agent with a handoff note: its open tasks go to a successor (by default its manager), its handle is freed and its file is archived. |
@@ -580,6 +582,7 @@ flowchart LR
 | Method and path | Purpose |
 |---|---|
 | `GET /mesh/v1/office` | Which office listens here and the protocol it speaks. Unsigned, so only a hint. |
+| `POST /mesh/v1/pair` | A new office's request to join with an invite; plain JSON, authenticated by the code's secret. |
 | `POST /mesh/v1/companies/:id/frontier` | The latest entry this office holds from each office. |
 | `POST /mesh/v1/companies/:id/read` | Entries after a cursor, in pages of up to 1,000. |
 | `POST /mesh/v1/companies/:id/write` | Entries for this office's ledger, which checks each one as it checks any other. |
@@ -587,5 +590,7 @@ flowchart LR
 The company routes carry sealed messages: the body is encrypted with a key derived from the company key for the sender and direction, and the sender signs the header and sealed body with its office key. A request from an office that is not enrolled, or that cannot be opened with the company key, is refused with `403`; a company this office does not sync is a `404`. Each office records where it can be reached in an `office.advertised` entry (`mesh.advertise`, or `http://<hostname>:<port>` by default) when the listener starts with addresses the ledger does not have yet; only the office itself can record its own.
 
 **The sync loop.** Every company this office holds the key for syncs with each other enrolled office it can reach: at the addresses that office advertised, or at a `mesh.peers` address where it answered `GET /mesh/v1/office`. A round runs every `mesh.sync_seconds` (30 by default) and two seconds after new entries, from this office or another, so entries travel on through offices that can reach each other. Each round first records edits to the company's files, then runs the sync engine with each office that is due. An office that cannot be reached is retried after 5 seconds, doubling up to 5 minutes. The last successful sync with each office is what `agent move` checks before moving an agent away from it. `directorate office list <company>` shows it all, and `office sync <company>` runs a round at once.
+
+**Pairing.** `directorate office invite <company>` makes a single-use code, held only in the daemon's memory, that names the company, this office and its addresses, and carries a 256-bit secret. `directorate office join <code>` on the new machine sends a join request to `POST /mesh/v1/pair`, proven with the secret and signed with the new office's key. The inviting office enrolls it as the Board (`office.enrolled`) and replies with the company key sealed with the secret and the company's trust anchors. The new office syncs the whole ledger from the inviting office in a staging folder, checks that the history enrolls both offices, writes the company's files from the ledger, and only then hosts the company. It needs no listener of its own, since it can sync by reaching out.
 
 **Portability rules, extended.** No assumption that peers are online together; no wall-clock trust (HLC); no reliance on a central coordinator for correctness; transports sit behind a port so a relay server can be added later without touching the ledger.

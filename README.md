@@ -84,11 +84,11 @@ A company is not tied to one computer. Each machine you enroll becomes an **offi
 
 - **Work follows capability.** Tasks can require an OS, a GPU, a repository, a secret that only one machine holds, or you being physically there. The CEO decides among eligible offices; a deterministic fallback places work when the CEO's machine is offline; you can pin work anywhere.
 - **Offices come and go.** Each office keeps working while disconnected, within the leases and budget allowance it already holds. When it reconnects it syncs, re-validates what it did, and any conflicts resolve through a ladder: deterministic rules, then the owning agent (such as the department head or the CKO), then you.
-- **A git-like ledger.** Every office writes its own signed log; the logs cross-link into a DAG and merge deterministically. Markdown stays in git.
+- **A git-like ledger.** Every office writes its own signed log; the logs cross-link into a DAG and merge deterministically. The company's files travel in the ledger too, so every office has the same definition.
 - **The Overseer.** A deterministic, LLM-free control plane runs on every office, above the CEO, handling membership, fenced leases, sync, checkpoints and conflict routing, so the mesh stays coherent even when LLMs or the CEO are unavailable.
 - **No server required.** Offices sync over your LAN, a VPN you already run, or a private git remote, and everything on a relay is end-to-end encrypted.
 
-A company on a single machine is simply a mesh of one. See [MESH](docs/MESH.md) for the full design.
+A company on a single machine is simply a mesh of one. See [MESH](docs/MESH.md) for the full design. Offices can already pair and sync directly; [run a company on two machines](#run-a-company-on-two-machines) shows how.
 
 ## Try it
 
@@ -205,6 +205,28 @@ pnpm scenario --model ollama/qwen2.5:7b --config config.yaml --wake-seconds 1800
 `--config` takes a `config.yaml` like the one above, declaring the model's provider; its API key comes from the environment as usual. The scenario first asks the model for one word, so a provider that cannot answer stops it at once. A wake may take 120 seconds by default; for a slow model, such as one on a CPU, raise that with `--wake-seconds` and wake fewer agents at once with `--active-agents`. The home folder is kept (`--home <dir>` picks it), with `report.json`, the daemon's log, and the company with its git history and ledger. The command exits with 1 if a step fails or either rate is under 100%. Run `pnpm scenario --help` for every option.
 
 The **Scenario** workflow runs it on a real model from the Actions tab (**Run workflow**). By default the model runs on the runner's CPU through Ollama (`qwen2.5:7b`): no secret and no cost, but a run takes hours. To use a hosted model instead, add its key as the repository secret `SCENARIO_API_KEY` and pick `openai-compatible`, with the API's base URL and the model. The table is in the run's summary, and the report, the logs and the company, ledger included, are uploaded as an artifact.
+
+### Run a company on two machines
+
+Each machine runs its own daemon and becomes an office of the company. The office that invites needs a port the other can reach, set in its `config.yaml` (read when the daemon starts, so restart it after editing):
+
+```yaml
+schema: 1
+mesh:
+  listen: 0.0.0.0:7420 # other offices connect here; the Board's API stays on 127.0.0.1
+  advertise: [http://desk.local:7420] # optional: how others reach it, http://<hostname>:7420 by default
+```
+
+```text
+# on the machine with the company
+node apps/cli/dist/main.js office invite acme-studio
+# on the new machine, with its daemon running
+node apps/cli/dist/main.js office join directorate-invite-...
+node apps/cli/dist/main.js office list acme-studio          # both offices, and when each last synced
+node apps/cli/dist/main.js agent move acme-studio cfo <office>  # the CFO now works from that office
+```
+
+The code works once, for 15 minutes (`--ttl` changes that), and anyone holding it can join, so pass it on privately. The offices exchange ledger entries encrypted with the company's key and signed by the sending office, every 30 seconds and within seconds of a change; a machine without `mesh.listen` syncs by reaching the others, and `office sync` syncs at once. Agents keep working from their home office (at first, the machine that created the company) until you move them.
 
 ## What it might look like
 

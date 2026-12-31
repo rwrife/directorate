@@ -11,6 +11,7 @@ import {
 } from '@directorate/core';
 import {
   MESH_BODY_MAX,
+  MESH_PAIR_PATH,
   MESH_PATHS,
   MESH_PROTOCOL,
   type MeshOfficeInfo,
@@ -44,11 +45,14 @@ export interface MeshHandlerOptions {
   readonly logger: Logger;
   /** The company with this id, if this office syncs it. */
   readonly company: (id: string) => MeshCompany | undefined;
+  /** Answers a new office's request to join with an invite; absent where nobody is invited. */
+  readonly pair?: (request: unknown) => Promise<{ status: number; body: unknown }>;
 }
 
 const COMPANY_ROUTE = /^\/mesh\/v1\/companies\/([A-Za-z0-9_]{1,64})\/(frontier|read|write)$/;
 /** A sealed body and its envelope. */
 const REQUEST_MAX = MESH_BODY_MAX + 64 * 1024;
+const JOIN_REQUEST_MAX = 16 * 1024;
 
 export function createMeshHandler(
   options: MeshHandlerOptions,
@@ -76,6 +80,22 @@ async function handle(
     if (request.method !== 'GET') return refuse(response, 405, 'method_not_allowed', 'Use GET');
     const info: MeshOfficeInfo = { office: keys.officeId, protocol: MESH_PROTOCOL };
     return send(response, 200, info);
+  }
+  if (path === MESH_PAIR_PATH) {
+    if (request.method !== 'POST') return refuse(response, 405, 'method_not_allowed', 'Use POST');
+    const text = await readBody(request, JOIN_REQUEST_MAX);
+    if (text === null) return refuse(response, 413, 'too_large', 'The request is too large');
+    let body: unknown;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      return refuse(response, 400, 'bad_request', 'The request is not JSON');
+    }
+    if (!options.pair) {
+      return refuse(response, 404, 'not_found', 'The invite is unknown or has expired');
+    }
+    const answer = await options.pair(body);
+    return send(response, answer.status, answer.body);
   }
   const route = COMPANY_ROUTE.exec(path);
   if (!route) return refuse(response, 404, 'not_found', 'There is no such mesh route');

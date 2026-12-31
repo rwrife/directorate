@@ -23,6 +23,7 @@ export * from './merge.js';
 export * from './mesh-message.js';
 export * from './messaging.js';
 export * from './org.js';
+export * from './pairing.js';
 export * from './policy.js';
 export * from './projection.js';
 export * from './questions.js';

@@ -2,18 +2,24 @@ import { access, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs
 import { dirname, join, normalize, sep } from 'node:path';
 import {
   type AgentRecord,
+  buildJoinRequest,
   buildOrgIndex,
+  buildWelcome,
   type Clock,
   type CompanyDefinition,
   type CompanyKey,
   type CompanyModel,
+  checkJoinRequest,
   companyBudgetDraft,
   companyModelProjection,
+  createInvite,
+  decodePairingCode,
   draftHire,
   draftMove,
   draftOffboarding,
   draftStatusChange,
   emptyBudget,
+  encodePairingCode,
   foundCompany,
   instantiateTemplate,
   type KeyDirectory,
@@ -28,10 +34,12 @@ import {
   type OrgIndex,
   type OrgIndexEntry,
   openCompany,
+  openWelcome,
   orgSeedDrafts,
   ProjectionRunner,
   parseModelRef,
   renderAgentFile,
+  syncWith,
 } from '@directorate/core';
 import { Scheduler } from '@directorate/runtime';
 import {
@@ -47,7 +55,10 @@ import {
   companyFilePathProblem,
   EVENT_TYPES,
   type HireRequest,
+  type InviteResponse,
   insertYamlKeys,
+  type JoinCompanyRequest,
+  type JoinResponse,
   knowledgeSettings,
   MESH_PROTOCOL,
   type MeshView,
@@ -65,10 +76,18 @@ import { approvalsWaiting } from './approvals.js';
 import { ApiError } from './errors.js';
 import { FilesMirror } from './files-mirror.js';
 import { actorIdentity, BOARD_IDENTITY, type GitIdentity, type GitVersioning } from './git.js';
+import { Invites } from './invites.js';
 import type { Logger } from './logger.js';
+import { httpMeshPeer, MeshRequestError, requestToJoin } from './mesh-client.js';
 import type { MeshCompany } from './mesh-server.js';
 import { MeshPeers, MeshSync } from './mesh-sync.js';
-import { createCompanyKey, type Office, readCompanyKey } from './office.js';
+import {
+  createCompanyKey,
+  type Office,
+  readCompanyKey,
+  removeCompanyKey,
+  saveCompanyKey,
+} from './office.js';
 import { companyPaths } from './paths.js';
 import { SearchEmbedder } from './search-embedder.js';
 import { readTree, type TemplateLibrary } from './templates.js';
@@ -149,10 +168,14 @@ export class CompanyService {
   #meshAddresses: readonly string[] | null = null;
   #meshUrl: string | null = null;
   readonly #peers: MeshPeers;
+  readonly #invites: Invites;
+  /** Companies this office is joining, by id. */
+  readonly #joining = new Set<string>();
 
   constructor(options: CompanyServiceOptions) {
     this.#options = options;
     this.#peers = options.peers ?? new MeshPeers([], { clock: options.clock });
+    this.#invites = new Invites(options.clock);
   }
 
   /** Opens every company in the companies folder. Companies that fail to open are logged and skipped. */
@@ -281,6 +304,301 @@ export class CompanyService {
     await company.sync.syncNow();
     await company.runner.idle();
     return company;
+  }
+
+  /** A single-use invite for the Board to give a new machine (ADR-0029). */
+  invite(slug: string, ttlMinutes: number): InviteResponse {
+    const company = this.require(slug);
+    if (!company.companyKey) {
+      throw new ApiError('conflict', 'This office has no key for the company, so it cannot invite');
+    }
+    const addresses = this.#meshAddresses ?? [];
+    if (addresses.length === 0) {
+      throw new ApiError(
+        'conflict',
+        'The mesh listener is off, so a new office could not reach this one. Set mesh.listen in config.yaml and restart the daemon',
+      );
+    }
+    const self = this.officeId;
+    const held = this.#invites.add(
+      createInvite({ company: company.id, office: self, addresses }),
+      ttlMinutes * 60_000,
+    );
+    this.#options.logger.info('Made an invite to the company', {
+      slug,
+      expiresAt: new Date(held.expiresAt).toISOString(),
+    });
+    return {
+      code: encodePairingCode(held.invite),
+      company: company.slug,
+      expiresAt: new Date(held.expiresAt).toISOString(),
+      office: {
+        id: self,
+        name: company.runner.state.offices[self]?.name ?? this.#options.office.name,
+      },
+      addresses: [...addresses],
+    };
+  }
+
+  /**
+   * Answers a new office's request to join, sent to the mesh listener: enrolls it as the Board,
+   * whose invite it holds, and hands it the company key.
+   */
+  async acceptJoin(input: unknown): Promise<{ status: number; body: unknown }> {
+    const refused = (status: number, code: string, message: string) => ({
+      status,
+      body: { error: { code, message } },
+    });
+    const id = (input as { invite?: unknown } | null)?.invite;
+    const held = typeof id === 'string' ? this.#invites.get(id) : undefined;
+    if (!held) {
+      return refused(404, 'not_found', 'The invite is unknown or has expired; make a new one');
+    }
+    const checked = checkJoinRequest(input, held.invite);
+    if (!checked.ok) {
+      if (checked.security) {
+        this.#options.logger.warn('Refused a request to join', { reason: checked.reason });
+      }
+      return refused(
+        checked.security ? 403 : 400,
+        checked.security ? 'forbidden' : 'bad_request',
+        checked.reason,
+      );
+    }
+    const request = checked.value;
+    const company = this.byId(held.invite.company);
+    if (!company?.companyKey)
+      return refused(404, 'not_found', 'This office no longer has the company');
+    await company.runner.idle();
+    if (held.joined && held.joined.office !== request.office) {
+      return refused(403, 'forbidden', 'The invite was already used by another office');
+    }
+    const existing = company.runner.state.offices[request.office];
+    if (existing && existing.status !== 'enrolled') {
+      return refused(403, 'forbidden', `That office was ${existing.status}; it cannot join again`);
+    }
+    if (!existing && !held.joined) {
+      // Using the invite and enrolling the office happen together.
+      held.joined = { office: request.office };
+      try {
+        await company.ledger.append({
+          type: EVENT_TYPES.officeEnrolled,
+          actor: 'board',
+          subject: request.office,
+          payload: { office: request.office, publicKey: request.publicKey, name: request.name },
+        });
+      } catch (error) {
+        held.joined = null;
+        throw error;
+      }
+      await company.runner.idle();
+      this.#options.logger.info('An office joined the company', {
+        slug: company.slug,
+        office: request.office,
+        name: request.name,
+      });
+    }
+    held.joined ??= { office: request.office };
+    const state = company.runner.state;
+    const founder = state.company ? state.offices[state.company.foundingOffice] : undefined;
+    if (!state.company || !founder) throw new Error('The company has no founding office');
+    const self = this.officeId;
+    return {
+      status: 200,
+      body: buildWelcome(held.invite, request, {
+        keys: this.#options.office.keys,
+        name: state.offices[self]?.name ?? this.#options.office.name,
+        companyKey: company.companyKey,
+        anchors: {
+          foundingOffice: founder.id,
+          foundingKey: founder.publicKey,
+          genesis: state.company.genesis,
+        },
+      }),
+    };
+  }
+
+  /**
+   * Joins a company with an invite from one of its offices (ADR-0029): asks that office to enroll
+   * this one, copies the ledger from it, writes the company's files from the ledger and hosts it.
+   */
+  async join(request: JoinCompanyRequest): Promise<JoinResponse> {
+    const decoded = decodePairingCode(request.code);
+    if (!decoded.ok) throw new ApiError('bad_request', decoded.reason);
+    const invite = decoded.value;
+    const { office, clock, logger, companiesDir } = this.#options;
+    if (invite.office === office.keys.officeId) {
+      throw new ApiError(
+        'bad_request',
+        'This office made the invite; use it on the machine that should join',
+      );
+    }
+    const hosted = this.byId(invite.company);
+    if (hosted) {
+      throw new ApiError('conflict', `This office already has the company, as "${hosted.slug}"`);
+    }
+    if (request.slug && (this.#companies.has(request.slug) || this.#creating.has(request.slug))) {
+      throw new ApiError('conflict', `This office already has a company "${request.slug}"`);
+    }
+    if (this.#joining.has(invite.company)) {
+      throw new ApiError('conflict', 'This office is already joining the company');
+    }
+    this.#joining.add(invite.company);
+    const staging = companyPaths(companiesDir, `.joining-${invite.company}`);
+    let keySaved = false;
+    try {
+      const joinRequest = buildJoinRequest(invite, office.keys, {
+        name: office.name,
+        addresses: this.#meshAddresses ?? [],
+      });
+      let answered: { url: string; answer: unknown };
+      try {
+        answered = await requestToJoin(invite, joinRequest);
+      } catch (error) {
+        if (!(error instanceof MeshRequestError)) throw error;
+        if (error.status === null) {
+          throw new ApiError(
+            'bad_gateway',
+            `Could not reach the office that made the invite: ${error.message}`,
+          );
+        }
+        throw new ApiError(
+          error.status === 404 ? 'not_found' : error.status === 403 ? 'forbidden' : 'bad_gateway',
+          `The office that made the invite refused: ${error.message}`,
+        );
+      }
+      const opened = openWelcome(answered.answer, invite, joinRequest);
+      if (!opened.ok) {
+        throw new ApiError(
+          'bad_gateway',
+          `The answer to the join request was refused: ${opened.reason}`,
+        );
+      }
+      const { companyKey, anchors, inviter } = opened.value;
+
+      await rm(staging.dir, { recursive: true, force: true });
+      await mkdir(staging.stateDir, { recursive: true });
+      await saveCompanyKey(office, invite.company, companyKey);
+      keySaved = true;
+      const store = SqliteEventStore.open(staging.database);
+      let slug: string;
+      let name: string;
+      try {
+        const copy = await openCompany({
+          keys: office.keys,
+          store,
+          clock,
+          company: invite.company,
+          bootstrap: [
+            { office: anchors.foundingOffice, publicKey: anchors.foundingKey },
+            { office: inviter.office, publicKey: inviter.publicKey },
+          ],
+        });
+        const report = await syncWith(
+          copy.ledger,
+          httpMeshPeer({
+            url: answered.url,
+            company: invite.company,
+            office: inviter.office,
+            key: companyKey,
+            keys: office.keys,
+            publicKeyFor: (id) => (id === inviter.office ? inviter.publicKey : undefined),
+            clock,
+          }),
+        ).catch((error: unknown) => {
+          throw new ApiError(
+            'bad_gateway',
+            `Could not copy the company: ${(error as Error).message}`,
+          );
+        });
+        if (report.stopped) {
+          throw new ApiError('bad_gateway', `Copying the company stopped: ${report.stopped}`);
+        }
+        const runner = new ProjectionRunner(store, companyModelProjection);
+        const unfollow = runner.follow(copy.ledger, () => {});
+        try {
+          await runner.idle();
+          const state = runner.state;
+          const self = state.offices[office.keys.officeId];
+          if (
+            state.company?.id !== invite.company ||
+            state.company.genesis !== anchors.genesis ||
+            state.company.foundingOffice !== anchors.foundingOffice ||
+            state.offices[inviter.office]?.status !== 'enrolled' ||
+            self?.status !== 'enrolled'
+          ) {
+            throw new ApiError(
+              'bad_gateway',
+              "The company's ledger does not match the invite, or does not enroll this office",
+            );
+          }
+          slug = request.slug ?? state.company.slug;
+          name = self.name;
+          if (
+            this.#companies.has(slug) ||
+            this.#creating.has(slug) ||
+            (await exists(companyPaths(companiesDir, slug).dir))
+          ) {
+            throw new ApiError(
+              'conflict',
+              `This office already has a company "${slug}"; join with another slug to host it under that one`,
+            );
+          }
+          // The files, and the baseline that says they came from the ledger.
+          const mirror = new FilesMirror({
+            slug,
+            company: invite.company,
+            dir: staging.dir,
+            stateDir: staging.stateDir,
+            ledger: copy.ledger,
+            runner,
+            logger,
+            definition: () => {
+              throw new Error('A company that is joining has no definition yet');
+            },
+            queue: (task) => task(),
+            reload: async () => {},
+          });
+          await mirror.run('system');
+          await writeFile(join(staging.dir, '.gitignore'), GITIGNORE);
+        } finally {
+          unfollow();
+          await runner.idle();
+        }
+      } finally {
+        await store.close();
+      }
+
+      if (this.#companies.has(slug) || this.#creating.has(slug)) {
+        throw new ApiError('conflict', `This office already has a company "${slug}"`);
+      }
+      this.#creating.add(slug);
+      try {
+        const target = companyPaths(companiesDir, slug).dir;
+        await rename(staging.dir, target);
+        let company: HostedCompany;
+        try {
+          company = await this.#open(slug);
+        } catch (error) {
+          await rm(target, { recursive: true, force: true });
+          throw error;
+        }
+        logger.info('Joined the company', { slug, through: inviter.name });
+        return {
+          company: describe(company),
+          through: { id: inviter.office, name: inviter.name },
+          office: { id: office.keys.officeId, name },
+        };
+      } finally {
+        this.#creating.delete(slug);
+      }
+    } catch (error) {
+      await rm(staging.dir, { recursive: true, force: true });
+      if (keySaved && !this.byId(invite.company)) await removeCompanyKey(office, invite.company);
+      throw error;
+    } finally {
+      this.#joining.delete(invite.company);
+    }
   }
 
   #startSync(company: HostedCompany): void {
