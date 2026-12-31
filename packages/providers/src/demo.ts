@@ -1,14 +1,21 @@
 import type { ModelRequest } from '@directorate/core';
+import { type JsonValue, QUESTION_BODY_MAX, SEARCH_QUERY_MAX } from '@directorate/shared';
 import { demoWork } from './demo-work.js';
 import { MockProvider, type MockReplySpec, type MockRule } from './mock.js';
 
 /**
  * The offline demo model, `mock/scripted`, which new companies use until a real provider is
- * configured. Every agent answers whoever messaged it with a short scripted note; replies mention
- * no one, so they wake no one. Work wakes take the next step on the work with placeholder content
- * (see demo-work.ts), so a goal goes from plan to audit offline. Questions routed to an agent get a
- * placeholder answer, and answers wake their asker to no further effect. The curator's wakes for
- * candidates, stale pages and closed goals are left alone, so placeholders never reach the wiki.
+ * configured, simulating the company's loops with clearly labelled placeholders:
+ * - Every agent answers whoever messaged it with a short scripted note, citing what the knowledge
+ *   base has on the message. Asked a real question (at least four words, ending in "?") that the
+ *   knowledge base has nothing on, it searches, then asks the experts. Replies mention no one, so
+ *   they wake no one.
+ * - Work wakes take the next step on the work with placeholder content (see demo-work.ts), so a
+ *   goal goes from plan to audit offline.
+ * - Questions routed to an agent get a placeholder answer, and answers wake their asker to no
+ *   further effect, though the answered question is then found by search.
+ * - The curator rejects the demo's own placeholder answers, so they never reach the wiki, and
+ *   leaves stale pages, closed goals and everything else for a real model.
  */
 
 /** The first line of a wake's user message (see the runtime's context assembly). */
@@ -22,16 +29,23 @@ const ANSWER_WAKE = /^You were woken because .+ answered your question \([^)]+\)
 const QUESTION_ID = /<question id="(qst_[0-9A-HJKMNP-TV-Z]{26})"/;
 /** The first line of the curator's wake about candidates, stale pages or closed goals. */
 const CURATION_WAKE = /^You were woken as the curator\b/m;
+/** The trigger's fence, the first message in a message wake's context. */
+const TRIGGER = /<message id="([0-9a-f]+)"[^>]*>\n([\s\S]*?)\n<\/message>/;
+/** The best result in the context's "From the knowledge base". */
+const KNOWLEDGE =
+  /<knowledge ref="([^"]+)" source="[^"]+" title="([^"]*)">\n([\s\S]*?)\n<\/knowledge>/;
+const CANDIDATE = /<candidate id="([^"]+)"[^>]*>\n([\s\S]*?)\n<\/candidate>/g;
+/** What marks the demo's placeholder answers. */
+const PLACEHOLDER = 'answering with the offline demo model';
+const QUOTE_MAX = 160;
 
 export function demoReply(request: ModelRequest): MockReplySpec {
   const last = request.messages.at(-1);
-  // After a tool result the wake is done.
-  if (last?.role !== 'user') return 'Done.';
   const agent = request.metadata?.agent ?? 'an agent';
+  if (last?.role === 'tool') return afterTool(request, agent);
+  if (last?.role !== 'user') return 'Done.';
   if (ANSWER_WAKE.test(last.content)) return 'Noted the answer.';
-  if (CURATION_WAKE.test(last.content)) {
-    return `${agent} leaves curation to a real model: the offline demo model does not edit the wiki.`;
-  }
+  if (CURATION_WAKE.test(last.content)) return curate(request, agent, last.content);
   const question = QUESTION_WAKE.test(last.content) ? QUESTION_ID.exec(last.content)?.[1] : null;
   if (question) {
     if (!request.tools?.some((t) => t.name === 'knowledge.answer')) {
@@ -46,12 +60,76 @@ export function demoReply(request: ModelRequest): MockReplySpec {
   const work = demoWork(request, last.content);
   if (typeof work === 'string') return work;
   if (work) return { toolCalls: work };
+  const known = KNOWLEDGE.exec(last.content);
+  if (known) return reply(request, agent, cited(known[2] ?? '', known[1] ?? '', known[3] ?? ''));
+  // Asked something the wake's context has nothing on: search, then ask if that finds nothing.
+  const trigger = WOKEN_BY.test(last.content) ? TRIGGER.exec(last.content) : null;
+  const asked = trigger?.[2]?.trim() ?? '';
+  if (isQuestion(asked) && offers(request, 'knowledge.search')) {
+    const query = asked.slice(0, SEARCH_QUERY_MAX);
+    return { toolCalls: [{ name: 'knowledge.search', arguments: { query } }] };
+  }
+  return reply(request, agent, '');
+}
+
+/** The next step after a tool call: what a search or a question found, or done. */
+function afterTool(request: ModelRequest, agent: string): MockReplySpec {
+  const call = request.messages.findLast((m) => m.role === 'assistant')?.toolCalls?.at(-1);
+  const result = parseResult(request.messages.at(-1)?.content ?? '');
+  const trigger = TRIGGER.exec(wakeContext(request));
+  if (call?.name === 'knowledge.search') {
+    const hits = Array.isArray(result.results) ? (result.results as unknown as Hit[]) : [];
+    // The search finds the message that asked, too.
+    const hit = hits.find((h) => h.ref !== trigger?.[1]);
+    if (hit) return reply(request, agent, cited(hit.title, hit.ref, hit.snippet));
+    if (trigger?.[2] && offers(request, 'knowledge.ask')) {
+      const question = trigger[2].slice(0, QUESTION_BODY_MAX);
+      return { toolCalls: [{ name: 'knowledge.ask', arguments: { question } }] };
+    }
+    return reply(request, agent, '');
+  }
+  if (call?.name === 'knowledge.ask' && typeof result.question === 'string') {
+    const whom = typeof result.routed_to === 'string' ? result.routed_to : 'the experts';
+    return reply(
+      request,
+      agent,
+      `Nothing in the knowledge base answers this yet, so I asked ${unmention(whom)} (${result.question}).`,
+    );
+  }
+  if (call?.name === 'knowledge.ask') return reply(request, agent, '');
+  return 'Done.';
+}
+
+interface Hit {
+  readonly ref: string;
+  readonly title: string;
+  readonly snippet: string;
+}
+
+/** The curator rejects the demo's placeholder answers and leaves the rest to a real model. */
+function curate(request: ModelRequest, agent: string, content: string): MockReplySpec {
+  const placeholders = [...content.matchAll(CANDIDATE)]
+    .filter((m) => m[2]?.includes(PLACEHOLDER))
+    .map((m) => m[1] as string)
+    .slice(0, 10);
+  if (placeholders.length > 0 && offers(request, 'knowledge.reject')) {
+    const reason = 'A placeholder answer from the offline demo model; nothing to keep.';
+    return {
+      toolCalls: [{ name: 'knowledge.reject', arguments: { candidates: placeholders, reason } }],
+    };
+  }
+  return `${agent} leaves curation to a real model: the offline demo model does not edit the wiki.`;
+}
+
+/** Answers whoever woke the agent: in the channel that mentioned it, else directly. */
+function reply(request: ModelRequest, agent: string, extra: string): MockReplySpec {
   const body = [
     `This is ${agent}, answering with the offline demo model, so this reply is scripted.`,
+    ...(extra ? [extra] : []),
     'Configure a model provider in config.yaml in your Directorate home to put me to work.',
   ].join(' ');
-  if (!request.tools?.some((t) => t.name === 'message.send')) return body;
-  const woken = WOKEN_BY.exec(last.content);
+  if (!offers(request, 'message.send')) return body;
+  const woken = WOKEN_BY.exec(wakeContext(request));
   const [, author, how, message, channel] = woken ?? [];
   const args =
     !author || !message || !channel
@@ -60,6 +138,42 @@ export function demoReply(request: ModelRequest): MockReplySpec {
         ? { to: channel, body, reply_to: message }
         : { to: author, body };
   return { toolCalls: [{ name: 'message.send', arguments: args }] };
+}
+
+/** A knowledge base result quoted in a reply, without the mentions that would wake anyone. */
+function cited(title: string, ref: string, text: string): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  const quote = flat.length > QUOTE_MAX ? `${flat.slice(0, QUOTE_MAX - 1)}…` : flat;
+  return unmention(`The knowledge base has "${title}" (${ref}) on this: ${quote}`);
+}
+
+/** A sentence that asks something, rather than a greeting such as "Hello?". */
+function isQuestion(text: string): boolean {
+  return text.endsWith('?') && text.split(/\s+/).length >= 4;
+}
+
+function unmention(text: string): string {
+  return text.replace(/@(?=[a-z0-9])/gi, '');
+}
+
+/** The wake's context: the first user message. */
+function wakeContext(request: ModelRequest): string {
+  return request.messages.find((m) => m.role === 'user')?.content ?? '';
+}
+
+function offers(request: ModelRequest, tool: string): boolean {
+  return request.tools?.some((t) => t.name === tool) ?? false;
+}
+
+function parseResult(content: string): { readonly [key: string]: JsonValue } {
+  try {
+    const parsed = JSON.parse(content) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as { [key: string]: JsonValue })
+      : {};
+  } catch {
+    return {};
+  }
 }
 
 export function demoRules(): MockRule[] {
