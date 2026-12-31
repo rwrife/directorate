@@ -78,6 +78,53 @@ export const resolveConflictRequestSchema = z
   .superRefine(mergedHasContent);
 export type ResolveConflictRequest = z.infer<typeof resolveConflictRequestSchema>;
 
+/** A conflict as a tool names it: its id, or a unique prefix of 8 or more characters. */
+const conflictRef = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .regex(/^[0-9a-f]{8,64}$/, 'Expected a conflict id, or a prefix of at least 8 characters');
+
+/** What the `conflict.resolve` tool is called with, once checked. */
+export interface ConflictResolveArguments {
+  readonly conflict: string;
+  readonly against: string;
+  readonly keep: ConflictKeep;
+  readonly content?: string;
+  readonly reason: string;
+}
+
+/**
+ * Arguments of the `conflict.resolve` tool (ADR-0032): the owner resolves a conflict that fell to
+ * it, against what it was shown as present. Unknown keys are ignored: models add them, and a null
+ * `content` is none.
+ */
+export const conflictResolveArgumentsSchema = z
+  .object({
+    conflict: conflictRef,
+    /** The hash of what is present, as the wake showed it, or a prefix of it; `none` for no file. */
+    against: z
+      .string()
+      .trim()
+      .toLowerCase()
+      .regex(
+        new RegExp(`^(?:[0-9a-f]{${CONFLICT_AGAINST_PREFIX_MIN},64}|${CONFLICT_AGAINST_NONE})$`),
+        'Give the present hash the conflict was shown with',
+      ),
+    keep: z.enum(CONFLICT_KEEPS),
+    content: content.nullish(),
+    reason,
+  })
+  .transform(
+    ({ content: text, ...rest }): ConflictResolveArguments =>
+      text == null ? rest : { ...rest, content: text },
+  )
+  .superRefine(mergedHasContent);
+
+/** Arguments of the `conflict.escalate` tool: the owner hands a conflict to the Board. */
+export const conflictEscalateArgumentsSchema = z.object({ conflict: conflictRef, reason });
+export type ConflictEscalateArguments = z.infer<typeof conflictEscalateArgumentsSchema>;
+
 export const CONFLICT_KINDS = ['file', 'page'] as const;
 export type ConflictKind = (typeof CONFLICT_KINDS)[number];
 

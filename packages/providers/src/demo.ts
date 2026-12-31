@@ -1,6 +1,14 @@
 import type { ModelRequest } from '@directorate/core';
 import { type JsonValue, QUESTION_BODY_MAX, SEARCH_QUERY_MAX } from '@directorate/shared';
-import { demoHire, demoPlace, demoReview, hireOutcome, placeOutcome } from './demo-governance.js';
+import {
+  demoHire,
+  demoPlace,
+  demoResolve,
+  demoReview,
+  hireOutcome,
+  placeOutcome,
+  resolveOutcome,
+} from './demo-governance.js';
 import { demoWork } from './demo-work.js';
 import { MockProvider, type MockReplySpec, type MockRule } from './mock.js';
 
@@ -22,6 +30,7 @@ import { MockProvider, type MockReplySpec, type MockRule } from './mock.js';
  *   that reach them, noting that no real check was made (see demo-governance.ts).
  * - A CEO woken because an office went away moves its agents where the Overseer's fallback would,
  *   without waiting for it.
+ * - An owner woken for a conflict keeps what is there, saying that no real judgement was made.
  */
 
 /** The first line of a wake's user message (see the runtime's context assembly). */
@@ -63,6 +72,9 @@ export function demoReply(request: ModelRequest): MockReplySpec {
   const place = demoPlace(request, last.content);
   if (typeof place === 'string') return place;
   if (place) return { toolCalls: place };
+  const resolution = demoResolve(request, last.content);
+  if (typeof resolution === 'string') return resolution;
+  if (resolution) return { toolCalls: resolution };
   if (GOVERNANCE_WAKE.test(last.content)) return 'Noted the decision.';
   if (BUDGET_WAKE.test(last.content)) return 'Noted the budget; the spend is expected.';
   const joined = ONBOARDING_WAKE.exec(last.content);
@@ -128,6 +140,8 @@ function afterTool(request: ModelRequest, agent: string): MockReplySpec {
   }
   if (call?.name === 'org.place')
     return placeOutcome(result, request.messages.at(-1)?.content ?? '');
+  if (call?.name === 'conflict.resolve')
+    return resolveOutcome(result, request.messages.at(-1)?.content ?? '');
   return 'Done.';
 }
 

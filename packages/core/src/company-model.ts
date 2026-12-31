@@ -1,6 +1,6 @@
 import type { EventDraft, SignedEvent } from '@directorate/shared';
 import { type CompanyState, companyProjection } from './company.js';
-import { applyConflictEvent } from './conflicts.js';
+import { applyConflictEvent, type ConflictedState } from './conflicts.js';
 import type { EventStore } from './event-store.js';
 import { applyFileEvent, emptyFiles, type FilesState } from './files.js';
 import { applyGovernanceEvent, emptyGovernance, type GovernanceState } from './governance.js';
@@ -21,7 +21,7 @@ import { applyWorkEvent, emptyWork, type WorkState } from './work.js';
  * then the company's files (ADR-0029) and their conflicts (ADR-0032). Rejections from every part
  * are collected in `rejected`.
  */
-export interface CompanyModel extends CompanyState {
+export interface CompanyModel extends CompanyState, ConflictedState {
   readonly org: OrgState;
   readonly messaging: MessagingState;
   readonly wakes: WakeState;
@@ -42,6 +42,7 @@ export const companyModelProjection: Projection<CompanyModel> = {
     knowledge: emptyKnowledge(),
     governance: emptyGovernance(),
     files: emptyFiles(),
+    conflictsShown: {},
   }),
   apply: applyCompanyModelEvent,
   void: (model, event, reason) => ({
@@ -71,6 +72,7 @@ function applyCompanyModelEvent(model: CompanyModel, event: SignedEvent): Compan
     knowledge: model.knowledge,
     governance: model.governance,
     files: model.files,
+    conflictsShown: model.conflictsShown,
   };
   // The company projection keeps `rejected` unless it rejects this entry.
   if (company.rejected !== model.rejected) return { ...company, ...unchanged };
@@ -107,7 +109,7 @@ function applyCompanyModelEvent(model: CompanyModel, event: SignedEvent): Compan
   const changed = applyFileEvent(model.files, event);
   if ('reject' in changed) return reject(changed.reject);
   const settled = applyConflictEvent(
-    { files: changed, knowledge },
+    { files: changed, knowledge, conflictsShown: model.conflictsShown },
     { org, work, messaging },
     event,
   );

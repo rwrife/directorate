@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { MODEL_REF_REGEX, TOOL_NAME_REGEX } from './company-files.js';
 import { EVENT_ID_REGEX } from './events.js';
+import { SHA256_HEX_REGEX } from './file-events.js';
 import { AGENT_ID_REGEX } from './ids.js';
 import { MESSAGE_BODY_MAX } from './messaging.js';
 
@@ -18,6 +19,7 @@ export const WAKE_TRIGGERS = [
   'work',
   'knowledge',
   'governance',
+  'conflict',
 ] as const;
 export type WakeTriggerKind = (typeof WAKE_TRIGGERS)[number];
 
@@ -63,9 +65,10 @@ export const agentWokePayloadSchema = z.strictObject({
       entry: eventId.optional(),
       /**
        * The question, candidate, page or goal that woke the agent, for a knowledge wake (ADR-0026),
-       * or the approval, for a governance wake (ADR-0027).
+       * the approval, for a governance wake (ADR-0027), or the conflict, the entry that lost, for a
+       * conflict wake (ADR-0032).
        */
-      item: z.union([knowledgeItem, governanceItem]).optional(),
+      item: z.union([knowledgeItem, governanceItem, eventId]).optional(),
     })
     .refine(
       (t) =>
@@ -78,8 +81,10 @@ export const agentWokePayloadSchema = z.strictObject({
           ? t.item !== undefined && KNOWLEDGE_ITEM_REGEX.test(t.item) && t.message === null
           : t.kind === 'governance'
             ? t.item !== undefined && GOVERNANCE_ITEM_REGEX.test(t.item) && t.message === null
-            : t.item === undefined,
-      'A knowledge or governance wake names the item that woke it, and only those do',
+            : t.kind === 'conflict'
+              ? t.item !== undefined && EVENT_ID_REGEX.test(t.item) && t.message === null
+              : t.item === undefined,
+      'A knowledge, governance or conflict wake names the item that woke it, and only those do',
     ),
   /** The goal of the work that woke the agent, so spend can be attributed to it (ADR-0027). */
   goal: z
@@ -158,6 +163,23 @@ export const agentSleptPayloadSchema = z.strictObject({
     .max(WAKE_READ_MAX)
     .refine((ids) => new Set(ids).size === ids.length, 'Governance items must be unique')
     .optional(),
+  /**
+   * The conflicts the wake showed its owner, each with what was present as shown (ADR-0032): the
+   * owner is woken again only if it changes.
+   */
+  conflicts: z
+    .array(
+      z.strictObject({
+        conflict: eventId,
+        present: z.string().regex(SHA256_HEX_REGEX, 'Expected a SHA-256 hex digest').nullable(),
+      }),
+    )
+    .max(WAKE_READ_MAX)
+    .refine(
+      (shown) => new Set(shown.map((s) => s.conflict)).size === shown.length,
+      'Conflicts must be unique',
+    )
+    .optional(),
 });
 export type AgentSleptPayload = z.infer<typeof agentSleptPayloadSchema>;
 
@@ -165,8 +187,8 @@ export const TRIGGER_DROP_REASONS = ['hop_limit', 'rate_limit'] as const;
 export type TriggerDropReason = (typeof TRIGGER_DROP_REASONS)[number];
 
 /**
- * A message, work entry or knowledge item that would have woken an agent but did not, written by
- * the system.
+ * A message, work entry, knowledge item, governance item or conflict that would have woken an
+ * agent but did not, written by the system.
  */
 export const triggerDroppedPayloadSchema = z.strictObject({
   agent: z.string().regex(AGENT_ID_REGEX, 'Expected an agent id'),
@@ -175,6 +197,7 @@ export const triggerDroppedPayloadSchema = z.strictObject({
     z.strictObject({ kind: z.literal('work'), entry: eventId }),
     z.strictObject({ kind: z.literal('knowledge'), item: knowledgeItem }),
     z.strictObject({ kind: z.literal('governance'), item: governanceItem }),
+    z.strictObject({ kind: z.literal('conflict'), item: eventId }),
   ]),
   reason: z.enum(TRIGGER_DROP_REASONS),
 });

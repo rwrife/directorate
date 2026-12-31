@@ -71,6 +71,12 @@ export const snapshotOf = (page: PageSnapshot): PageSnapshot => ({
   body: page.body,
 });
 
+/** A page as text: its title, department and readers, then its body. */
+export function pageSnapshotText(page: PageSnapshot): string {
+  const readers = page.acl ? page.acl.read.join(', ') : 'everyone';
+  return `title: ${page.title}\ndepartment: ${page.department ?? 'none'}\nreaders: ${readers}\n\n${page.body}\n`;
+}
+
 /** The hash a revision names as `baseHash`, the same at every office. */
 export function pageSnapshotHash(page: PageSnapshot): string {
   return contentHash(

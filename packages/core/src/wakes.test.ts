@@ -1,4 +1,4 @@
-import { type Actor, EVENT_TYPES, type EventDraft } from '@directorate/shared';
+import { type Actor, EVENT_TYPES, type EventDraft, type JsonValue } from '@directorate/shared';
 import { describe, expect, it } from 'vitest';
 import { foundTestCompany, boardPost as post, type TestCompany } from './testing/index.js';
 import { RECENT_TOOLS_KEPT, wakesInLastHour } from './wakes.js';
@@ -136,6 +136,29 @@ describe('wakes', () => {
     expect(model.wakes.agents[dev]?.wakes).toBe(2);
     expect(wakesInLastHour(model.wakes, dev, test.clock.now())).toBe(1);
     expect(wakesInLastHour(model.wakes, dev, test.clock.now() - 20 * 60_000)).toBe(2);
+  });
+
+  it('names the conflict a conflict wake is about, and only a conflict wake names one', async () => {
+    const { test, dev } = await setup();
+    const conflict = 'c'.repeat(64);
+    const wakeFor = (trigger: { [key: string]: JsonValue }): EventDraft => ({
+      type: EVENT_TYPES.agentWoke,
+      actor: dev,
+      payload: { wake: WAKE, trigger },
+    });
+    await test.ledger.append([
+      wakeFor({ kind: 'conflict', message: null }),
+      wakeFor({ kind: 'conflict', message: null, item: 'apr_01ARYZ6S41TSV4RRFFQ69G5FAV' }),
+      wakeFor({ kind: 'manual', message: null, item: conflict }),
+      wakeFor({ kind: 'conflict', message: null, item: conflict }),
+    ]);
+    const model = await test.model();
+    expect(model.rejected.map((r) => r.reason)).toEqual(
+      Array.from({ length: 3 }, () =>
+        expect.stringContaining('A knowledge, governance or conflict wake names the item'),
+      ),
+    );
+    expect(model.wakes.active[dev]?.wake).toBe(WAKE);
   });
 
   it('accepts dropped triggers only from the system, without changing who is awake', async () => {

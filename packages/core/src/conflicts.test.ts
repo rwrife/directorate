@@ -1,6 +1,6 @@
 import { type Actor, EVENT_TYPES, type EventDraft } from '@directorate/shared';
 import { describe, expect, it } from 'vitest';
-import { fileConflictOwner, waitsForBoard } from './conflicts.js';
+import { conflictNoticesFor, fileConflictOwner, waitsForBoard } from './conflicts.js';
 import { contentHash, type FileConflict, fileContent } from './files.js';
 import type { OrgState } from './org.js';
 import {
@@ -66,6 +66,112 @@ const escalate = (actor: Actor, conflict: string): EventDraft => ({
   type: EVENT_TYPES.conflictEscalated,
   actor,
   payload: { conflict, reason: 'The Board should decide' },
+});
+
+let wakes = 0;
+
+/** A wake of `agent` that showed it these conflicts, as they were present. */
+async function shown(
+  test: TestCompany,
+  agent: Actor,
+  conflicts: [
+    { conflict: string; present: string | null },
+    ...{ conflict: string; present: string | null }[],
+  ],
+): Promise<void> {
+  const wake = `wak_${String(wakes++).padStart(26, '0')}`;
+  await record(test, {
+    type: EVENT_TYPES.agentWoke,
+    actor: agent,
+    payload: { wake, trigger: { kind: 'conflict', message: null, item: conflicts[0].conflict } },
+  });
+  await record(test, {
+    type: EVENT_TYPES.agentSlept,
+    actor: agent,
+    payload: {
+      wake,
+      outcome: 'completed',
+      modelCalls: 1,
+      inputTokens: 10,
+      outputTokens: 1,
+      read: [],
+      error: null,
+      conflicts,
+    },
+  });
+}
+
+const status = (type: string, agent: Actor): EventDraft => ({
+  type,
+  actor: 'board',
+  subject: agent,
+  payload: { agent, reason: 'On leave.' },
+});
+
+describe("the owner's notices (ADR-0032)", () => {
+  it('wait for the owner until a wake shows the conflict as it is, and again once it changes', async () => {
+    const { test, lost } = await conflicted();
+    const head = await agent(test, 'eng-head');
+    const notices = async (who: Actor) => conflictNoticesFor(await test.model(), who);
+    expect(await notices(head)).toEqual([
+      { conflict: lost, kind: 'file', present: h(OURS), since: expect.any(Number) },
+    ]);
+    expect(await notices(await agent(test, 'ceo'))).toEqual([]);
+
+    // A wake records what it showed of open conflicts only.
+    await shown(test, head, [
+      { conflict: lost, present: h(OURS) },
+      { conflict: 'e'.repeat(64), present: null },
+    ]);
+    expect(await notices(head)).toEqual([]);
+    expect((await test.model()).conflictsShown).toEqual({
+      [lost]: { agent: head, present: h(OURS) },
+    });
+
+    // The file changes again, so the owner is shown it as it is now.
+    const newer = OURS.replace('Review every change.', 'Review every change twice.');
+    await record(test, write(STANDARDS, newer, h(OURS)));
+    expect(await notices(head)).toEqual([expect.objectContaining({ present: h(newer) })]);
+  });
+
+  it('follow the owner, and end when the conflict is handed to the Board or resolved', async () => {
+    const { test, lost } = await conflicted();
+    const head = await agent(test, 'eng-head');
+    const ceo = await agent(test, 'ceo');
+    const notices = async (who: Actor) =>
+      conflictNoticesFor(await test.model(), who).map((n) => n.conflict);
+    await shown(test, head, [{ conflict: lost, present: h(OURS) }]);
+
+    // With its head paused, the conflict falls to the CEO, who has not seen it.
+    await record(test, status(EVENT_TYPES.agentPaused, head));
+    expect(await notices(head)).toEqual([]);
+    expect(await notices(ceo)).toEqual([lost]);
+    await shown(test, ceo, [{ conflict: lost, present: h(OURS) }]);
+    expect(await notices(ceo)).toEqual([]);
+    // Back again, the head is shown it again: the CEO saw it last.
+    await record(test, status(EVENT_TYPES.agentResumed, head));
+    expect(await notices(head)).toEqual([lost]);
+
+    expect(await appendChecked(test, escalate(head, lost))).toBeUndefined();
+    expect(await notices(head)).toEqual([]);
+    expect(await notices(ceo)).toEqual([]);
+
+    const other = await conflicted('departments/qa/standards.md');
+    const qa = await agent(other.test, 'qa-head');
+    expect(conflictNoticesFor(await other.test.model(), qa)).toHaveLength(1);
+    expect(
+      await appendChecked(other.test, resolve(qa, other.lost, h(OURS), 'current')),
+    ).toBeUndefined();
+    expect(conflictNoticesFor(await other.test.model(), qa)).toEqual([]);
+  });
+
+  it('leave conflicts the Board owns to the Board', async () => {
+    const { test } = await conflicted('company.yaml');
+    const { org } = await test.model();
+    for (const who of Object.keys(org.agents)) {
+      expect(conflictNoticesFor(await test.model(), who)).toEqual([]);
+    }
+  });
 });
 
 describe('who resolves a conflict on a company file', () => {

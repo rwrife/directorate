@@ -57,6 +57,9 @@ Templates and companies are validated when loaded. Among other things:
 - Reporting lines never loop.
 - Only directors may hold `org.propose_hire` and `org.place`: only directors can hire, and only
   the CEO places agents.
+- Only directors and department heads may hold `conflict.resolve` and `conflict.escalate`:
+  conflicts fall to the heads of departments, the directors who hired agents, the curator and
+  the CEO.
 - Every department has a non-empty `standards.md`.
 
 The template format is a first cut; see the open design step "Company template format" in the

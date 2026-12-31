@@ -101,6 +101,12 @@ The two new entries, and `baseHash` on page revisions, change how entries fold, 
   - The curator's `wiki.write` refuses a change that would only be kept as a conflict, and asks it to read the page again, so an office never records a conflict with itself; it says when a change was merged. The Board's revisions through the API still carry no `baseHash`, and are refused when stale.
   - The wiki mirror records a hand edit made against an older revision with that revision's snapshot, so it merges or becomes a conflict rather than a candidate; it is still a candidate when the snapshot is unknown or the page was archived.
   - `conflict show` shows a page as its title, department and readers, then its body, and `conflict resolve --file` gives the page a new body.
+- **As built** (#144), for the owners:
+  - Notices are not entries. An open conflict that its owner has not escalated is a notice for the owner until a wake of the owner shows it with what is present now; each wake records what it showed in `agent.slept.conflicts`, so a notice returns when what is present changes and follows a change of owner without any entry naming it. A conflict that waits for the Board because time passed still leaves its owner a notice, since nothing that folds depends on the clock.
+  - The scheduler looks for owners with notices when it starts and after file, page, resolution and org entries, and takes a conflict trigger after messages and governance and before work. A trigger whose conflict was shown meanwhile wakes nobody, and one over the hourly limit is dropped as `trigger.dropped`.
+  - A wake lists up to five other conflicts, with up to 40 changed lines a side. Where this office does not have the base, it shows what the change that lost would change from what is present.
+  - `conflict.resolve` keeps a whole side of a company file, and refuses merged text or a removal there, both left to the Board. Since standards need the Board in balanced companies too, a head resolving its standards in one asks the Board first.
+  - Validation refuses the two tools to individual contributors, and the `software-studio` template gives them to every director and head.
 
 ### Testing
 
