@@ -85,10 +85,18 @@ Deferred from Phase 4 to later phases:
 
 ### Phase 5: Governance
 
-- Policy engine, autonomy dial and approval queue.
-- Tiered budgets, ledger and CFO behavior.
-- Hiring flow, onboarding packets, buddies, offboarding with handoff.
-- CISO review of tool grants and risky actions; sandboxed tool execution.
+Design: [ADR-0027](adr/0027-governance-policy-approvals-budgets-and-hiring.md). Every tool call is evaluated by its action class against the autonomy dial and the CISO's rules; a gated call becomes an approval, and approved actions run by themselves. Budgets are token caps per company, department, agent and goal, recorded in the ledger, that pause work without losing it. Directors hire individual contributors whose definitions travel in the ledger, with a buddy and an onboarding packet; the Board pauses and offboards with a handoff note.
+
+1. Budget accounting: caps and spend by scope and period in the company model, the seeded and reconciled company cap, and the Board's budget view and commands.
+2. Budget enforcement: threshold crossings, pauses, reservations and clipped wakes, and what still wakes while paused.
+3. Policy and approvals: the policy engine, gated tool calls, approvals executed when approved, the `governance` trigger, `approval.request`, and the Board's queue.
+4. The CFO: `budget.manage`, its budget context, and raising the company's cap through an approval.
+5. Hiring: `org.propose_hire`, hires with their definition, agent files written from the ledger, buddies and onboarding packets.
+6. Pausing and offboarding: the Board's commands, handoff notes and reassigned work.
+7. Security review: `policy.manage`, `approval.review` and review of tool grants.
+8. An offline simulation: the demo model hires through an approval, and a budget pauses work until the Board raises it.
+
+Sandboxed execution moves to the workspaces design, with the file, shell and outbound tools it protects: nothing runs outside the ledger yet.
 
 ### Phase 6: MVP release (v0.1), "Slice A"
 
@@ -131,7 +139,7 @@ Builds the [mesh](MESH.md) on the Phase 1 foundations. Order approximate:
 The remaining design work, in the order we plan to tackle it:
 
 1. **Agent loop and context assembly:** what an agent sees on each wake, token budgeting, retrieval strategy, planning and reflection. *First cut in [ADR-0023](adr/0023-native-agent-loop-org-records-and-messaging.md), built in Phase 2; retrieval in [ADR-0026](adr/0026-knowledge-wiki-search-questions-and-curation.md), built in Phase 4; planning and reflection remain.*
-2. **Policy and gate language:** how review gates, approval rules and CISO policies are expressed in config.
+2. **Policy and gate language:** how review gates, approval rules and CISO policies are expressed in config. *Review gates in [ADR-0025](adr/0025-work-engine-goals-tasks-review-gates-and-stalls.md); action classes, the autonomy matrix and security rules in [ADR-0027](adr/0027-governance-policy-approvals-budgets-and-hiring.md).*
 3. **Event schemas and API contract:** concrete payloads, versioning and the first set of endpoints. *Started:* the Phase 1 envelope, company events and `/v1` endpoints are in `packages/shared`; each phase extends them.
 4. **Company template format:** structure, parameters, distribution and the `software-studio` content. *Done for v1 of the format:* see [templates/README.md](../templates/README.md); parameters and distribution remain open.
 5. **Communication protocols:** meetings, memos/RFCs, standups and retros in detail.
@@ -163,8 +171,8 @@ These are open on purpose. Raise answers or alternatives in issues and discussio
 
 10. What are the default **sponsor/reporting lines** between directors and departments in the template? (Currently proposed: Engineering, Design/UX, QA to CTO; Security to CISO; Documentation to CKO; Research to CEO.)
 11. How are **review gates** matched to work kinds, and who reviews when a department is busy or paused? *A task's kinds are matched against each department's `review_gate.applies_to`; the department's sponsor reviews when its head is the assignee or not active ([ADR-0025](adr/0025-work-engine-goals-tasks-review-gates-and-stalls.md)).*
-12. Where do **cost estimates** come from (provider price tables, user-supplied) and how are local models costed?
-13. How does the **Board** get notified and reach approvals across CLI, TUI, web and chat gateways?
+12. Where do **cost estimates** come from (provider price tables, user-supplied) and how are local models costed? *Budgets are token caps, which treat hosted and local models alike; money estimates from provider price tables come later ([ADR-0027](adr/0027-governance-policy-approvals-budgets-and-hiring.md)).*
+13. How does the **Board** get notified and reach approvals across CLI, TUI, web and chat gateways? *First cut: an approval queue in the API and CLI, counted in the company's status and carried by the event stream that later clients and gateways subscribe to ([ADR-0027](adr/0027-governance-policy-approvals-budgets-and-hiring.md)).*
 14. Can directors be **replaced or re-prompted** by the Board, and how does that interact with their memory?
 
 **Platform**
