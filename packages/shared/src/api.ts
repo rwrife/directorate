@@ -406,6 +406,31 @@ export interface CancelResult {
   cancelled: string[];
 }
 
+export const SEARCH_RESULTS_DEFAULT = 10;
+export const SEARCH_RESULTS_MAX = 50;
+export const SEARCH_QUERY_MAX = 500;
+
+/** One knowledge search result (ADR-0026). */
+export interface SearchHitInfo {
+  /** What to cite or open: a page (with `#section`), a question, a work item or a message id. */
+  ref: string;
+  source: 'wiki' | 'question' | 'work' | 'message';
+  title: string;
+  snippet: string;
+  score: number;
+  /** A stale or superseded page, ranked lower. */
+  stale: boolean;
+  updatedAt: string;
+}
+
+/** `GET /v1/companies/:slug/knowledge/search?q=…`. */
+export interface SearchResults {
+  query: string;
+  /** Whose view was searched: the Board's, or the agent named with `as`. */
+  viewer: ActorRef;
+  hits: SearchHitInfo[];
+}
+
 /** Every successful response wraps its result in `data`. */
 export interface DataResponse<T> {
   data: T;
