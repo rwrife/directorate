@@ -25,9 +25,10 @@ import { silentLogger } from './logger.js';
 
 /**
  * Several offices of one company, each a whole daemon with its own home, syncing over HTTP
- * (ADR-0029, step 7), and the trust between them (ADR-0030, step 7). Each office advertises a link
- * that the test can cut and heal, as a network partition would, and that records what passes
- * through it. Rounds run when a test asks for them as well as after every change.
+ * (ADR-0029, step 7), the trust between them (ADR-0030, step 7), and what happens when one goes
+ * away (ADR-0031, step 6). Each office advertises a link that the test can cut and heal, as a
+ * network partition would, and that records what passes through it. Rounds run when a test asks
+ * for them as well as after every change, and every office runs on one clock a test can move on.
  */
 
 /** The way to one office's mesh listener, which a test cuts and heals. */
@@ -104,9 +105,13 @@ interface Office {
 
 let root: string;
 const offices: Office[] = [];
+/** How far every office's clock runs ahead of the real one, so a test can let hours pass. */
+let ahead = 0;
+const clock = { now: () => Date.now() + ahead };
 
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), 'directorate-offices-'));
+  ahead = 0;
 });
 
 afterEach(async () => {
@@ -124,6 +129,7 @@ async function launch(office: Omit<Office, 'daemon'>): Promise<RunningDaemon> {
     officeName: office.name,
     git: false,
     agents: office.agents,
+    clock,
     ...(office.protocol ? { protocol: office.protocol } : {}),
     // A long interval: rounds run after changes, and when a test syncs.
     mesh: { listen: '127.0.0.1:0', advertise: [office.link.url], peers: [], sync_seconds: 3600 },
@@ -772,6 +778,171 @@ describe('offices of one company', () => {
       expect(await bodies(office)).toContain('Upgraded');
       expect(company(office).runner.state.rejected).toEqual([]);
       expect((await view(office)).offices.some((o) => o.behind)).toBe(false);
+    }
+  });
+});
+
+describe('when an office goes away', () => {
+  const id = (office: Office) => office.daemon.office.keys.officeId;
+  const view = async (office: Office) =>
+    (await api<DataResponse<MeshView>>(office, '/companies/acme/mesh')).data;
+
+  /** The office an agent works from, as an office's ledger has it. */
+  function home(office: Office, handle: string): string | undefined {
+    const { org } = company(office).runner.state;
+    return org.agents[org.handles[handle] as string]?.homeOffice;
+  }
+
+  /** The entries of one type an office holds, in the order it took them. */
+  async function logged(office: Office, type: string) {
+    await company(office).runner.idle();
+    const all = await company(office).store.readSince(0, 100_000);
+    return all.map((s) => s.event).filter((event) => event.type === type);
+  }
+
+  /** The agents an office sees stranded: why, whether pinned, and where the fallback moves them. */
+  const stranded = (seen: MeshView) =>
+    seen.stranded.map((s) => [s.handle, s.reason, s.pinned, s.moveTo?.name ?? null]).sort();
+
+  /** Lets `minutes` pass at every office, then has the ones that are up sync until they agree. */
+  async function pass(minutes: number, up: Office[]): Promise<void> {
+    ahead += minutes * 60_000;
+    for (const office of up) await sync(office);
+    await converge(up);
+  }
+
+  /** Three offices of one company, with the given agents moved from the desk to the laptop. */
+  async function company3(agents: boolean, moved: string[]) {
+    const desk = await open('Desk', { agents });
+    const laptop = await open('Laptop', { agents });
+    const server = await open('Server', { agents });
+    await api(desk, '/companies', { name: 'Acme' });
+    await pair(desk, laptop);
+    await pair(desk, server);
+    for (const agent of moved) {
+      await api(desk, `/companies/acme/agents/${agent}/move`, { office: 'Laptop' });
+    }
+    return { desk, laptop, server };
+  }
+
+  it('have the CEO move its agents to an office that can host them, which they answer from once it is back', {
+    timeout: 90_000,
+  }, async () => {
+    const { desk, laptop, server } = await company3(true, ['cto']);
+    await converge([desk, laptop, server]);
+    const { handles } = company(desk).runner.state.org;
+
+    // The laptop, which the CTO works from, is off for over an hour. The desk and the server
+    // report it away, which wakes the CEO at the desk, and the CEO moves the CTO to the server.
+    await restart(laptop, async () => {
+      await pass(61, [desk, server]);
+      await vi.waitFor(
+        async () => {
+          await converge([desk, server]);
+          for (const office of [desk, server]) expect(home(office, 'cto')).toBe(id(server));
+        },
+        { timeout: 30_000, interval: 250 },
+      );
+      const reports = await logged(desk, EVENT_TYPES.officeAway);
+      expect(reports.map((e) => [e.actor, e.subject])).toEqual([['overseer', id(laptop)]]);
+      const moves = await logged(desk, EVENT_TYPES.agentRehomed);
+      expect(moves.map((e) => [e.actor, e.subject])).toEqual([
+        ['board', handles.cto],
+        [handles.ceo, handles.cto],
+      ]);
+      expect(moves[1]?.payload).toMatchObject({
+        office: id(server),
+        from: id(laptop),
+        reason: expect.stringContaining('offline demo model'),
+      });
+      for (const office of [desk, server]) expect((await view(office)).stranded).toEqual([]);
+    });
+
+    // Back, the laptop takes the move and no longer wakes the CTO: the CTO answers from the server.
+    await converge([desk, laptop, server]);
+    expect(home(laptop, 'cto')).toBe(id(server));
+    await post(laptop, '@cto', 'Are you there?');
+    await vi.waitFor(
+      async () => {
+        await converge([desk, laptop, server]);
+        const cto = await messages(laptop, '@cto');
+        expect(cto.map((m) => [m.authorName, m.office])).toEqual([
+          ['board', id(laptop)],
+          ['@cto', id(server)],
+        ]);
+      },
+      { timeout: 30_000, interval: 250 },
+    );
+    for (const office of [desk, laptop, server]) {
+      const seen = await view(office);
+      expect(seen.offices.filter((o) => o.away)).toEqual([]);
+      expect(seen.stranded).toEqual([]);
+      expect(company(office).runner.state.rejected).toEqual([]);
+    }
+  });
+
+  it('have the Overseer move the agents the CEO leaves there, once its time is up, but not a pinned one', {
+    timeout: 90_000,
+  }, async () => {
+    const { desk, laptop, server } = await company3(false, ['cto', 'cfo']);
+    const cfo = await read(desk, 'agents/cfo.md');
+    await write(
+      desk,
+      'agents/cfo.md',
+      cfo.replace('\n---\n', '\nplacement:\n  pin: Laptop\n---\n'),
+    );
+    await company(desk).files.sync();
+    await converge([desk, laptop, server]);
+    const { handles } = company(desk).runner.state.org;
+
+    await restart(laptop, async () => {
+      // An hour on, the desk and the server report the laptop away. No agents run, so the CEO
+      // does not act, and the fallback will move the CTO, but not the CFO pinned to the laptop.
+      await pass(61, [desk, server]);
+      const reports = await logged(desk, EVENT_TYPES.officeAway);
+      expect(reports.map((e) => [e.actor, e.subject])).toEqual([['overseer', id(laptop)]]);
+      for (const office of [desk, server]) {
+        const seen = await view(office);
+        expect(seen.isolated).toBe(false);
+        expect(stranded(seen)).toEqual([
+          ['cfo', 'away', true, null],
+          ['cto', 'away', false, 'Server'],
+        ]);
+        const cto = seen.stranded.find((s) => s.handle === 'cto');
+        expect(Date.parse(cto?.movesAt ?? '') - Date.parse(cto?.reportedAt ?? '')).toBe(
+          30 * 60_000,
+        );
+      }
+
+      // Half an hour later the Overseer moves the CTO, citing the report, and the CFO stays.
+      await pass(31, [desk, server]);
+      for (const office of [desk, server]) {
+        expect(home(office, 'cto')).toBe(id(server));
+        expect(home(office, 'cfo')).toBe(id(laptop));
+        expect(stranded(await view(office))).toEqual([['cfo', 'away', true, null]]);
+      }
+      const moves = await logged(desk, EVENT_TYPES.agentRehomed);
+      expect(moves.map((e) => e.actor)).toEqual(['board', 'board', 'overseer']);
+      expect(moves[2]).toMatchObject({
+        subject: handles.cto,
+        payload: {
+          office: id(server),
+          from: id(laptop),
+          away: reports[0]?.id,
+          reason: expect.stringMatching(/^Laptop is away; /),
+        },
+      });
+    });
+
+    // Back, the laptop takes the move and keeps the CFO, and no office sees anyone stranded.
+    await converge([desk, laptop, server]);
+    for (const office of [desk, laptop, server]) {
+      expect(home(office, 'cto')).toBe(id(server));
+      expect(home(office, 'cfo')).toBe(id(laptop));
+      const seen = await view(office);
+      expect(seen.offices.filter((o) => o.away)).toEqual([]);
+      expect(seen.stranded).toEqual([]);
+      expect(company(office).runner.state.rejected).toEqual([]);
     }
   });
 });

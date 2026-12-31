@@ -143,6 +143,10 @@ Part 3 changes how entries fold: advertisements carry capabilities, and the CEO 
   - the laptop hosting the CTO goes away, the desk records `office.away`, and the CEO, scripted on the demo model, moves the CTO to the desk with `org.place`;
   - when the CEO does not act, the fallback moves the stranded agents after its timeout, and a pinned agent stays;
   - the laptop comes back, drops the agents that moved, and is present again.
+- **As built** (#140):
+  - The scenarios run three offices, the desk, the laptop and the server, since in a company of two the office left hears from no other and moves no one (#138). The CEO, at the desk on the demo model, moves the CTO where the fallback would: the server, the office with the fewest agents, rather than the desk.
+  - The laptop is shut down while it is away, and every office runs on one clock that the test moves on, an hour for the report and half an hour more for the fallback. The Overseer runs after the sync rounds the test asks for.
+  - Once the laptop is back, a message posted there to the CTO is answered from the server. The CFO, pinned to the laptop, is reported stranded but stays there, and no office sees an agent stranded once the laptop is present again.
 
 ### Phase 7, part 3 plan
 
