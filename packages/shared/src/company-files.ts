@@ -93,6 +93,13 @@ export const companyDefaultsSchema = z.strictObject({
       fallback_minutes: z.int().min(1).max(10_080).optional(),
     })
     .optional(),
+  /** How offices share budgets while apart (ADR-0033). Anything left out uses the default. */
+  allowances: z
+    .strictObject({
+      /** Minutes an office may go unheard from before the others spend only their share. */
+      apart_minutes: z.int().min(1).max(10_080).optional(),
+    })
+    .optional(),
   /** How conflicts are settled (ADR-0032). Anything left out uses the default. */
   conflicts: z
     .strictObject({
@@ -163,6 +170,20 @@ export function placementSettings(config: CompanyDefaults): PlacementSettings {
     awayMinutes: config.placement?.away_minutes ?? DEFAULT_PLACEMENT_SETTINGS.awayMinutes,
     fallbackMinutes:
       config.placement?.fallback_minutes ?? DEFAULT_PLACEMENT_SETTINGS.fallbackMinutes,
+  };
+}
+
+/** Allowance settings, after company overrides (ADR-0033). */
+export interface AllowanceSettings {
+  /** Minutes an office may go unheard from before the others spend only their share. */
+  readonly apartMinutes: number;
+}
+
+export const DEFAULT_ALLOWANCE_SETTINGS: AllowanceSettings = { apartMinutes: 5 };
+
+export function allowanceSettings(config: CompanyDefaults): AllowanceSettings {
+  return {
+    apartMinutes: config.allowances?.apart_minutes ?? DEFAULT_ALLOWANCE_SETTINGS.apartMinutes,
   };
 }
 

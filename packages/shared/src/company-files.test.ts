@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
+  allowanceSettings,
   companyDefaultsSchema,
   DEFAULT_RUNTIME_LIMITS,
   insertYamlKeys,
@@ -99,6 +100,17 @@ describe('runtimeLimits', () => {
     expect(settings({ away_minutes: 0 })).toMatch(/^placement\.away_minutes/);
     expect(settings({ fallback_minutes: 10_081 })).toMatch(/^placement\.fallback_minutes/);
     expect(settings({ fallback: 1 })).toMatch(/^placement/);
+  });
+
+  it('reads how long an office may go unheard from before the others spend only their share', () => {
+    const settings = (allowances?: unknown) => {
+      const config = validate(companyDefaultsSchema, { ...base, allowances });
+      return config.ok ? allowanceSettings(config.value) : config.reason;
+    };
+    expect(settings()).toEqual({ apartMinutes: 5 });
+    expect(settings({ apart_minutes: 2 })).toEqual({ apartMinutes: 2 });
+    expect(settings({ apart_minutes: 0 })).toMatch(/^allowances\.apart_minutes/);
+    expect(settings({ apart: 1 })).toMatch(/^allowances/);
   });
 });
 

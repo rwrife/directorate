@@ -59,6 +59,8 @@ So offices that are apart spend, between them, no more than what was left when t
 
 The scheduler holds an agent back when a share stops it, as it does when a budget is paused. It tries again on new entries and at each heartbeat check, since an office coming back in touch writes nothing.
 
+As built (#147): the budget projection keeps `spentBy`, by scope, period and office. `spendingWeights`, `apartShare` and `apartHeadroom` in `@directorate/core` work out the weights, a group's allowance and what is left of it; `apartViewOf` turns what an office observes (`OfficeObservation.lastHeard` and `forked`) into which offices it is in touch with. The scheduler looks again just before each wake runs and whenever it tries held agents again, which it now also does when it takes entries written by another office. Without an `offices` observation, as in tests, every office is in touch.
+
 ### Views
 
 - `budget show` lists each capped scope's spend by office when more than one office has spent in it. While this office is apart from offices that may spend in a scope, it says from which offices, and what this office and those in touch with it may still spend.

@@ -123,7 +123,8 @@ async function setup(
     failedWakeRetry?: { firstMs: number; maxMs: number };
     onRetry?: (agent: string, delayMs: number) => void;
     halted?: () => string | null;
-    offices?: OfficeObservation;
+    /** What the office observes, or a function that observes it afresh each time it is asked. */
+    offices?: OfficeObservation | (() => OfficeObservation);
   } = {},
 ) {
   const files = withTools(options.files ?? miniTemplateFiles(), options.tools ?? ['message.send']);
@@ -161,7 +162,14 @@ async function setup(
     ...(options.failedWakeRetry ? { failedWakeRetry: options.failedWakeRetry } : {}),
     ...(options.onRetry ? { onRetry: options.onRetry } : {}),
     ...(options.halted ? { halted: options.halted } : {}),
-    ...(options.offices ? { offices: async () => options.offices as OfficeObservation } : {}),
+    ...(options.offices
+      ? {
+          offices: async () =>
+            typeof options.offices === 'function'
+              ? options.offices()
+              : (options.offices as OfficeObservation),
+        }
+      : {}),
   });
   running.push(scheduler);
   return { test, ids, provider, scheduler };
@@ -946,6 +954,72 @@ describe('the scheduler and budgets', () => {
       EVENT_TYPES.agentSlept,
     ]);
     expect(new Set(wakes.map(([, actor]) => actor))).toEqual(new Set([ids.head, ids.dev]));
+  });
+
+  it('spends only its share while an office that may spend is apart, and goes on once it is back', async () => {
+    let heard: number | null = null;
+    const offices = (): OfficeObservation => {
+      const at = heard;
+      return { away: () => false, forked: () => false, lastHeard: () => at };
+    };
+    const { test, ids, scheduler } = await setup({
+      offices,
+      limits: { contextTokens: 100 },
+      script: (agent) => (agent === 'ceo' ? send('@dev', 'Please fix the build.') : null),
+    });
+    const desk = test.keys.officeId;
+    const laptop = testOfficeKeys(2);
+    await appendChecked(test, {
+      type: EVENT_TYPES.officeEnrolled,
+      actor: 'board',
+      subject: laptop.officeId,
+      payload: { office: laptop.officeId, publicKey: laptop.publicKey, name: 'Laptop' },
+    });
+    await appendChecked(test, {
+      type: EVENT_TYPES.agentRehomed,
+      actor: 'board',
+      subject: ids.head,
+      payload: { agent: ids.head, office: laptop.officeId },
+    });
+    const opened = await openCompany({
+      keys: laptop,
+      store: new MemoryEventStore(),
+      clock: test.clock,
+      company: test.company,
+      bootstrap: [{ office: desk, publicKey: test.keys.publicKey }],
+    });
+    await opened.ledger.ingest(await test.store.readOrdered(null, 10_000));
+    await scheduler.start();
+    // The desk hosts two of the three agents. Apart from the laptop it may spend two thirds of
+    // 400; the CEO's wake spends 220 of that, leaving too little for dev to wake, though the
+    // company has 180 left.
+    expect(
+      await appendChecked(test, {
+        ...budgetCap('company', 400),
+        payload: { scope: 'company', tokens: 400, warnAt: 0.8, pauseAt: 1, approval: null },
+      }),
+    ).toBeUndefined();
+    await scheduler.wake(ids.ceo);
+    await scheduler.idle();
+    expect(await wokeFor(test, ids.dev)).toEqual([]);
+    await scheduler.checkWork();
+    expect(await wokeFor(test, ids.dev)).toEqual([]);
+
+    // Once the desk hears from the laptop and takes its entries, dev wakes, with the 180 left:
+    // too few for its context, so it sleeps having spent nothing.
+    heard = test.clock.now();
+    await test.ledger.ingest(
+      await opened.ledger.append({
+        type: EVENT_TYPES.officeAdvertised,
+        actor: 'system',
+        subject: laptop.officeId,
+        payload: { office: laptop.officeId, addresses: [], protocol: MESH_PROTOCOL },
+      }),
+    );
+    await scheduler.idle();
+    expect(await wokeFor(test, ids.dev)).toMatchObject([{ kind: 'message' }]);
+    const slept = (await entries(test, EVENT_TYPES.agentSlept)).filter((e) => e.actor === ids.dev);
+    expect(slept.map((e) => e.payload)).toMatchObject([{ outcome: 'limit', modelCalls: 0 }]);
   });
 });
 

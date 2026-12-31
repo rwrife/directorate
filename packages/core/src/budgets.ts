@@ -15,8 +15,10 @@ import {
   type SignedEvent,
 } from '@directorate/shared';
 import type { ApprovalRecord } from './approvals.js';
+import type { OfficeRecord } from './company.js';
 import { decodeHlc } from './hlc.js';
 import type { OrgState } from './org.js';
+import type { OfficeObservation } from './overseer.js';
 import type { WakeState } from './wakes.js';
 import { resolveWorkRef, type WorkState } from './work.js';
 
@@ -42,6 +44,10 @@ export interface BudgetState {
   readonly pauseAt: number;
   /** Tokens spent per scope and period: a UTC month (`2027-01`), or `total` for a goal. */
   readonly spent: Readonly<Record<string, Readonly<Record<string, number>>>>;
+  /** Tokens each office's entries spent per scope and period, by scope, period and office (ADR-0033). */
+  readonly spentBy: Readonly<
+    Record<string, Readonly<Record<string, Readonly<Record<string, number>>>>>
+  >;
   /** The `budget.threshold_crossed` entry for each scope, period, level and cap, by `crossingKey`. */
   readonly crossings: Readonly<Record<string, string>>;
 }
@@ -51,6 +57,7 @@ export const emptyBudget = (): BudgetState => ({
   warnAt: DEFAULT_WARN_AT,
   pauseAt: DEFAULT_PAUSE_AT,
   spent: {},
+  spentBy: {},
   crossings: {},
 });
 
@@ -126,12 +133,23 @@ export function applyBudgetEvent(
     const at = decodeHlc(event.hlc).wall;
     const goal = context.wakes.active[event.actor]?.goal ?? null;
     let spent = state.spent;
+    let spentBy = state.spentBy;
     for (const scope of scopesOf(context.org, event.actor, goal)) {
       const period = periodOf(scope, at);
       const before = spent[scope] ?? {};
       spent = { ...spent, [scope]: { ...before, [period]: (before[period] ?? 0) + tokens } };
+      // An agent's wakes run at its home office, so the office that wrote the call spent it.
+      const scopeBy = spentBy[scope] ?? {};
+      const periodBy = scopeBy[period] ?? {};
+      spentBy = {
+        ...spentBy,
+        [scope]: {
+          ...scopeBy,
+          [period]: { ...periodBy, [event.office]: (periodBy[event.office] ?? 0) + tokens },
+        },
+      };
     }
-    return { ...state, spent };
+    return { ...state, spent, spentBy };
   }
 
   if (event.type === EVENT_TYPES.budgetSet) {
@@ -344,6 +362,159 @@ export function budgetHeadroom(
     if (cap === null) continue;
     const spent = spentIn(state, scope, periodOf(scope, now));
     const left = Math.floor(cap * state.pauseAt) - spent - reserved(scope);
+    if (least === null || left < least) least = left;
+  }
+  return least;
+}
+
+/** Tokens each office's entries spent in a scope and period (ADR-0033). */
+export function spentByOffice(
+  state: BudgetState,
+  scope: string,
+  period: string,
+): Readonly<Record<string, number>> {
+  return state.spentBy[scope]?.[period] ?? {};
+}
+
+/** What spending while apart reads of the company (ADR-0033). */
+export interface SpendingModel {
+  readonly org: OrgState;
+  readonly offices: Readonly<Record<string, OfficeRecord>>;
+  readonly governance: { readonly budget: BudgetState };
+}
+
+/** What an office believes of the others when it spends (ADR-0033). */
+export interface ApartView {
+  /** Whether this office is in touch with another. It always is with itself. */
+  readonly inTouch: (office: string) => boolean;
+  /** Whether an office forked (ADR-0030): its agents spend nothing. */
+  readonly forked: (office: string) => boolean;
+}
+
+/**
+ * Which offices this one is in touch with (ADR-0033): those any office, as far as this one has been
+ * told, heard from within `apartMs`.
+ */
+export function apartViewOf(
+  observed: OfficeObservation,
+  self: string,
+  now: number,
+  apartMs: number,
+): ApartView {
+  return {
+    inTouch: (office) => {
+      if (office === self) return true;
+      const heard = observed.lastHeard(office);
+      return heard !== null && now - heard <= apartMs;
+    },
+    forked: observed.forked,
+  };
+}
+
+/**
+ * The offices that may spend in a scope, each with its weight (ADR-0033): how many active agents
+ * homed there spend toward it. Every agent spends toward the company and a goal, a department's
+ * agents toward the department, and an agent toward its own scope. Offices that are revoked,
+ * retired or forked, and offices with no such agents, are left out.
+ */
+export function spendingWeights(
+  model: SpendingModel,
+  scope: string,
+  forked: (office: string) => boolean = () => false,
+): Map<string, number> {
+  const [kind, id = ''] = scope.split(':') as [string, string?];
+  const weights = new Map<string, number>();
+  for (const agent of Object.values(model.org.agents)) {
+    if (agent.status !== 'active') continue;
+    if (kind === 'department' && agent.department !== id) continue;
+    if (kind === 'agent' && agent.id !== id) continue;
+    const office = model.offices[agent.homeOffice];
+    if (office?.status !== 'enrolled' || forked(office.id)) continue;
+    weights.set(office.id, (weights.get(office.id) ?? 0) + 1);
+  }
+  return weights;
+}
+
+/** What an office and those in touch with it may spend in a scope while others are apart. */
+export interface ApartShare {
+  readonly scope: string;
+  readonly period: string;
+  /** The offices that may spend in the scope and are apart from this one, sorted. */
+  readonly apart: readonly string[];
+  /** This office and those in touch with it, sorted. */
+  readonly group: readonly string[];
+  /** What the group may spend between them in the period before the pause point. */
+  readonly allowance: number;
+  /** What the group has spent in the period. */
+  readonly spent: number;
+}
+
+/**
+ * What `office` and the offices in touch with it may spend in a capped scope while offices that
+ * may spend in it are apart from them (ADR-0033): their share, by weight, of what the offices
+ * outside the group have not spent before the pause point. Null when the scope has no cap, or
+ * every office that may spend in it is in touch, when the company-wide check is the whole rule.
+ */
+export function apartShare(
+  model: SpendingModel,
+  office: string,
+  scope: string,
+  now: number,
+  view: ApartView,
+): ApartShare | null {
+  const { budget } = model.governance;
+  const cap = budget.caps[scope]?.tokens ?? null;
+  if (cap === null) return null;
+  const weights = spendingWeights(model, scope, view.forked);
+  let total = 0;
+  let inGroup = 0;
+  const apart: string[] = [];
+  for (const [id, weight] of weights) {
+    total += weight;
+    if (id === office || view.inTouch(id)) inGroup += weight;
+    else apart.push(id);
+  }
+  if (apart.length === 0 || total === 0) return null;
+  const period = periodOf(scope, now);
+  const group = new Set([office]);
+  let spent = 0;
+  let outside = 0;
+  for (const [id, tokens] of Object.entries(spentByOffice(budget, scope, period))) {
+    if (id === office || view.inTouch(id)) {
+      spent += tokens;
+      group.add(id);
+    } else outside += tokens;
+  }
+  for (const id of weights.keys()) if (!apart.includes(id)) group.add(id);
+  const left = Math.floor(cap * budget.pauseAt) - outside;
+  return {
+    scope,
+    period,
+    apart: apart.sort(),
+    group: [...group].sort(),
+    allowance: Math.max(0, Math.floor((inGroup * left) / total)),
+    spent,
+  };
+}
+
+/**
+ * Tokens `office` may still spend before the first of these scopes reaches its share while
+ * offices are apart (ADR-0033), less what `reserved` says its running wakes may still spend. Null
+ * if no office that may spend in them is apart.
+ */
+export function apartHeadroom(
+  model: SpendingModel,
+  office: string,
+  scopes: readonly string[],
+  now: number,
+  view: ApartView,
+  reserved: (scope: string) => number = () => 0,
+): number | null {
+  let least: number | null = null;
+  for (const scope of scopes) {
+    const share = apartShare(model, office, scope, now, view);
+    if (!share) continue;
+    const left = share.allowance - share.spent - reserved(scope);
     if (least === null || left < least) least = left;
   }
   return least;
