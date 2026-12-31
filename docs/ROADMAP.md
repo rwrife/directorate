@@ -181,13 +181,13 @@ Builds the [mesh](MESH.md) on the Phase 1 foundations, in parts, each with its o
 3. ✅ Views: `budget show` and the API (#148).
 4. ✅ Tests across offices: offices spending apart in the simulator, and a desk and a laptop on a small budget across daemons in CI (#149).
 
-**Part 6** ([ADR-0034](adr/0034-roaming-part-6-the-git-relay.md)): the git relay. Offices that are never online together, or cannot reach each other, sync through a git repository they can all reach, pushing bundles sealed to each other's box keys, so the host sees only ciphertext and revoking an office needs no key rotation.
+**Part 6** ([ADR-0034](adr/0034-roaming-part-6-the-git-relay.md)): the git relay. Offices that are never online together, or cannot reach each other, sync through a git repository they can all reach, pushing bundles sealed to each other's box keys, so the host sees only ciphertext and revoking an office needs no key rotation. ✅
 
 1. ✅ Design: ADR-0034 (#150).
 2. ✅ Sealed bundles and relay rounds in `core`, with an in-memory relay in the simulator (#151).
 3. ✅ The git relay in the daemon: `mesh.relays`, fetch and push, rounds alongside direct syncs, `office sync` (#152).
 4. ✅ Views: `office list` and the API (#153).
-5. Tests across offices: a desk and a laptop that never connect directly converging through a bare repository in CI.
+5. ✅ Tests across offices: a desk and a laptop that never connect directly converging through a bare repository in CI, with company files and wiki pages, a revoked office that cannot open what is pushed after, and a restored office taking back what it pushed (#154).
 
 Later parts: repair (settled history, checkpoints, contributions, and placing tasks with execution leases once they run in workspaces); reach and views (LAN discovery, compacting the relay, the mesh views).
 
