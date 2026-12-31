@@ -373,6 +373,8 @@ Disconnected offices cannot see global spend, so budgets work as **bounded count
 - The 80% warning and 100% pause are evaluated on the **merged ledger**. The worst-case overshoot of a global cap is the sum of in-flight reservations, because the scheduler reserves an estimate before each wake.
 - A newly enrolled office gets an equal share of unallocated budget by default **(proposed)**.
 
+**First steps** ([ADR-0033](adr/0033-roaming-part-5-spending-while-apart.md)). Allowances are worked out rather than carved: no entry moves them and no lease is held. While offices that spend in a scope are apart, each office and those in touch with it spend only their share of what the others have not spent, weighted by the agents homed at each, so between them they spend about what was left when they separated. Spend that had not synced when they separated, and moves made while apart, can still take a scope past its cap.
+
 ## 10. Conflicts
 
 Most data never conflicts: messages and events are a set union. Real conflicts come from a small number of places.
