@@ -244,8 +244,9 @@ The first build follows [ADR-0026](adr/0026-knowledge-wiki-search-questions-and-
   - A question asked during a wake about another question is one level deeper, and three levels is the limit.
 - **Unanswered questions are passed on.** A question still open `knowledge.answer_minutes` (default 60) after it was asked, or after it was last passed on, goes to the head of the department it went to (the routed agent's department for a direct question or the experts), then the curator, then the Board, skipping the asker, anyone it already reached and anyone inactive. The asker's home office records each step as a system `question.escalated` on its once-a-minute check, and whoever gets the question wakes with it and with who asked.
 - **The Board's question queue.** `directorate question list|show|answer` and `/v1/companies/:slug/questions` list every question (open ones by default, or `--board` for those waiting for the Board), show one with its route, the knowledge base's hits and every step it was passed on, and let the Board answer any open question with citations, waking its asker.
+- **The curator curates.** The curator (the CKO, or the CEO without one) promotes candidates by writing a page with `wiki.write` that resolves them, rejects the rest with `knowledge.reject` and a reason, and uses `wiki.review` to confirm a page is current (clearing a stale mark) or mark it superseded by another, refusing a review of a revision the page has moved past. The Board does the same with `directorate wiki review|reject`, `POST /v1/companies/:slug/wiki/:page/review` and `POST /v1/companies/:slug/knowledge/candidates/reject`.
 
-Curation comes next.
+Batched review requests, stale marks and the curator's wakes, including summaries of closed goals, come next.
 
 ### Layers
 

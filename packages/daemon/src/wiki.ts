@@ -3,6 +3,7 @@ import {
   knowledgeBatchDenial,
   type PageRecord,
   pagePathFor,
+  resolveCandidateRef,
   resolvePageRef,
 } from '@directorate/core';
 import {
@@ -16,7 +17,9 @@ import {
   PAGE_STATUSES,
   type PageDetail,
   type PageSummary,
+  type RejectCandidatesRequest,
   type RevisePageRequest,
+  type reviewPageRequestSchema,
   type SignedEvent,
   type WikiPageWrittenPayload,
 } from '@directorate/shared';
@@ -26,6 +29,7 @@ import { ApiError } from './errors.js';
 /** The wiki and knowledge candidates as the Board sees and edits them (ADR-0026). */
 
 type CreatePage = ReturnType<typeof createPageRequestSchema.parse>;
+type ReviewPage = ReturnType<typeof reviewPageRequestSchema.parse>;
 
 /** Pages by path; archived ones only when asked for with `status: 'all'` or `'archived'`. */
 export function listPages(
@@ -135,6 +139,77 @@ export async function archivePage(
     payload: { page: page.id, revision: page.revision, reason: request.reason },
   });
   return { page: pageDetail(company, page.id), events };
+}
+
+/**
+ * The Board confirms a page is current, which clears a stale mark, or marks it superseded by
+ * another. It reviews the current revision unless the request names the one it read.
+ */
+export async function reviewPage(
+  company: HostedCompany,
+  ref: string,
+  request: ReviewPage,
+): Promise<{ page: PageDetail; events: SignedEvent[] }> {
+  await company.runner.idle();
+  const page = findPage(company, ref);
+  if (page.status === 'archived') throw new ApiError('conflict', 'The page is archived');
+  const revision = request.revision ?? page.revision;
+  if (revision !== page.revision) {
+    throw new ApiError(
+      'conflict',
+      page.revisions.some((r) => r.entry === revision)
+        ? 'The page changed since you read it'
+        : `The page has no revision ${revision}`,
+    );
+  }
+  let supersededBy: string | null = null;
+  if (request.supersededBy !== undefined) {
+    const by = resolvePageRef(company.runner.state.knowledge, request.supersededBy);
+    if (!by.ok) throw new ApiError('bad_request', by.reason);
+    supersededBy = by.page.id;
+  }
+  const events = await writeKnowledge(company, {
+    type: EVENT_TYPES.wikiPageReviewed,
+    actor: 'board',
+    subject: page.id,
+    payload: {
+      page: page.id,
+      revision,
+      verdict: request.verdict,
+      note: request.note,
+      supersededBy,
+    },
+  });
+  return { page: pageDetail(company, page.id), events };
+}
+
+/** The Board rejects candidates, by id or prefix, so they never become pages. */
+export async function rejectCandidates(
+  company: HostedCompany,
+  request: RejectCandidatesRequest,
+): Promise<{ candidates: CandidateInfo[]; events: SignedEvent[] }> {
+  await company.runner.idle();
+  const ids: string[] = [];
+  for (const ref of request.candidates) {
+    const found = resolveCandidateRef(company.runner.state.knowledge, ref);
+    if (!found.ok) {
+      throw new ApiError(
+        found.reason.includes('matches') ? 'bad_request' : 'not_found',
+        found.reason,
+      );
+    }
+    if (!ids.includes(found.candidate.id)) ids.push(found.candidate.id);
+  }
+  const events = await writeKnowledge(company, {
+    type: EVENT_TYPES.knowledgeRejected,
+    actor: 'board',
+    payload: { candidates: ids, reason: request.reason },
+  });
+  const { candidates } = company.runner.state.knowledge;
+  return {
+    candidates: ids.map((id) => candidateInfo(company, candidates[id] as CandidateRecord)),
+    events,
+  };
 }
 
 /** Candidates, oldest first: pending ones unless `status` is `promoted`, `rejected` or `all`. */

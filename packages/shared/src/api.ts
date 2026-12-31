@@ -4,6 +4,8 @@ import { HANDLE_REGEX } from './company-files.js';
 import { EVENT_ID_REGEX, type SignedEvent } from './events.js';
 import {
   ANSWER_BODY_MAX,
+  CURATION_BATCH_MAX,
+  PAGE_REVIEW_VERDICTS,
   type PageAcl,
   type PageKind,
   type PageStatus,
@@ -446,6 +448,30 @@ export const archivePageRequestSchema = z.strictObject({
   reason: z.string().trim().min(1).max(1000),
 });
 export type ArchivePageRequest = z.infer<typeof archivePageRequestSchema>;
+
+/**
+ * `POST /v1/companies/:slug/wiki/:page/review`: the page is current, or superseded by another
+ * (an id, prefix or path), on the revision read (the current one if left out).
+ */
+export const reviewPageRequestSchema = z
+  .strictObject({
+    verdict: z.enum(PAGE_REVIEW_VERDICTS),
+    revision: z.string().regex(EVENT_ID_REGEX, 'Expected the revision you read').optional(),
+    supersededBy: z.string().trim().min(1).max(300).optional(),
+    note: z.string().trim().max(2000).default(''),
+  })
+  .refine((r) => (r.verdict === 'superseded') === (r.supersededBy !== undefined), {
+    message: 'A superseded page names the page that supersedes it, and only then',
+    path: ['supersededBy'],
+  });
+export type ReviewPageRequest = z.input<typeof reviewPageRequestSchema>;
+
+/** `POST /v1/companies/:slug/knowledge/candidates/reject`: candidates by id or prefix. */
+export const rejectCandidatesRequestSchema = z.strictObject({
+  candidates: z.array(z.string().trim().min(1).max(300)).min(1).max(CURATION_BATCH_MAX),
+  reason: z.string().trim().min(1).max(1000),
+});
+export type RejectCandidatesRequest = z.infer<typeof rejectCandidatesRequestSchema>;
 
 /** `GET /v1/companies/:slug/wiki`. */
 export interface PageSummary {

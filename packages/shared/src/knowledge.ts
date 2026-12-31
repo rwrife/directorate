@@ -321,6 +321,26 @@ export const knowledgeAskArgumentsSchema = z.object({
 });
 export type KnowledgeAskArguments = z.infer<typeof knowledgeAskArgumentsSchema>;
 
+/** Arguments of the `knowledge.reject` tool: candidates by id or prefix, and why. */
+export const knowledgeRejectArgumentsSchema = z.object({
+  candidates: z.array(writtenRef).min(1).max(CURATION_BATCH_MAX),
+  reason: text(1000),
+});
+export type KnowledgeRejectArguments = z.infer<typeof knowledgeRejectArgumentsSchema>;
+
+/**
+ * Arguments of the `wiki.review` tool: a page confirmed `current`, or `superseded` by another, on
+ * the revision read (the current one if left out).
+ */
+export const wikiReviewArgumentsSchema = z.object({
+  page: writtenRef,
+  verdict: z.enum(PAGE_REVIEW_VERDICTS),
+  revision: z.string().trim().toLowerCase().min(1).max(64).nullish(),
+  superseded_by: writtenRef.nullish(),
+  note: z.string().trim().max(2000).nullish(),
+});
+export type WikiReviewArguments = z.infer<typeof wikiReviewArgumentsSchema>;
+
 /** Arguments of the `knowledge.answer` tool. */
 export const knowledgeAnswerArgumentsSchema = z.object({
   question: writtenRef,

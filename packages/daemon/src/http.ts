@@ -16,6 +16,8 @@ import {
   MESSAGES_PAGE_DEFAULT,
   MESSAGES_PAGE_MAX,
   postMessageRequestSchema,
+  rejectCandidatesRequestSchema,
+  reviewPageRequestSchema,
   revisePageRequestSchema,
   type Schema,
   SEARCH_RESULTS_DEFAULT,
@@ -48,6 +50,8 @@ import {
   listCandidates,
   listPages,
   pageDetail,
+  rejectCandidates,
+  reviewPage,
   revisePage,
 } from './wiki.js';
 import {
@@ -318,6 +322,22 @@ export function createApiHandler(
         const company = companies.require(request.params.slug as string);
         const { page, events } = await archivePage(company, request.params.page as string, input);
         return ok({ data: page, events });
+      },
+    }),
+    route('/companies/:slug/wiki/:page/review', {
+      POST: async (request) => {
+        const input = request.body(reviewPageRequestSchema);
+        const company = companies.require(request.params.slug as string);
+        const { page, events } = await reviewPage(company, request.params.page as string, input);
+        return ok({ data: page, events });
+      },
+    }),
+    route('/companies/:slug/knowledge/candidates/reject', {
+      POST: async (request) => {
+        const input = request.body(rejectCandidatesRequestSchema);
+        const company = companies.require(request.params.slug as string);
+        const { candidates, events } = await rejectCandidates(company, input);
+        return ok({ data: candidates, events });
       },
     }),
     route('/companies/:slug/knowledge/candidates', {

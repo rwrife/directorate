@@ -227,6 +227,14 @@ function rules(input: ContextInput): string {
         : '- wiki.write proposes a page or a change to one; the curator reviews proposals and publishes them. Write down what others will need to know again.',
     );
   }
+  if (
+    curatorOf(model.org) === agent.id &&
+    (tools.includes('knowledge.reject') || tools.includes('wiki.review'))
+  ) {
+    knowledge.push(
+      '- Review candidates in batches: promote them by writing a page with wiki.write that resolves them (one page for duplicates), and reject the rest with knowledge.reject and a reason. Confirm stale pages with wiki.review, or mark them superseded.',
+    );
+  }
   if (tools.includes('knowledge.ask')) {
     knowledge.push(
       '- When you need to know something the knowledge base does not answer, ask with knowledge.ask rather than a message: a question is tracked, passed on if nobody answers, and you are woken with the answer.',
