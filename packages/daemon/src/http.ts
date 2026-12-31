@@ -33,6 +33,7 @@ import {
   raiseFloorRequestSchema,
   rejectCandidatesRequestSchema,
   removePolicyRuleRequestSchema,
+  resolveConflictRequestSchema,
   reviewPageRequestSchema,
   revisePageRequestSchema,
   revokeOfficeRequestSchema,
@@ -59,6 +60,7 @@ import {
   orgIndex,
   summarize,
 } from './companies.js';
+import { conflictDetail, listConflicts, resolveConflict } from './conflicts.js';
 import { ApiError } from './errors.js';
 import { searchKnowledge } from './knowledge.js';
 import type { Logger } from './logger.js';
@@ -581,6 +583,33 @@ export function createApiHandler(
           input,
         );
         return ok({ data: rule, events });
+      },
+    }),
+    route('/companies/:slug/conflicts', {
+      GET: async ({ params, query }) => {
+        const company = companies.require(params.slug as string);
+        await company.runner.idle();
+        const all = query.get('all');
+        if (all !== null && all !== 'true' && all !== 'false') {
+          throw new ApiError('bad_request', '"all" must be true or false');
+        }
+        return ok({ data: await listConflicts(company, { all: all === 'true' }) });
+      },
+    }),
+    route('/companies/:slug/conflicts/:conflict', {
+      GET: async ({ params }) => {
+        const company = companies.require(params.slug as string);
+        await company.runner.idle();
+        return ok({ data: await conflictDetail(company, params.conflict as string) });
+      },
+    }),
+    route('/companies/:slug/conflicts/:conflict/resolve', {
+      POST: async (request) => {
+        const input = request.body(resolveConflictRequestSchema);
+        const company = companies.require(request.params.slug as string);
+        const ref = request.params.conflict as string;
+        const { conflict, events } = await resolveConflict(company, ref, input);
+        return ok({ data: conflict, events });
       },
     }),
     route('/companies/:slug/approvals', {

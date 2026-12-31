@@ -143,7 +143,8 @@ function resolveChannelRef(company: HostedCompany, ref: string): string {
   return recipient.channel;
 }
 
-function actorName(company: HostedCompany, actor: string): string {
+/** How the Board and agents are named to people: `board`, or `@handle`. */
+export function actorName(company: HostedCompany, actor: string): string {
   if (actor === 'board') return 'board';
   const handle = company.runner.state.org.agents[actor]?.handle;
   return handle ? `@${handle}` : actor;

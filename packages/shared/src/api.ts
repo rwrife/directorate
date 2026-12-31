@@ -204,6 +204,12 @@ export interface CompanySummary {
   events: number;
 }
 
+/** Open conflicts, and how many of them wait for the Board (ADR-0032). */
+export interface ConflictCounts {
+  open: number;
+  waitingForBoard: number;
+}
+
 export interface CompanyDetail extends CompanySummary {
   foundingOffice: string;
   officeList: { id: string; name: string; status: string }[];
@@ -220,8 +226,8 @@ export interface CompanyDetail extends CompanySummary {
   approvalsWaiting: number;
   /** Why the company's files do not load, while they do not; it runs on its last valid definition. */
   definitionProblem: string | null;
-  /** Changes to company files that lost to another change and are not settled yet (ADR-0029). */
-  fileConflicts: number;
+  /** Changes that lost to another change and are not resolved yet (ADR-0032). */
+  conflicts: ConflictCounts;
   /** Why this office cannot act for the Board here; null when it can (ADR-0030). */
   boardRefusal: string | null;
   /** Files and wiki pages edited at this office that wait for it to be able to act for the Board. */
@@ -357,7 +363,7 @@ export interface MeshView {
   offices: MeshOfficeView[];
   /** Entries from other offices that wait for an earlier entry to arrive. */
   deferred: number;
-  fileConflicts: number;
+  conflicts: ConflictCounts;
   definitionProblem: string | null;
 }
 

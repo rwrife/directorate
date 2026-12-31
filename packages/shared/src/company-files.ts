@@ -93,6 +93,13 @@ export const companyDefaultsSchema = z.strictObject({
       fallback_minutes: z.int().min(1).max(10_080).optional(),
     })
     .optional(),
+  /** How conflicts are settled (ADR-0032). Anything left out uses the default. */
+  conflicts: z
+    .strictObject({
+      /** Minutes an owner has to resolve a conflict before it waits for the Board too. */
+      escalate_minutes: z.int().min(1).max(525_600).optional(),
+    })
+    .optional(),
 });
 export type CompanyDefaults = z.infer<typeof companyDefaultsSchema>;
 
@@ -156,6 +163,21 @@ export function placementSettings(config: CompanyDefaults): PlacementSettings {
     awayMinutes: config.placement?.away_minutes ?? DEFAULT_PLACEMENT_SETTINGS.awayMinutes,
     fallbackMinutes:
       config.placement?.fallback_minutes ?? DEFAULT_PLACEMENT_SETTINGS.fallbackMinutes,
+  };
+}
+
+/** Conflict settings, after company overrides (ADR-0032). */
+export interface ConflictSettings {
+  /** Minutes an owner has to resolve a conflict before it waits for the Board too. */
+  readonly escalateMinutes: number;
+}
+
+export const DEFAULT_CONFLICT_SETTINGS: ConflictSettings = { escalateMinutes: 1440 };
+
+export function conflictSettings(config: CompanyDefaults): ConflictSettings {
+  return {
+    escalateMinutes:
+      config.conflicts?.escalate_minutes ?? DEFAULT_CONFLICT_SETTINGS.escalateMinutes,
   };
 }
 

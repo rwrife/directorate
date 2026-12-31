@@ -90,6 +90,11 @@ The two new entries, and `baseHash` on page revisions, change how entries fold, 
 - `directorate conflict resolve <company> <conflict> --against <hash> --keep current|proposed --reason <why>`, or `--file <path>` to write merged text, resolves as the Board. `--against` takes the hash `conflict show` printed, or a unique prefix of it, so the Board resolves only what it reviewed: if the file or page changed since, the command refuses and says to look again.
 - `company show` counts open conflicts and those waiting for the Board, and the activity feed shows resolutions and escalations.
 - `GET /v1/companies/:slug/conflicts`, `GET /v1/companies/:slug/conflicts/:id` and `POST /v1/companies/:slug/conflicts/:id/resolve` serve the same.
+- **As built** (#142), for company files:
+  - A file conflict records who made the change that lost and when, the entry that wrote what stayed, and the later of the two times. Resolved conflicts stay in the projection with their resolution, for `conflict list --all`. A conflict closed by a later `file.written` naming it in `resolves` (ADR-0029) closes as before, without a resolution; nothing writes one yet.
+  - A conflict is named by its id or a unique prefix of 8 or more characters, and `--against` takes 8 or more characters of the hash, or `none` where there is no file.
+  - Before the Board resolves, the daemon records hand edits, so an edit made since `conflict show` counts as a change and the resolution is refused. Afterwards each office writes what the resolution keeps to disk, as it does for other offices' file changes.
+  - `office list` counts open conflicts and those waiting for the Board, as `company show` does. The event log shows resolutions and escalations as it shows other entries.
 
 ### Testing
 

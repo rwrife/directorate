@@ -702,7 +702,7 @@ describe('the mesh', () => {
         advertised: [daemon.meshUrl],
         syncSeconds: 5,
         deferred: 0,
-        fileConflicts: 0,
+        conflicts: { open: 0, waitingForBoard: 0 },
       });
       expect(view.offices.find((o) => o.self)).toMatchObject({
         id: desk.officeId,
@@ -803,7 +803,12 @@ describe('the mesh', () => {
     expect(joined.body.data).toMatchObject({
       through: { id: deskId, name: 'Test Office' },
       office: { id: laptopId, name: 'Laptop' },
-      company: { slug: 'acme', id: deskCompany.id, definitionProblem: null, fileConflicts: 0 },
+      company: {
+        slug: 'acme',
+        id: deskCompany.id,
+        definitionProblem: null,
+        conflicts: { open: 0, waitingForBoard: 0 },
+      },
       board: false,
     });
     expect(joined.body.data.company.boardRefusal).toContain('cannot act for the Board');

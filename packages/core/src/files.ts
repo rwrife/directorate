@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
+  type Actor,
+  type ConflictKeep,
   EVENT_TYPES,
   fileRemovedPayloadSchema,
   fileWrittenPayloadSchema,
@@ -11,8 +13,10 @@ import { mergeLines } from './merge.js';
 /** A company file as the ledger has it: its content's hash, or null once it is removed. */
 export interface CompanyFile {
   readonly hash: string | null;
-  /** The file event that set it. */
+  /** The entry that set it: a file event or a conflict's resolution. */
   readonly entry: string;
+  /** When that entry says it was written. */
+  readonly at: number;
 }
 
 /** A change to a file that did not take effect, kept until a later change settles it. */
@@ -27,6 +31,32 @@ export interface FileConflict {
   /** The content that stayed. */
   readonly current: string | null;
   readonly reason: string;
+  /** Who made the change that lost, and when it says it was made. */
+  readonly by: Actor;
+  readonly at: number;
+  /** The entry that wrote the content that stayed; null if none had. */
+  readonly kept: string | null;
+  /** When the later of the two was written; a conflict waits for the Board counting from it. */
+  readonly since: number;
+  /** The owner handed it to the Board (ADR-0032). */
+  readonly escalated: ConflictEscalation | null;
+}
+
+export interface ConflictEscalation {
+  readonly entry: string;
+  readonly by: Actor;
+  readonly reason: string;
+  readonly at: number;
+}
+
+/** A conflict that was resolved, and how (ADR-0032). */
+export interface ResolvedFileConflict {
+  readonly conflict: FileConflict;
+  readonly entry: string;
+  readonly by: Actor;
+  readonly keep: ConflictKeep;
+  readonly reason: string;
+  readonly at: number;
 }
 
 export interface FilesState {
@@ -38,12 +68,14 @@ export interface FilesState {
    */
   readonly contents: Readonly<Record<string, string>>;
   readonly conflicts: readonly FileConflict[];
+  /** Conflicts resolved with `conflict.resolved`, oldest first. */
+  readonly resolved: readonly ResolvedFileConflict[];
 }
 
 export type FilesResult = FilesState | { readonly reject: string };
 
 export function emptyFiles(): FilesState {
-  return { files: {}, contents: {}, conflicts: [] };
+  return { files: {}, contents: {}, conflicts: [], resolved: [] };
 }
 
 export const contentHash = (text: string): string =>
@@ -61,6 +93,15 @@ export function filePaths(state: FilesState): string[] {
     .filter(([, file]) => file.hash !== null)
     .map(([path]) => path)
     .sort();
+}
+
+/** Why a file cannot be written at `path`: another file differs from it only by case; else null. */
+export function caseClash(state: FilesState, path: string): string | null {
+  const lower = path.toLowerCase();
+  const clash = Object.keys(state.files).find(
+    (other) => other !== path && other.toLowerCase() === lower && state.files[other]?.hash,
+  );
+  return clash ? `"${path}" differs from "${clash}" only by case` : null;
 }
 
 /**
@@ -84,11 +125,8 @@ export function applyFileEvent(state: FilesState, event: SignedEvent): FilesResu
   const { path, base, resolves } = parsed.value;
   const content = 'content' in parsed.value ? parsed.value.content : null;
 
-  const lower = path.toLowerCase();
-  const clash = Object.keys(state.files).find(
-    (other) => other !== path && other.toLowerCase() === lower && state.files[other]?.hash,
-  );
-  if (clash) return { reject: `"${path}" differs from "${clash}" only by case` };
+  const clash = caseClash(state, path);
+  if (clash) return { reject: clash };
 
   const hash = content === null ? null : contentHash(content);
   const contents =
@@ -98,7 +136,7 @@ export function applyFileEvent(state: FilesState, event: SignedEvent): FilesResu
   const current = state.files[path]?.hash ?? null;
   const settled = new Set(resolves);
   const kept = (extra: FileConflict | null): FilesState => ({
-    files: state.files,
+    ...state,
     contents,
     conflicts: [
       ...state.conflicts.filter((c) => c.path !== path || !settled.has(c.change)),
@@ -111,11 +149,13 @@ export function applyFileEvent(state: FilesState, event: SignedEvent): FilesResu
         ? { ...contents, [next]: merged }
         : contents;
     return {
-      files: { ...state.files, [path]: { hash: next, entry: event.id } },
+      ...state,
+      files: { ...state.files, [path]: { hash: next, entry: event.id, at: event.ts } },
       contents: all,
       conflicts: state.conflicts.filter((c) => c.path !== path || !settled.has(c.change)),
     };
   };
+  const present = state.files[path];
   const conflict = (reason: string): FilesState =>
     kept({
       path,
@@ -125,6 +165,11 @@ export function applyFileEvent(state: FilesState, event: SignedEvent): FilesResu
       proposed: hash,
       current,
       reason,
+      by: event.actor,
+      at: event.ts,
+      kept: present?.entry ?? null,
+      since: Math.max(event.ts, present?.at ?? event.ts),
+      escalated: null,
     });
 
   // Writing what is already there, or removing what is already gone, changes nothing.

@@ -120,6 +120,7 @@ export interface FilesMirrorOptions {
 const APPLIED = new Set<string>([
   EVENT_TYPES.fileWritten,
   EVENT_TYPES.fileRemoved,
+  EVENT_TYPES.conflictResolved,
   EVENT_TYPES.autonomyChanged,
   EVENT_TYPES.budgetSet,
 ]);

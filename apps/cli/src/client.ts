@@ -20,6 +20,8 @@ import {
   type ChannelInfo,
   type CompanyDetail,
   type CompanySummary,
+  type ConflictDetail,
+  type ConflictsView,
   type CreateCompanyRequest,
   type CreateInviteRequestInput,
   type CreatePageRequest,
@@ -51,6 +53,7 @@ import {
   type QuestionSummary,
   type RaiseFloorResponse,
   type RejectCandidatesRequest,
+  type ResolveConflictRequest,
   type ReviewPageRequest,
   type RevisePageRequest,
   type RevokeOfficeRequestInput,
@@ -621,6 +624,38 @@ export class DaemonClient {
         `/companies/${enc(slug)}/approvals/${enc(ref)}`,
       )
     ).data;
+  }
+
+  async conflicts(slug: string, options: { all?: boolean } = {}): Promise<ConflictsView> {
+    const suffix = options.all ? '?all=true' : '';
+    return (
+      await this.#request<DataResponse<ConflictsView>>(
+        'GET',
+        `/companies/${enc(slug)}/conflicts${suffix}`,
+      )
+    ).data;
+  }
+
+  async conflict(slug: string, ref: string): Promise<ConflictDetail> {
+    return (
+      await this.#request<DataResponse<ConflictDetail>>(
+        'GET',
+        `/companies/${enc(slug)}/conflicts/${enc(ref)}`,
+      )
+    ).data;
+  }
+
+  resolveConflict(
+    slug: string,
+    ref: string,
+    request: ResolveConflictRequest,
+  ): Promise<MutationResponse<ConflictDetail>> {
+    return this.#request(
+      'POST',
+      `/companies/${enc(slug)}/conflicts/${enc(ref)}/resolve`,
+      request,
+      randomUUID(),
+    );
   }
 
   decideApproval(

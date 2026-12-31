@@ -2,6 +2,7 @@ export * from './api.js';
 export * from './canonical-json.js';
 export * from './company.js';
 export * from './company-files.js';
+export * from './conflicts.js';
 export * from './encoding.js';
 export * from './events.js';
 export * from './file-events.js';
