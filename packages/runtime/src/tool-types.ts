@@ -5,7 +5,13 @@ import type {
   OrgIndexEntry,
   ToolSpec,
 } from '@directorate/core';
-import type { EventDraft, IdSource, JsonValue, SignedEvent } from '@directorate/shared';
+import type {
+  ActionClass,
+  EventDraft,
+  IdSource,
+  JsonValue,
+  SignedEvent,
+} from '@directorate/shared';
 
 /** What a tool call acts on: the company as it is now, and who is acting. */
 export interface ToolRun {
@@ -54,6 +60,13 @@ export interface Tool {
    * semantic search before planning (ADR-0026).
    */
   readonly searches?: (args: unknown) => string | null;
+  /**
+   * What a call does, which decides who must approve it (ADR-0027); `routine` if absent. Called
+   * only for calls that planned without error.
+   */
+  readonly actionClass?: (args: unknown, run: ToolRun) => ActionClass;
+  /** A one-line summary of a call, for an approval request. */
+  readonly summarize?: (args: unknown, run: ToolRun) => string;
 }
 
 /** A tool's refusal of arguments that fail their schema, from `parsePayload`'s reason. */

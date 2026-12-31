@@ -5,6 +5,7 @@ import {
   type CompanyDefinition,
   type CompanyModel,
   estimateRequestTokens,
+  evaluatePolicy,
   type GovernanceNotice,
   goalOf,
   inboxOf,
@@ -18,14 +19,22 @@ import {
   type ModelProvider,
   type ModelResponse,
   type OrgIndexEntry,
+  type PolicyDecision,
+  pendingApprovalsOf,
   type ToolCall,
   type WorkNotice,
 } from '@directorate/core';
 import {
+  type ActionClass,
   type Actor,
+  APPROVAL_PENDING_MAX,
+  APPROVAL_REASON_MAX,
+  APPROVAL_SUMMARY_MAX,
+  canonicalJson,
   EVENT_TYPES,
   type EventDraft,
   type IdSource,
+  type JsonValue,
   newId,
   type RuntimeLimits,
   type SignedEvent,
@@ -37,6 +46,7 @@ import {
 } from '@directorate/shared';
 import { type AssembledContext, assembleContext, type KnowledgeExcerpt } from './context.js';
 import { wakeKnowledge } from './knowledge-context.js';
+import type { Tool, ToolRun } from './tool-types.js';
 import { offeredTools, toolNamed } from './tools.js';
 
 /**
@@ -360,6 +370,7 @@ class Wake {
         const result = await this.#runTool(
           call,
           tools.map((t) => t.name),
+          response.message.content,
         );
         conversation.push({ role: 'tool', toolCallId: call.id, content: result });
       }
@@ -415,8 +426,11 @@ class Wake {
     };
   }
 
-  /** Runs one tool call and returns what the model is told. */
-  async #runTool(call: ToolCall, offered: readonly string[]): Promise<string> {
+  /**
+   * Runs one tool call and returns what the model is told. A call the policy engine gates becomes
+   * an approval request instead (ADR-0027), with what the model said alongside it as the reason.
+   */
+  async #runTool(call: ToolCall, offered: readonly string[], said: string): Promise<string> {
     const tool = offered.includes(call.name) ? toolNamed(call.name) : undefined;
     if (!tool) {
       await this.#append({
@@ -438,7 +452,7 @@ class Wake {
     };
     const query = tool.searches?.(call.arguments);
     if (query) await this.#search.prepare(query);
-    const plan = tool.plan(call.arguments, {
+    const run: ToolRun = {
       model: await this.#options.state(),
       definition: this.#options.definition,
       agent: this.#agent,
@@ -450,8 +464,29 @@ class Wake {
       correlationId: this.#correlationId,
       search: this.#search,
       question: this.#answering(),
-    });
+    };
+    const plan = tool.plan(call.arguments, run);
     if ('error' in plan) return failed(plan.error);
+    const actionClass = tool.actionClass?.(call.arguments, run) ?? 'routine';
+    if (actionClass !== 'routine') {
+      const decision = evaluatePolicy({
+        model: run.model,
+        definition: this.#options.definition,
+        agent: this.#agent.id,
+        tool: call.name,
+        actionClass,
+      });
+      if (decision.effect === 'deny') {
+        await this.#append({
+          type: EVENT_TYPES.toolDenied,
+          payload: { wake: this.#wake, tool: call.name, reason: truncate(decision.reason) },
+        });
+        return `Error: ${decision.reason}`;
+      }
+      if (decision.effect === 'approval') {
+        return this.#requestApproval(call, tool, run, actionClass, decision, said, failed);
+      }
+    }
     const events = await this.#append(...plan.drafts);
     // Another office's entries may have landed since the plan was checked.
     const written = new Set(events.map((e) => e.id));
@@ -466,6 +501,72 @@ class Wake {
       if (event.type === EVENT_TYPES.messagePosted) this.#posted.push(event.id);
     }
     return JSON.stringify({ ok: true, ...plan.reply(events, after) });
+  }
+
+  /**
+   * Records a gated call as an approval request, or returns the identical one already pending. The
+   * call runs by itself once approved, as the agent, on its home office.
+   */
+  async #requestApproval(
+    call: ToolCall,
+    tool: Tool,
+    run: ToolRun,
+    actionClass: ActionClass,
+    decision: Extract<PolicyDecision, { effect: 'approval' }>,
+    said: string,
+    failed: (reason: string) => Promise<string>,
+  ): Promise<string> {
+    const args = (
+      call.arguments !== null &&
+      typeof call.arguments === 'object' &&
+      !Array.isArray(call.arguments)
+        ? call.arguments
+        : {}
+    ) as { [key: string]: JsonValue };
+    const key = canonicalJson(args);
+    const pending = pendingApprovalsOf(run.model.governance, this.#agent.id);
+    const same = pending.find(
+      (a) => a.tool === call.name && a.arguments !== null && canonicalJson(a.arguments) === key,
+    );
+    const told = (approval: string, note: string) =>
+      JSON.stringify({ ok: false, pending: true, approval, waits_for: 'the Board', note });
+    if (same) {
+      return told(
+        same.id,
+        'This call is already waiting for approval. It runs by itself once approved; do not call it again.',
+      );
+    }
+    if (pending.length >= APPROVAL_PENDING_MAX) {
+      return failed(
+        `This needs approval, and you already have ${APPROVAL_PENDING_MAX} approvals pending; wait for one to be decided`,
+      );
+    }
+    const approval = newId('apr', this.#ids);
+    const summary = clip(
+      tool.summarize?.(call.arguments, run) ?? `Call ${call.name}`,
+      APPROVAL_SUMMARY_MAX,
+    );
+    const [requested] = await this.#append({
+      type: EVENT_TYPES.approvalRequested,
+      subject: approval,
+      payload: {
+        approval,
+        tool: call.name,
+        arguments: args,
+        class: actionClass,
+        summary,
+        reason: clip(said.trim(), APPROVAL_REASON_MAX),
+        reviewers: [...decision.reviewers],
+        rule: decision.rule,
+      },
+    });
+    const after = await this.#options.state();
+    const rejected = after.rejected.find((r) => r.id === requested?.id);
+    if (rejected) return failed(`The approval request was rejected: ${rejected.reason}`);
+    return told(
+      approval,
+      `This needs approval (${decision.rule}). It runs by itself once approved, and you will be woken with the outcome; do not call it again.`,
+    );
   }
 
   /** The open question the wake is about, if a question routed or passed on to the agent woke it. */
@@ -493,6 +594,10 @@ class Wake {
     this.#events.push(...events);
     return events;
   }
+}
+
+function clip(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
 function truncate(text: string): string {

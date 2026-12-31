@@ -18,6 +18,7 @@ export * from './llm.js';
 export * from './memory-event-store.js';
 export * from './messaging.js';
 export * from './org.js';
+export * from './policy.js';
 export * from './projection.js';
 export * from './questions.js';
 export * from './search.js';

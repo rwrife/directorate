@@ -904,3 +904,143 @@ describe('the scheduler and approvals', () => {
     expect(slept?.payload).toMatchObject({ governance: [approval?.id] });
   });
 });
+
+describe('the scheduler and gated actions', () => {
+  const GOAL = /gol_[0-9A-HJKMNP-TV-Z]{26}/;
+  const planArgs = (goal: string) => ({
+    goal,
+    initiatives: [
+      { title: 'Build sign-up', scope: 'The sign-up form.', dod: ['It works'], owner: 'eng-head' },
+    ],
+  });
+  const supervised: EventDraft = {
+    type: EVENT_TYPES.autonomyChanged,
+    actor: 'board',
+    payload: { autonomy: 'supervised' },
+  };
+
+  it('turns a gated call into an approval, and runs it as the agent once the Board approves', async () => {
+    let plans = 0;
+    const { test, ids, provider, scheduler } = await setup({
+      tools: ['message.send', 'goal.plan'],
+      script: (agent, request) => {
+        const goal = GOAL.exec(request.messages[1]?.content ?? '')?.[0];
+        if (agent !== 'ceo' || !goal || plans >= 2) return null;
+        plans++;
+        return {
+          content: 'Sign-up comes first.',
+          toolCalls: [{ id: 'call_1', name: 'goal.plan', arguments: planArgs(goal) }],
+        };
+      },
+    });
+    await test.ledger.append(supervised);
+    await scheduler.start();
+    await seedGoal(test);
+    await scheduler.idle();
+    // Asked again in a later wake, the same call returns the pending request.
+    await scheduler.wake(ids.ceo);
+    await scheduler.idle();
+
+    let model = await test.model();
+    expect(Object.keys(model.work.initiatives)).toEqual([]);
+    const [approval, ...others] = Object.values(model.governance.approvals);
+    expect(others).toEqual([]);
+    expect(approval).toMatchObject({
+      requester: ids.ceo,
+      tool: 'goal.plan',
+      class: 'plan',
+      summary: 'Plan "Ship the beta" into 1 initiative for @eng-head',
+      reason: 'Sign-up comes first.',
+      reviewers: ['board'],
+      rule: 'autonomy:supervised',
+      status: 'pending',
+    });
+    const told = provider.requests
+      .map((r) => r.messages.at(-1))
+      .filter((m) => m?.role === 'tool')
+      .map((m) => JSON.parse(m?.content ?? '{}'));
+    expect(told).toMatchObject([
+      { ok: false, pending: true, approval: approval?.id, waits_for: 'the Board' },
+      { ok: false, pending: true, approval: approval?.id },
+    ]);
+
+    const decision: EventDraft = {
+      type: EVENT_TYPES.approvalDecided,
+      actor: 'board',
+      payload: { approval: approval?.id as string, verdict: 'approved', note: '' },
+    };
+    await appendChecked(test, decision);
+    await scheduler.idle();
+
+    model = await test.model();
+    const [initiative] = Object.values(model.work.initiatives);
+    expect(initiative).toMatchObject({ title: 'Build sign-up', owner: ids.head });
+    expect(model.governance.approvals[approval?.id as string]?.executed).toMatchObject({
+      ok: true,
+      error: null,
+    });
+    const created = (await entries(test, EVENT_TYPES.initiativeCreated))[0];
+    const executed = (await entries(test, EVENT_TYPES.approvalExecuted))[0];
+    const decided = (await entries(test, EVENT_TYPES.approvalDecided))[0];
+    expect(created?.actor).toBe(ids.ceo);
+    expect([created?.causationId, executed?.causationId]).toEqual([decided?.id, decided?.id]);
+    expect(await wokeFor(test, ids.head)).toEqual([
+      { kind: 'work', message: null, entry: created?.id },
+    ]);
+    expect((await wokeFor(test, ids.ceo)).at(-1)).toEqual({
+      kind: 'governance',
+      message: null,
+      item: approval?.id,
+    });
+    const ceo = provider.requests.filter((r) => r.metadata?.agent === 'ceo').at(-1);
+    expect(ceo?.messages[1]?.content).toContain(
+      'The action ran: goal.plan was carried out as you asked.',
+    );
+  });
+
+  it('runs approvals left from before a start, and records those that can no longer run', async () => {
+    const { test, ids, scheduler } = await setup({
+      automatic: false,
+      tools: ['message.send', 'goal.plan'],
+    });
+    await seedGoal(test);
+    const goal = Object.keys((await test.model()).work.goals)[0] as string;
+    let seed = 50;
+    const approve = async (args: ReturnType<typeof planArgs>) => {
+      const approval = newId('apr', seededIds(seed++));
+      await appendChecked(test, {
+        type: EVENT_TYPES.approvalRequested,
+        actor: ids.ceo as Actor,
+        payload: {
+          approval,
+          tool: 'goal.plan',
+          arguments: args,
+          class: 'plan',
+          summary: 'Plan the goal',
+          reason: '',
+          reviewers: ['board'],
+          rule: 'autonomy:supervised',
+        },
+      });
+      await appendChecked(test, {
+        type: EVENT_TYPES.approvalDecided,
+        actor: 'board',
+        payload: { approval, verdict: 'approved', note: '' },
+      });
+      return approval;
+    };
+    const good = await approve(planArgs(goal));
+    const stale = await approve(planArgs('gol_01ARYZ6S41TSV4RRFFQ69G5FAV'));
+    await scheduler.start();
+    await scheduler.idle();
+
+    const model = await test.model();
+    expect(Object.values(model.work.initiatives)).toHaveLength(1);
+    expect(model.governance.approvals[good]?.executed).toMatchObject({ ok: true });
+    expect(model.governance.approvals[stale]?.executed).toMatchObject({
+      ok: false,
+      error: expect.stringMatching(/gol_01ARYZ6S41TSV4RRFFQ69G5FAV/),
+    });
+    expect(model.governance.notices[ids.ceo]?.map((n) => n.item)).toEqual([good, stale]);
+  });
+});

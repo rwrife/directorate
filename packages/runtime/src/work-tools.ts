@@ -170,6 +170,16 @@ export const goalPlan: Tool = {
       })),
     }));
   },
+  actionClass: () => 'plan',
+  summarize(raw, run) {
+    const args = parsePayload(goalPlanArgumentsSchema, raw);
+    if (!args.ok) return 'Plan a goal';
+    const goal = resolveWorkRef(run.model.work, 'goal', args.value.goal);
+    const title = goal.ok ? run.model.work.goals[goal.id]?.title : undefined;
+    const owners = [...new Set(args.value.initiatives.map((i) => `@${i.owner}`))].join(', ');
+    const count = args.value.initiatives.length;
+    return `Plan ${title ? `"${title}"` : args.value.goal} into ${count} initiative${count === 1 ? '' : 's'} for ${owners}`;
+  },
 };
 
 export const taskAssign: Tool = {

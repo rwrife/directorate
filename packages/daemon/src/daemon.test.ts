@@ -696,6 +696,64 @@ describe('approvals', () => {
     expect((await queue('?status=all')).body.data).toHaveLength(1);
     expect((await queue('?status=open')).status).toBe(400);
   });
+
+  it('runs an approved action as the agent that asked, once the Board approves it', async () => {
+    const infos: unknown[][] = [];
+    const logger = { ...silentLogger, info: (...args: unknown[]) => infos.push(args) };
+    const daemon = await start({ logger });
+    await createCompany(daemon, { name: 'Acme' });
+    const company = daemon.companies.require('acme');
+    const goal = (
+      await api<MutationResponse<GoalDetail>>(daemon, '/v1/companies/acme/goals', {
+        method: 'POST',
+        body: { title: 'Ship the beta', outcome: 'People use it.', dod: ['It is live'] },
+      })
+    ).body.data.id;
+    await company.runner.idle();
+    const ceo = company.runner.state.org.handles.ceo as `agt_${string}`;
+    const approval = newId('apr');
+    await company.ledger.append({
+      type: EVENT_TYPES.approvalRequested,
+      actor: ceo,
+      payload: {
+        approval,
+        tool: 'goal.plan',
+        arguments: {
+          goal,
+          initiatives: [
+            { title: 'Build sign-up', scope: 'The form.', dod: ['It works'], owner: 'eng-head' },
+          ],
+        },
+        class: 'plan',
+        summary: 'Plan "Ship the beta" into 1 initiative for @eng-head',
+        reason: '',
+        reviewers: ['board'],
+        rule: 'autonomy:supervised',
+      },
+    });
+    await company.runner.idle();
+    const decided = await api<MutationResponse<ApprovalDetail>>(
+      daemon,
+      `/v1/companies/acme/approvals/${approval}/decide`,
+      { method: 'POST', body: { verdict: 'approved' } },
+    );
+    expect(decided.status).toBe(200);
+    await company.scheduler.idle();
+    await company.runner.idle();
+
+    const shown = await api<DataResponse<ApprovalDetail>>(
+      daemon,
+      `/v1/companies/acme/approvals/${approval}`,
+    );
+    expect(shown.body.data.executed).toMatchObject({ ok: true, error: null });
+    const detail = await api<DataResponse<GoalDetail>>(daemon, `/v1/companies/acme/goals/${goal}`);
+    expect(detail.body.data.initiatives).toBe(1);
+    await vi.waitFor(() =>
+      expect(infos.filter(([m]) => m === 'Approved action ran')).toEqual([
+        ['Approved action ran', { slug: 'acme', approval }],
+      ]),
+    );
+  });
 });
 
 describe('budgets', () => {
