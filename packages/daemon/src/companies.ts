@@ -11,7 +11,7 @@ import {
   type CompanyModel,
   checkJoinRequest,
   companyBudgetDraft,
-  companyModelProjection,
+  companyModelRunner,
   createInvite,
   decodePairingCode,
   draftHire,
@@ -37,7 +37,7 @@ import {
   openCompany,
   openWelcome,
   orgSeedDrafts,
-  ProjectionRunner,
+  type ProjectionRunner,
   parseModelRef,
   renderAgentFile,
   syncWith,
@@ -517,7 +517,7 @@ export class CompanyService {
         if (report.stopped) {
           throw new ApiError('bad_gateway', `Copying the company stopped: ${report.stopped}`);
         }
-        const runner = new ProjectionRunner(store, companyModelProjection);
+        const runner = companyModelRunner(store);
         const unfollow = runner.follow(copy.ledger, () => {});
         try {
           await runner.idle();
@@ -1407,7 +1407,7 @@ export class CompanyService {
     opened: { company: string; ledger: Ledger; directory: KeyDirectory },
     definition: CompanyDefinition,
   ): Promise<HostedCompany> {
-    const runner = new ProjectionRunner(store, companyModelProjection);
+    const runner = companyModelRunner(store);
     const unfollow = runner.follow(opened.ledger, (error) =>
       this.#options.logger.error('Projection update failed', {
         slug,

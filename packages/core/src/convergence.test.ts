@@ -1,8 +1,7 @@
 import { AUTONOMY_LEVELS, EVENT_TYPES, type EventDraft } from '@directorate/shared';
 import { describe, expect, it } from 'vitest';
-import { companyModelProjection } from './company-model.js';
+import { companyModelRunner } from './company-model.js';
 import { contentHash, fileContent } from './files.js';
-import { ProjectionRunner } from './projection.js';
 import { meshViolations, SimulatedNetwork, type SimulatedOffice } from './testing/index.js';
 
 const noted = (n: number): EventDraft => ({ type: 'test.noted', actor: 'system', payload: { n } });
@@ -58,7 +57,7 @@ async function expectConverged(network: SimulatedNetwork): Promise<void> {
     expect(office.ledger.pendingCount).toBe(0);
   }
   // Incremental updates with rewinds must match a fold from scratch.
-  const fresh = new ProjectionRunner(network.office(0).store, companyModelProjection);
+  const fresh = companyModelRunner(network.office(0).store);
   expect(await fresh.rebuild()).toEqual(states[0]);
   expect(await meshViolations(network)).toEqual([]);
 }
@@ -69,9 +68,11 @@ describe('mesh convergence (simulated)', () => {
   let interruptions = 0;
   let merges = 0;
   let conflicts = 0;
+  let revocations = 0;
+  let voided = 0;
 
   it.each(Array.from({ length: 24 }, (_, i) => i + 1))(
-    'seed %i: any delivery order, loss, duplication, interruption, partition and skew converges',
+    'seed %i: any delivery order, loss, duplication, interruption, partition, skew and revocation converges',
     async (seed) => {
       const network = await SimulatedNetwork.create({ offices: 3, seed, skewMs: [0, 1500, -2000] });
       const random = network.random;
@@ -98,6 +99,17 @@ describe('mesh convergence (simulated)', () => {
         } else if (roll < 0.56) {
           if (random() < 0.5) network.partition([0], [1, 2]);
           else network.heal();
+        } else if (roll < 0.575) {
+          // Any office may revoke another, so revocations race, backdate and void each other.
+          const target = network.office((index + 1 + Math.floor(random() * 2)) % 3).keys.officeId;
+          network.office(index).clock.advance(Math.floor(random() * 40));
+          await network.append(index, {
+            type: EVENT_TYPES.officeRevoked,
+            actor: 'board',
+            subject: target,
+            payload: { office: target, reason: 'simulated loss' },
+          });
+          revocations++;
         } else {
           const report = await network.gossip({
             dropRate: 0.2,
@@ -129,11 +141,16 @@ describe('mesh convergence (simulated)', () => {
           e.type.startsWith('file.') && (e.payload as { resolves?: unknown[] }).resolves?.length,
       ).length;
       conflicts += files.conflicts.length;
+      voided += network
+        .office(0)
+        .runner.state.rejected.filter((r) => r.reason.endsWith('after it was revoked')).length;
     },
   );
 
   it('exercised late entries that forced rewinds, duplicates and interrupted syncs', () => {
     expect(rewinds).toBeGreaterThan(0);
+    expect(revocations).toBeGreaterThan(0);
+    expect(voided).toBeGreaterThan(0);
     expect(duplicates).toBeGreaterThan(0);
     expect(interruptions).toBeGreaterThan(0);
   });
@@ -194,7 +211,7 @@ describe('mesh convergence (simulated)', () => {
         id: stolen?.id,
         type: 'test.noted',
         office: lost.keys.officeId,
-        reason: 'Office is revoked',
+        reason: 'Written by office-3 after it was revoked',
       },
     ]);
 

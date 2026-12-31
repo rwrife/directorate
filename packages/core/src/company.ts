@@ -67,13 +67,17 @@ export interface CompanyState {
  * in history: entries before the company exists, from offices that are not enrolled (or were
  * revoked or retired), and membership changes not made by the Board are rejected.
  *
- * Phase 1 judges revocation by global order. The causal revocation frontier of ADR-0021 replaces
- * this once checkpoints exist.
+ * On its own it judges a removal by fold order. Run with a `TrustJudge` (ADR-0030), a removal also
+ * voids the removed office's entries beyond its frontier, however early they sort.
  */
 export const companyProjection: Projection<CompanyState> = {
   name: 'company',
   initial: () => ({ company: null, offices: {}, rejected: [] }),
   apply: applyCompanyEvent,
+  void: (state, event, reason) => ({
+    ...state,
+    rejected: [...state.rejected, { id: event.id, type: event.type, office: event.office, reason }],
+  }),
 };
 
 /** Offices whose entries are currently accepted. */

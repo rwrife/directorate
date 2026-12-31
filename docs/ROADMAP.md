@@ -149,7 +149,7 @@ Builds the [mesh](MESH.md) on the Phase 1 foundations, in parts, each with its o
 **Part 2** ([ADR-0030](adr/0030-roaming-part-2-trust-between-offices.md)): trust between offices. A revoked office cannot reach back into history, a server can serve a company without acting for the Board, a revoked office cannot read the others' traffic, a forking office is cut off, and mixed versions stop instead of diverging.
 
 1. Design: ADR-0030. ✅ (#125)
-2. Causal trust: vectors, trust decided in two passes, frontiers from the revocation's causal past, voiding with rewinds, and Board devices revoking each other.
+2. Causal trust: causal pasts, trust decided in two passes, frontiers from the revocation's causal past, voiding with rewinds, and Board devices revoking each other. ✅ (#126)
 3. Forks: both branches kept as evidence and exchanged in sync, the office void from the fork, and pulling an office's own entries before it writes.
 4. Board keys: a Board signature on every Board entry, offices without Board authority, `office invite --board`, and `board grant`, `board revoke`, `board list` and `board adopt`.
 5. Sealing: box keys served signed from `/mesh/v1/office`, and each request sealed to the receiving office.
