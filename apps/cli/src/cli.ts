@@ -266,6 +266,9 @@ const COMMANDS: readonly Command[] = [
         const lines = [
           `Revoked ${revoked.office.name} (${revoked.office.id}). Offices refuse its requests and its new entries once they hear of it.`,
         ];
+        for (const { agent, office } of revoked.moved) {
+          lines.push(`The Overseer moved @${agent} to ${office}.`);
+        }
         if (revoked.agents.length > 0) {
           lines.push(
             `No office wakes ${revoked.agents.map((h) => `@${h}`).join(', ')} until you move them: directorate agent move ${slug} <agent> <office>`,

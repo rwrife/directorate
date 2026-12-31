@@ -254,12 +254,12 @@ export function createApiHandler(
     route('/companies/:slug/offices/:ref/revoke', {
       POST: async (request) => {
         const input = request.body(revokeOfficeRequestSchema);
-        const { office, agents, events } = await companies.revokeOffice(
+        const { office, agents, moved, events } = await companies.revokeOffice(
           request.params.slug as string,
           request.params.ref as string,
           input,
         );
-        return ok({ data: { office, agents } satisfies RevokeOfficeResponse, events });
+        return ok({ data: { office, agents, moved } satisfies RevokeOfficeResponse, events });
       },
     }),
     route('/companies/:slug/board', {

@@ -24,6 +24,7 @@ export * from './merge.js';
 export * from './mesh-message.js';
 export * from './messaging.js';
 export * from './org.js';
+export * from './overseer.js';
 export * from './pairing.js';
 export * from './placement.js';
 export * from './policy.js';

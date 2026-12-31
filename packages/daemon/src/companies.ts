@@ -35,10 +35,13 @@ import {
   nextReviewer,
   type OrgIndex,
   type OrgIndexEntry,
+  Overseer,
+  type OverseerInput,
   officeByRef,
   openCompany,
   openWelcome,
   orgSeedDrafts,
+  overseerReport,
   type PlacementSubject,
   type PlacementView,
   Presence,
@@ -151,6 +154,8 @@ export interface HostedCompany {
   readonly presence: Presence;
   /** Whether nobody has heard from an office in the company's `placement.away_minutes`. */
   readonly isAway: (office: string) => boolean;
+  /** Reports offices that went away and moves their agents when nobody else does (ADR-0031). */
+  readonly overseer: Overseer;
   /** The key that seals messages to the company's other offices; null if this office has none. */
   companyKey: CompanyKey | null;
   /** Syncs the company with its other offices; null without the company key. */
@@ -184,6 +189,9 @@ export interface CompanyServiceOptions {
 /** How often offices sync by default, in seconds (ADR-0029). */
 export const SYNC_SECONDS = 30;
 
+/** How often the Overseer looks at each company, besides after each sync round (ADR-0031). */
+const OVERSEER_INTERVAL_MS = 60_000;
+
 const STATE_DIRS = new Set(['.directorate', '.git']);
 /** The files of the last definition that loaded, in the state folder. */
 const DEFINITION_SNAPSHOT = 'definition.json';
@@ -202,6 +210,9 @@ export class CompanyService {
   readonly #invites: Invites;
   /** Companies this office is joining, by id. */
   readonly #joining = new Set<string>();
+  /** Companies the Overseer is looking at now, by slug. */
+  readonly #overseeing = new Set<string>();
+  #overseerTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(options: CompanyServiceOptions) {
     this.#options = options;
@@ -307,8 +318,10 @@ export class CompanyService {
       ms === null || ms === undefined ? null : new Date(ms).toISOString();
     const agents = Object.values(state.org.agents).filter((a) => a.status !== 'archived');
     const floor = state.company?.floor ?? null;
-    const { awayMinutes } = placementSettings(company.definition.config);
+    const { awayMinutes, fallbackMinutes } = placementSettings(company.definition.config);
     const now = this.#options.clock.now();
+    const overseer = overseerReport(await this.#overseerInput(company));
+    const officeName = (id: string) => state.offices[id]?.name ?? id;
     return {
       listening: this.#meshUrl,
       advertised: [...(this.#meshAddresses ?? [])],
@@ -317,6 +330,28 @@ export class CompanyService {
       floor,
       readOnly: floorRefusal(state, this.#options.office),
       awayMinutes,
+      fallbackMinutes,
+      overseer: overseer.acting,
+      isolated: overseer.isolated,
+      stranded: overseer.stranded.map((agent) => ({
+        agent: agent.agent,
+        handle: agent.handle,
+        office: agent.office,
+        officeName: officeName(agent.office),
+        reason: agent.reason,
+        reasons: [...agent.reasons],
+        reportedAt: time(agent.report?.at),
+        pinned: agent.pinned,
+        eligible: agent.eligible.map(officeName),
+        moveTo: agent.choice
+          ? {
+              office: agent.choice.office,
+              name: officeName(agent.choice.office),
+              reason: agent.choice.reason,
+            }
+          : null,
+        movesAt: time(agent.movesAt),
+      })),
       offices: Object.values(state.offices).map((office) => {
         const link = links.get(office.id);
         const self = office.id === this.officeId;
@@ -711,6 +746,9 @@ export class CompanyService {
       syncSeconds: this.syncSeconds,
       peers: this.#peers,
       beforeRound: () => company.files.sync(),
+      afterRound: async () => {
+        await this.#oversee(company);
+      },
     });
     company.sync.start();
   }
@@ -1100,8 +1138,9 @@ export class CompanyService {
   /** Records one of the Board's changes to an agent, unless the rules refuse it. */
   /**
    * The Board revokes another office of the company (ADR-0029). The offices that hear of it refuse
-   * its requests, and its entries after this one, from then on. Agents whose home it was are not
-   * woken anywhere until the Board moves them, so they are listed.
+   * its requests, and its entries after this one, from then on. The Overseer then moves the agents
+   * whose home it was to offices that can host them (ADR-0031); the ones it leaves, pinned or with
+   * nowhere to go, are not woken anywhere until the Board moves them, so they are listed.
    */
   async revokeOffice(
     slug: string,
@@ -1111,6 +1150,7 @@ export class CompanyService {
     company: HostedCompany;
     office: RevokeOfficeResponse['office'];
     agents: string[];
+    moved: RevokeOfficeResponse['moved'];
     events: SignedEvent[];
   }> {
     const company = this.require(slug);
@@ -1137,14 +1177,28 @@ export class CompanyService {
       throw new ApiError('conflict', `The change was recorded but rejected: ${rejected.reason}`);
     }
     this.#options.logger.info('Revoked an office', { slug, office: office.id, name: office.name });
-    const agents = Object.values(state.org.agents)
+    const overseen = await this.#oversee(company);
+    const after = company.runner.state;
+    const rejectedIds = new Set(after.rejected.map((r) => r.id));
+    const moved = overseen
+      .filter((e) => e.type === EVENT_TYPES.agentRehomed && !rejectedIds.has(e.id))
+      .map((e) => {
+        const { agent, office: to } = e.payload as { agent: string; office: string };
+        return {
+          agent: after.org.agents[agent]?.handle ?? agent,
+          office: after.offices[to]?.name ?? to,
+        };
+      })
+      .sort((a, b) => (a.agent < b.agent ? -1 : 1));
+    const agents = Object.values(after.org.agents)
       .filter((agent) => agent.status !== 'archived' && agent.homeOffice === office.id)
       .map((agent) => agent.handle)
       .sort();
     return {
       company,
-      office: { id: office.id, name: office.name, status: state.offices[office.id]?.status ?? '' },
+      office: { id: office.id, name: office.name, status: after.offices[office.id]?.status ?? '' },
       agents,
+      moved,
       events,
     };
   }
@@ -1659,6 +1713,8 @@ export class CompanyService {
   }
 
   async close(): Promise<void> {
+    if (this.#overseerTimer) clearInterval(this.#overseerTimer);
+    this.#overseerTimer = null;
     this.#peers.close();
     for (const company of this.#companies.values()) {
       await company.sync?.close();
@@ -2033,12 +2089,73 @@ export class CompanyService {
           this.#options.clock.now(),
           placementSettings(company.definition.config).awayMinutes * 60_000,
         ),
+      overseer: new Overseer(),
       companyKey: null,
       sync: null,
       boardRefusal: refusal,
     };
     this.#companies.set(slug, company);
+    this.#startOverseer();
     return company;
+  }
+
+  #startOverseer(): void {
+    if (this.#overseerTimer) return;
+    this.#overseerTimer = setInterval(() => {
+      for (const company of this.#companies.values()) void this.#oversee(company);
+    }, OVERSEER_INTERVAL_MS);
+    this.#overseerTimer.unref();
+  }
+
+  /** Runs the Overseer for a company now, and returns what it recorded (ADR-0031). */
+  async oversee(slug: string): Promise<SignedEvent[]> {
+    return this.#oversee(this.require(slug));
+  }
+
+  /**
+   * Reports offices that went away and moves their agents when this office should (ADR-0031):
+   * after each sync round and once a minute.
+   */
+  async #oversee(company: HostedCompany): Promise<SignedEvent[]> {
+    if (this.#overseeing.has(company.slug) || !this.#companies.has(company.slug)) return [];
+    this.#overseeing.add(company.slug);
+    try {
+      await company.runner.idle();
+      const { drafts } = company.overseer.review(await this.#overseerInput(company));
+      if (drafts.length === 0) return [];
+      const recorded = await company.ledger.append([...drafts]);
+      await company.runner.idle();
+      this.#options.logger.info('The Overseer recorded entries', {
+        slug: company.slug,
+        entries: drafts.map((draft) => `${draft.type} ${draft.subject ?? ''}`.trim()),
+      });
+      return recorded;
+    } catch (error) {
+      this.#options.logger.warn('The Overseer could not record its entries', {
+        slug: company.slug,
+        error: (error as Error).message,
+      });
+      return [];
+    } finally {
+      this.#overseeing.delete(company.slug);
+    }
+  }
+
+  async #overseerInput(company: HostedCompany): Promise<OverseerInput> {
+    const forks = await company.ledger.forks();
+    const now = this.#options.clock.now();
+    const subjects = new Map(orgIndex(company).agents.map((e) => [e.id, placementSubject(e)]));
+    const { fallbackMinutes } = placementSettings(company.definition.config);
+    return {
+      state: company.runner.state,
+      subject: (agent) => subjects.get(agent) ?? null,
+      self: this.officeId,
+      now,
+      lastHeard: (office) => company.presence.lastHeard(office, now),
+      away: company.isAway,
+      forked: (office) => forks.has(office),
+      fallbackMs: fallbackMinutes * 60_000,
+    };
   }
 
   /**

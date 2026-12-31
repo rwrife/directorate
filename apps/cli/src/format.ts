@@ -26,6 +26,7 @@ import type {
   QuestionDetail,
   QuestionSummary,
   SearchResults,
+  StrandedAgentView,
   TaskDetail,
   TaskSummary,
   WakeSummary,
@@ -803,6 +804,23 @@ export function meshLines(mesh: MeshView): string {
     ),
   );
   const enrolled = mesh.offices.filter((office) => office.status === 'enrolled');
+  if (mesh.isolated && enrolled.length > 1) {
+    lines.push(
+      '',
+      'This office hears from no other, so it cannot tell whether they went away or it did. Its Overseer reports them away but moves none of their agents.',
+    );
+  }
+  if (mesh.stranded.length > 0) {
+    const acting = mesh.offices.find((o) => o.id === mesh.overseer);
+    const where = acting
+      ? ` (the Overseer acts at ${acting.self ? 'this office' : acting.name})`
+      : '';
+    lines.push(
+      '',
+      `Agents that cannot work where they are${where}`,
+      ...mesh.stranded.map((agent) => `  ${strandedLine(agent, mesh)}`),
+    );
+  }
   if (enrolled.length > 0) {
     lines.push(
       '',
@@ -828,6 +846,31 @@ export function meshLines(mesh: MeshView): string {
   if (mesh.definitionProblem)
     lines.push('', `The company files do not load: ${mesh.definitionProblem}`);
   return lines.join('\n');
+}
+
+/** Why an agent cannot work where it is, and what happens next. */
+function strandedLine(agent: StrandedAgentView, mesh: MeshView): string {
+  const office = agent.officeName;
+  const why = {
+    away: `${office} is away${agent.reportedAt ? ` (reported ${minute(agent.reportedAt)})` : ''}`,
+    below_floor: `${office} is below the protocol floor`,
+    revoked: `${office} was revoked`,
+    retired: `${office} was retired`,
+    ineligible: `${office} cannot host it: ${agent.reasons.join('; ')}`,
+  }[agent.reason];
+  const target = agent.moveTo?.name;
+  let next: string;
+  if (agent.pinned) next = 'It is pinned, so the Overseer leaves it there.';
+  else if (!target) next = 'No office can host it.';
+  else if (agent.reason === 'ineligible') next = `${target} can; move it there or fix ${office}.`;
+  else if (agent.movesAt && (agent.reason === 'revoked' || agent.reason === 'retired'))
+    next = `The Overseer moves it to ${target}.`;
+  else if (agent.movesAt)
+    next = `The Overseer moves it to ${target} at ${minute(agent.movesAt)}, unless the CEO or the Board moves it first.`;
+  else if (agent.reason === 'away' && mesh.isolated) next = `${target} can host it.`;
+  else
+    next = `The Overseer reports ${office}, then moves it to ${target} ${count(mesh.fallbackMinutes, 'minute')} later, unless the CEO or the Board moves it first.`;
+  return `@${agent.handle}: ${why}. ${next}`;
 }
 
 function capabilityText(c: NonNullable<MeshView['offices'][number]['capabilities']>): string {

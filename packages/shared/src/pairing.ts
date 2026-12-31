@@ -137,6 +137,11 @@ export type RevokeOfficeRequestInput = z.input<typeof revokeOfficeRequestSchema>
 
 export interface RevokeOfficeResponse {
   office: { id: string; name: string; status: string };
-  /** Handles of the agents that worked from it, which no office wakes until the Board moves them. */
+  /**
+   * Handles of the agents that still work from it, which no office wakes until they are moved: the
+   * Overseer leaves pinned agents and those no office can host, and moves the others (ADR-0031).
+   */
   agents: string[];
+  /** The agents the Overseer moved at once, by handle, and the name of the office each went to. */
+  moved: { agent: string; office: string }[];
 }
