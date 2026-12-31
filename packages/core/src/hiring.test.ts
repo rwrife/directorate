@@ -127,8 +127,12 @@ describe('hiring', () => {
     const refusals = [
       [handles.dev, { like: '@dev' }, 'Only the Board or a director hires'],
       [ceo, { handle: 'dev', like: '@dev' }, 'The handle @dev is already taken'],
-      [ceo, { department: '#sales', like: '@dev' }, 'There is no department #sales'],
-      [ceo, { like: '@ghost' }, 'There is no colleague @ghost'],
+      [
+        ceo,
+        { department: '#sales', like: '@dev' },
+        'There is no department #sales. The departments are #eng.',
+      ],
+      [ceo, { like: '@ghost' }, 'There is no colleague @ghost. The colleagues to copy are @dev.'],
       [ceo, { like: '@eng-head' }, 'A hire can copy only an individual contributor'],
       [
         ceo,
@@ -140,7 +144,32 @@ describe('hiring', () => {
       expect(await hire(test, actor as Actor, fields)).toEqual({ ok: false, reason });
     }
     expect(() => request({ like: '@dev', role: 'dev' })).toThrow(/not both/);
-    expect(() => request({ role: 'dev' })).toThrow(/role, tools and persona/);
+    expect(() => request({ role: 'dev' })).toThrow(
+      'For a new role, give tools and persona too; or give only like',
+    );
+    expect(() => request({})).toThrow(/Give like \(the @handle of a colleague/);
+  });
+
+  it('makes a free handle for a hire that names none', async () => {
+    const test = await foundTestCompany();
+    const ceo = (await test.model()).org.handles.ceo as Actor;
+    const handle = async (fields: Record<string, unknown>) => {
+      const result = await draftHire({
+        model: await test.model(),
+        definition: test.definition,
+        request: request({ handle: undefined, ...fields }),
+        actor: ceo,
+        homeOffice: test.keys.officeId,
+        ids: seededIds(40),
+      });
+      return result.ok ? result.payload.handle : result.reason;
+    };
+    expect(await handle({ like: '@dev' })).toBe('dev-2');
+    expect(await handle({ like: '@dev', department: 'ENG' })).toBe('dev-2');
+    expect(await handle({ role: 'designer', tools: ['message.send'], persona: 'P.' })).toBe(
+      'designer',
+    );
+    expect(await handle({ role: 'dev', tools: ['message.send'], persona: 'P.' })).toBe('dev-2');
   });
 
   it('accepts from a director only an individual contributor with a definition under its head', async () => {

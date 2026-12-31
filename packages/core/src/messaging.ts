@@ -17,6 +17,7 @@ import {
   type SignedEvent,
 } from '@directorate/shared';
 import type { OrgState } from './org.js';
+import { findDepartment, findHandle, withAgentHint, withDepartmentHint } from './suggest.js';
 
 /** Channels, messages and who has read what (ADR-0023). */
 
@@ -229,31 +230,35 @@ export function resolveRecipient(
   to: string,
 ): { ok: true; channel: string } | { ok: false; reason: string } {
   const target = to.trim();
-  if (target === 'board' || target.startsWith('@')) {
+  const board = /^@?(the )?board$/i.test(target);
+  if (board || target.startsWith('@')) {
     if (from !== 'board' && !from.startsWith('agt_')) {
       return { ok: false, reason: 'Only the Board and agents have direct messages' };
     }
     let other: DmMember;
-    if (target === 'board') other = 'board';
+    if (board) other = 'board';
     else {
-      const id = org.handles[target.slice(1)];
-      if (!id) return { ok: false, reason: `There is no agent ${target}` };
+      const id = findHandle(org, target);
+      if (!id) {
+        return { ok: false, reason: withAgentHint(org, `There is no agent ${target}`, target) };
+      }
       other = id as DmMember;
     }
     if (other === from) return { ok: false, reason: 'You cannot message yourself' };
     return { ok: true, channel: dmChannel(from as DmMember, other) };
   }
-  if (target === '#company') return { ok: true, channel: COMPANY_CHANNEL };
+  if (target.toLowerCase() === '#company') return { ok: true, channel: COMPANY_CHANNEL };
   if (target.startsWith('#')) {
-    const department = target.slice(1);
-    if (!org.departments[department]) {
-      return { ok: false, reason: `There is no department "${department}"` };
+    const department = findDepartment(org, target);
+    if (!department) {
+      const reason = `There is no department "${target.slice(1)}"`;
+      return { ok: false, reason: withDepartmentHint(org, reason, target) };
     }
     return { ok: true, channel: departmentChannel(department) };
   }
   if (parseChannel(target)) return { ok: true, channel: target };
   // A bare handle, for shells where `@` and `#` need quoting.
-  const agent = org.handles[target];
+  const agent = findHandle(org, target);
   if (agent) return resolveRecipient(org, from, `@${target}`);
   return { ok: false, reason: `"${to}" is not @handle, board, #department or a channel id` };
 }
@@ -266,7 +271,8 @@ export function resolveMentions(
   const handles = mentionedHandles(body);
   const unknown = handles.filter((h) => !org.handles[h]);
   if (unknown.length > 0) {
-    return { ok: false, reason: `Unknown mention: ${unknown.map((h) => `@${h}`).join(', ')}` };
+    const reason = `Unknown mention: ${unknown.map((h) => `@${h}`).join(', ')}`;
+    return { ok: false, reason: withAgentHint(org, reason, unknown[0] as string) };
   }
   if (handles.length > MESSAGE_MENTIONS_MAX) {
     return { ok: false, reason: `A message can mention at most ${MESSAGE_MENTIONS_MAX} agents` };

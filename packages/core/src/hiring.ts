@@ -8,11 +8,13 @@ import {
   type HireRequest,
   type IdSource,
   newId,
+  slugify,
   stringifyYaml,
 } from '@directorate/shared';
 import { type CompanyDefinition, DIRECTOR_ONLY_TOOLS } from './company-definition.js';
 import type { CompanyModel } from './company-model.js';
 import { type AgentRecord, buildOrgIndex, type OrgState } from './org.js';
+import { findDepartment, withAgentHint, withDepartmentHint } from './suggest.js';
 
 /**
  * Hiring at runtime (ADR-0027): the Board or a director hires an individual contributor into a
@@ -46,19 +48,28 @@ export function draftHire(input: HireInput): HireResult {
       return fail('Only the Board or a director hires');
     }
   }
-  const { handle } = request;
+  const handle =
+    request.handle ??
+    freeHandle(org, definition, request.like ?? request.role ?? slugify(request.name));
   if (handle === 'board') return fail('The handle "board" is reserved for the Board');
   if (org.handles[handle]) return fail(`The handle @${handle} is already taken`);
   if (definition.agents.some((a) => a.frontmatter.handle === handle)) {
     return fail(`agents/${handle}.md already exists`);
   }
-  const department = org.departments[request.department];
-  if (!department) return fail(`There is no department #${request.department}`);
+  const department = org.departments[findDepartment(org, request.department) ?? ''];
+  if (!department) {
+    const reason = `There is no department #${request.department}`;
+    return fail(withDepartmentHint(org, reason, request.department));
+  }
 
   let hire: HireDefinition & { role: string };
   if (request.like !== undefined) {
     const like = buildOrgIndex(definition, org).agents.find((a) => a.handle === request.like);
-    if (!like || like.status === 'archived') return fail(`There is no colleague @${request.like}`);
+    if (!like || like.status === 'archived') {
+      const colleague = (h: string) => org.agents[org.handles[h] ?? '']?.tier === 3;
+      const reason = `There is no colleague @${request.like}`;
+      return fail(withAgentHint(org, reason, request.like, colleague, 'colleagues to copy'));
+    }
     if (like.tier !== 3) return fail('A hire can copy only an individual contributor');
     const file = definition.agents.find((a) => a.frontmatter.id === like.id);
     const notes = request.persona ? `\n\n${request.persona}` : '';
@@ -102,6 +113,17 @@ export function draftHire(input: HireInput): HireResult {
     payload,
     draft: { type: EVENT_TYPES.agentHired, actor, subject: agent, payload },
   };
+}
+
+/** `base` as a handle no agent has or had a file for: itself, else with -2, -3 and so on. */
+function freeHandle(org: OrgState, definition: CompanyDefinition, base: string): string {
+  const taken = (handle: string) =>
+    handle === 'board' ||
+    org.handles[handle] !== undefined ||
+    definition.agents.some((a) => a.frontmatter.handle === handle);
+  const stem = (slugify(base) || 'agent').slice(0, 60).replace(/-+$/, '');
+  if (!taken(stem)) return stem;
+  for (let n = 2; ; n++) if (!taken(`${stem}-${n}`)) return `${stem}-${n}`;
 }
 
 /**

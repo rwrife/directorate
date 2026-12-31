@@ -687,10 +687,10 @@ describe('messaging commands', () => {
   it('reports refused messages and bad channels', async () => {
     expect(await cli(['message', 'post', 'acme', '@ghost', 'Hi'])).toMatchObject({
       code: 1,
-      stderr: 'error: There is no agent @ghost\n',
+      stderr: expect.stringMatching(/^error: There is no agent @ghost\. The agents are @ceo, /),
     });
-    expect((await cli(['message', 'post', 'acme', '#company', 'Hi @nobody'])).stderr).toBe(
-      'error: Unknown mention: @nobody\n',
+    expect((await cli(['message', 'post', 'acme', '#company', 'Hi @nobody'])).stderr).toMatch(
+      /^error: Unknown mention: @nobody\. The agents are @ceo, /,
     );
     expect((await cli(['messages', 'acme', '#nope'])).code).toBe(1);
     expect((await cli(['messages', 'acme', '#company', '--limit', 'x'])).code).toBe(2);

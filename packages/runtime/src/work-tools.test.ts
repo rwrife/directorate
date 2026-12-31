@@ -204,7 +204,7 @@ describe('work tools', () => {
       status: 'ready',
     });
     expect(replies.slice(2)).toEqual([
-      'Error: There is no department "ops"',
+      'Error: There is no department "ops". The departments are #eng, #qa.',
       'Error: "soon" is not a date; use a form such as 2026-05-01',
       'Error: The assignee must be an active department head or individual contributor',
     ]);

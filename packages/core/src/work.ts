@@ -31,6 +31,7 @@ import {
 } from '@directorate/shared';
 import type { CompanyDefinition } from './company-definition.js';
 import type { OrgState } from './org.js';
+import { withDepartmentHint } from './suggest.js';
 
 /**
  * Goals, initiatives and tasks as recorded in the ledger (ADR-0025), with their state machines
@@ -480,7 +481,8 @@ export function resolveTaskGates(
   | { readonly ok: false; readonly reason: string } {
   const unknown = named.filter((gate) => !org.departments[gate]);
   if (unknown.length > 0) {
-    return { ok: false, reason: `There is no department "${unknown.join('", "')}"` };
+    const reason = `There is no department "${unknown.join('", "')}"`;
+    return { ok: false, reason: withDepartmentHint(org, reason, unknown[0] as string) };
   }
   const matched = definition.departments
     .filter((d) => org.departments[d.config.id])

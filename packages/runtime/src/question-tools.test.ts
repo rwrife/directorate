@@ -267,9 +267,9 @@ describe('the question tools', () => {
     const id = (asked.replies[4] as { question: string }).question;
     expect(asked.replies).toEqual([
       'Error: Ask someone other than yourself',
-      'Error: There is no department #nowhere',
+      'Error: There is no department #nowhere. The departments are #eng, #qa.',
       'Error: The Board does not take questions; send it a message with message.send',
-      'Error: "@nobody" is neither an @handle nor a #department; leave to out to ask the experts',
+      'Error: There is no agent @nobody. The agents are @ceo, @cko, @cto, @dev, @eng-head, @qa-head.',
       expect.objectContaining({ ok: true }),
       `Error: You already asked this as ${id}; you will be woken with the answer`,
     ]);
@@ -291,6 +291,10 @@ describe('the question tools', () => {
     ]);
     expect((await wakeWith(test, agents.qa, [answer('qst_')])).replies).toEqual([
       'Error: There is no question "qst_"',
+    ]);
+    // Models reach for knowledge.answer to reply to messages; the error points them back.
+    expect((await wakeWith(test, agents.qa, [answer('msg_1234abcd')])).replies).toEqual([
+      expect.stringMatching(/qst_…\); to answer a message, reply with message\.send$/),
     ]);
     expect((await test.model()).rejected).toEqual([]);
   });

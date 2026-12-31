@@ -3,11 +3,15 @@ import {
   buildOrgIndex,
   type CompanyModel,
   canSee,
+  findDepartment,
+  findHandle,
   questionAudience,
   resolveQuestionRef,
   resolveRef,
   routeQuestion,
   type ToolSpec,
+  withAgentHint,
+  withDepartmentHint,
 } from '@directorate/core';
 import {
   type Actor,
@@ -60,7 +64,7 @@ export const KNOWLEDGE_ASK: ToolSpec = {
 export const KNOWLEDGE_ANSWER: ToolSpec = {
   name: 'knowledge.answer',
   description:
-    'Answer a question asked of you, your department or the experts, by its id (qst_…). Cite the refs you rely on. The asker is woken with your answer, and the curator may add it to the wiki. Answer only what you know.',
+    'Answer a question a colleague asked with knowledge.ask, by its id (qst_…), as listed in the questions waiting for you. It is not for messages: to answer a message, reply with message.send. Cite the refs you rely on. The asker is woken with your answer, and the curator may add it to the wiki. Answer only what you know.',
   parameters: {
     type: 'object',
     properties: {
@@ -170,8 +174,11 @@ export const knowledgeAnswer: Tool = {
     const found = resolveQuestionRef(model.knowledge, args.value.question);
     // A question the agent may not see is as good as missing.
     if (!found.ok || !canSee(org, actor, questionAudience(found.question))) {
+      const reason = found.ok ? `There is no question "${args.value.question}"` : found.reason;
       return {
-        error: found.ok ? `There is no question "${args.value.question}"` : found.reason,
+        error: args.value.question.startsWith('qst_')
+          ? reason
+          : `${reason}. knowledge.answer takes the id of a question asked with knowledge.ask (qst_…); to answer a message, reply with message.send`,
       };
     }
     const question = found.question;
@@ -216,17 +223,17 @@ function questionTarget(
   const { org } = model;
   const to = (written ?? '').trim();
   if (!to || to === 'experts' || to === 'the experts') return { kind: 'experts' };
-  if (to === 'board' || to === '@board' || to === 'the board') {
+  if (/^@?(the )?board$/i.test(to)) {
     return { error: 'The Board does not take questions; send it a message with message.send' };
   }
   if (to.startsWith('#')) {
-    const department = to.slice(1);
-    return org.departments[department]
+    const department = findDepartment(org, to);
+    return department
       ? { kind: 'department', department }
-      : { error: `There is no department #${department}` };
+      : { error: withDepartmentHint(org, `There is no department ${to}`, to) };
   }
-  const handle = to.replace(/^@/, '');
-  const agent = org.handles[handle];
+  const agent = findHandle(org, to);
+  const handle = agent ? (org.agents[agent]?.handle ?? to) : to.replace(/^@/, '');
   if (agent) {
     if (agent === asker) return { error: 'Ask someone other than yourself' };
     const status = org.agents[agent]?.status;
@@ -235,7 +242,9 @@ function questionTarget(
     }
     return { kind: 'agent', agent };
   }
-  if (!to.startsWith('@') && org.departments[to]) return { kind: 'department', department: to };
+  const department = to.startsWith('@') ? undefined : findDepartment(org, to);
+  if (department) return { kind: 'department', department };
+  if (to.startsWith('@')) return { error: withAgentHint(org, `There is no agent ${to}`, to) };
   return {
     error: `"${written}" is neither an @handle nor a #department; leave to out to ask the experts`,
   };

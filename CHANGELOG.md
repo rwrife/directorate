@@ -20,4 +20,8 @@ The first release: a company of agents, run from the CLI on one machine, on the 
 - **One package.** The CLI, the daemon and the templates ship as one `directorate` package, attached to each GitHub release.
 - **Company files in the ledger,** the first step toward running a company on several machines: `company.yaml`, the charter, department and agent files are recorded as signed events, concurrent edits are merged line by line, and edits to autonomy or the budget in `company.yaml` are recorded as those changes. `company show` reports files that do not load, while the company runs on its last valid ones, and file changes that conflicted.
 
+### Changed
+
+- **Tools that small models can use.** From the first real-provider run of the scenario: names are matched without regard to case or a leading `@` or `#`, and the Board as `@board` or `the board` too; a name that matches nothing says which ones were meant or lists the valid ones; `org.propose_hire` makes a free handle when none is given and says which fields are missing; `wiki.write` writes a path that names no page yet as a new page; `knowledge.answer` says that messages are answered with `message.send`; and an agent assigned a task is told to finish and submit it in the same wake.
+
 [Unreleased]: https://github.com/rwrife/directorate/commits/main

@@ -69,7 +69,7 @@ const NEXT: Record<WorkNoticeReason, { readonly text: string; readonly tool: str
     tool: 'work.audit',
   },
   task_assigned: {
-    text: 'Start it with task.update, do the work, then submit it for review with review.request.',
+    text: 'Do it now, in this wake: start it with task.update, do the work, then submit what you produced for review with review.request. Nothing wakes you for it again until someone answers.',
     tool: 'task.update',
   },
   changes_requested: {
@@ -89,7 +89,7 @@ const NEXT: Record<WorkNoticeReason, { readonly text: string; readonly tool: str
     tool: 'message.send',
   },
   task_handed_over: {
-    text: 'Read the handoff note and carry the task on: record where it stands with task.update, then do the work and submit it with review.request.',
+    text: 'Read the handoff note and carry the task on now, in this wake: record where it stands with task.update, then do the work and submit what you produced with review.request.',
     tool: 'task.update',
   },
 };
