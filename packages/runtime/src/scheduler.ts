@@ -3,6 +3,7 @@ import {
   type Clock,
   type CompanyDefinition,
   type CompanyModel,
+  conflictNoticesFor,
   curatorOf,
   dueCrossings,
   dueCuration,
@@ -34,10 +35,12 @@ import { runWake, type WakeResult, type WakeTrigger } from './wake.js';
 
 /**
  * Decides when agents wake (ADR-0023). A direct message, a mention, a work notice (ADR-0025), a
- * knowledge notice (ADR-0026) or a governance notice (ADR-0027) wakes its recipient, if the agent
- * is active and homed at this office. Each agent has at most one wake at a time: triggers that
- * arrive while it is queued or awake are coalesced, and if unread triggers remain when it sleeps
- * it wakes once more, messages first, then approvals, then work, then questions. Wakes run at most `maxActiveAgents` at a time. Messages at the
+ * knowledge notice (ADR-0026), a governance notice (ADR-0027) or a conflict that falls to the
+ * agent and that it was not shown as it is (ADR-0032) wakes its recipient, if the agent is active
+ * and homed at this office. Each agent has at most one wake at a time: triggers that arrive while
+ * it is queued or awake are coalesced, and if unread triggers remain when it sleeps it wakes once
+ * more, messages first, then approvals, then conflicts, then work, then questions. Wakes run at
+ * most `maxActiveAgents` at a time. Messages at the
  * hop limit wake no one, and automatic wakes beyond the hourly rate limit are dropped; both are
  * recorded as `trigger.dropped`. Work and questions have no hop limit: questions have a depth
  * limit instead.
@@ -86,6 +89,22 @@ const GOVERNANCE_TYPES: ReadonlySet<string> = new Set([
   EVENT_TYPES.budgetThresholdCrossed,
   EVENT_TYPES.agentHired,
   EVENT_TYPES.officeAway,
+]);
+
+/**
+ * Entries that can open a conflict, change what is present where one is, or change who owns one
+ * (ADR-0032).
+ */
+const CONFLICT_TYPES: ReadonlySet<string> = new Set([
+  EVENT_TYPES.fileWritten,
+  EVENT_TYPES.fileRemoved,
+  EVENT_TYPES.wikiPageWritten,
+  EVENT_TYPES.conflictResolved,
+  EVENT_TYPES.departmentConfigLoaded,
+  EVENT_TYPES.agentHired,
+  EVENT_TYPES.agentPaused,
+  EVENT_TYPES.agentResumed,
+  EVENT_TYPES.agentOffboarded,
 ]);
 
 /** Entries that can leave knowledge notices for agents or the curator. */
@@ -324,6 +343,10 @@ export class Scheduler {
       );
       return;
     }
+    if (trigger.kind === 'conflict' && trigger.item) {
+      await this.#options.ledger.append(droppedConflictDraft(agent, trigger.item, 'rate_limit'));
+      return;
+    }
     if (trigger.item) {
       const notice = knowledgeNoticesFor(model.knowledge, model.org, agent).find(
         (n) => n.item === trigger.item,
@@ -434,7 +457,14 @@ export class Scheduler {
     const work = new Set(events.filter((e) => WORK_TYPES.has(e.type)).map((e) => e.id));
     const knowledge = new Set(events.filter((e) => KNOWLEDGE_TYPES.has(e.type)).map((e) => e.id));
     const governance = new Set(events.filter((e) => GOVERNANCE_TYPES.has(e.type)).map((e) => e.id));
-    if (posted.length === 0 && work.size === 0 && knowledge.size === 0 && governance.size === 0)
+    const conflicts = events.some((e) => CONFLICT_TYPES.has(e.type));
+    if (
+      posted.length === 0 &&
+      work.size === 0 &&
+      knowledge.size === 0 &&
+      governance.size === 0 &&
+      !conflicts
+    )
       return;
     const model = await this.#options.state();
     const dropped: EventDraft[] = [];
@@ -457,6 +487,15 @@ export class Scheduler {
       if (!notice || !this.#wakeable(model, agent)) continue;
       const drop = this.#enqueue(agent, governanceTrigger(notice.item), model);
       if (drop) dropped.push(droppedGovernanceDraft(agent, notice.entry, notice.item, drop));
+    }
+    if (conflicts) {
+      for (const agent of Object.keys(model.org.agents)) {
+        if (!this.#wakeable(model, agent)) continue;
+        const [notice] = conflictNoticesFor(model, agent);
+        if (!notice) continue;
+        const drop = this.#enqueue(agent, conflictTrigger(notice.conflict), model);
+        if (drop) dropped.push(droppedConflictDraft(agent, notice.conflict, drop));
+      }
     }
     for (const [agent, notices] of Object.entries(model.work.notices)) {
       // Rejected entries leave no notices.
@@ -852,7 +891,10 @@ export function newestUnreadTrigger(
   return found ? { kind: found.kind, message: found.message.id } : null;
 }
 
-/** What an agent should wake for next: unread messages, then approvals, then work, then questions. */
+/**
+ * What an agent should wake for next: unread messages, then approvals, then conflicts, then work,
+ * then questions.
+ */
 export function nextTrigger(
   model: CompanyModel,
   agent: string,
@@ -861,6 +903,7 @@ export function nextTrigger(
   return (
     newestUnreadTrigger(model, agent, maxHops) ??
     nextGovernanceTrigger(model, agent) ??
+    nextConflictTrigger(model, agent) ??
     nextWorkTrigger(model, agent) ??
     nextKnowledgeTrigger(model, agent)
   );
@@ -889,6 +932,27 @@ function droppedGovernanceDraft(
     causationId: entry,
     correlationId: entry,
     payload: { agent, trigger: { kind: 'governance', item }, reason },
+  };
+}
+
+/** The oldest conflict that falls to an agent and that it was not shown as it is, if any. */
+export function nextConflictTrigger(model: CompanyModel, agent: string): WakeTrigger | null {
+  const [notice] = conflictNoticesFor(model, agent);
+  return notice ? conflictTrigger(notice.conflict) : null;
+}
+
+function conflictTrigger(conflict: string): WakeTrigger {
+  return { kind: 'conflict', message: null, item: conflict };
+}
+
+function droppedConflictDraft(agent: string, conflict: string, reason: 'rate_limit'): EventDraft {
+  return {
+    type: EVENT_TYPES.triggerDropped,
+    actor: 'system',
+    subject: agent,
+    causationId: conflict,
+    correlationId: conflict,
+    payload: { agent, trigger: { kind: 'conflict', item: conflict }, reason },
   };
 }
 

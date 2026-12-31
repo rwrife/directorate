@@ -1,11 +1,11 @@
 import {
+  conflictOwner,
+  conflictPresent,
+  conflictText,
   diffLines,
   type FileConflict,
-  fileConflictOwner,
   modelDenial,
   type PageConflict,
-  type PageSnapshot,
-  pageConflictOwner,
   type ResolvedFileConflict,
   type ResolvedPageConflict,
   waitsForBoard,
@@ -72,20 +72,12 @@ const escalateMs = (company: HostedCompany) =>
   conflictSettings(company.definition.config).escalateMinutes * 60_000;
 
 /** Who resolves a conflict now: an agent's id, or null for the Board. */
-function ownerOf(company: HostedCompany, found: Found): string | null {
-  const { org } = company.runner.state;
-  return found.kind === 'file'
-    ? fileConflictOwner(org, found.conflict.path)
-    : pageConflictOwner(org);
-}
+const ownerOf = (company: HostedCompany, found: Found) =>
+  conflictOwner(company.runner.state.org, found);
 
 /** What is present where a conflict is: a file's content hash or a page's snapshot hash. */
-function presentOf(company: HostedCompany, found: Found): string | null {
-  const { files, knowledge } = company.runner.state;
-  return found.kind === 'file'
-    ? (files.files[found.conflict.path]?.hash ?? null)
-    : (knowledge.pages[found.conflict.page]?.snapshot ?? null);
-}
+const presentOf = (company: HostedCompany, found: Found) =>
+  conflictPresent(company.runner.state, found);
 
 /** Open conflicts, and how many of them wait for the Board. */
 export function conflictCounts(company: HostedCompany): ConflictCounts {
@@ -112,25 +104,11 @@ export async function listConflicts(
   };
 }
 
-/** A page as text: its title, department and readers, then its body. */
-function pageText(page: PageSnapshot | undefined): string | null {
-  if (!page) return null;
-  const readers = page.acl ? page.acl.read.join(', ') : 'everyone';
-  return `title: ${page.title}\ndepartment: ${page.department ?? 'none'}\nreaders: ${readers}\n\n${page.body}\n`;
-}
-
 /** A conflict with both sides, what each changed from the base, and what is present now. */
 export async function conflictDetail(company: HostedCompany, ref: string): Promise<ConflictDetail> {
   const found = findConflict(company, ref);
   const present = presentOf(company, found);
-  const { contents } = company.runner.state.files;
-  const { snapshots } = company.runner.state.knowledge;
-  const text = (hash: string | null) =>
-    hash === null
-      ? null
-      : found.kind === 'file'
-        ? (contents[hash] ?? null)
-        : pageText(snapshots[hash]);
+  const text = (hash: string | null) => conflictText(company.runner.state, found.kind, hash);
   const { base, proposed } = found.conflict;
   const baseText = text(base);
   const presentText = text(present);

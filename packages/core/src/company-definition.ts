@@ -69,6 +69,12 @@ const AGENT_FILE = /^agents\/([^/]+)\.md$/;
  */
 export const DIRECTOR_ONLY_TOOLS: readonly string[] = ['org.propose_hire', 'org.place'];
 
+/**
+ * Tools only directors and department heads may hold: conflicts fall to the heads of departments,
+ * the directors who hired agents, the curator and the CEO (ADR-0032).
+ */
+export const LEAD_ONLY_TOOLS: readonly string[] = ['conflict.resolve', 'conflict.escalate'];
+
 export function loadTemplate(files: CompanyFiles): DefinitionResult<TemplateDefinition> {
   const problems: DefinitionProblem[] = [];
   const manifest = readYamlFile(files, 'template.yaml', templateManifestSchema, problems);
@@ -305,6 +311,8 @@ function validateOrganization(
     for (const tool of f.tools) {
       if (f.tier !== 1 && DIRECTOR_ONLY_TOOLS.includes(tool))
         problem(`tools: only directors may hold ${tool}`);
+      if (f.tier === 3 && LEAD_ONLY_TOOLS.includes(tool))
+        problem(`tools: only directors and department heads may hold ${tool}`);
     }
   }
 

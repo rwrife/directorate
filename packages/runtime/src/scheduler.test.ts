@@ -1,4 +1,5 @@
 import {
+  contentHash,
   MemoryEventStore,
   type ModelProvider,
   ModelProviderError,
@@ -1374,6 +1375,103 @@ describe('the scheduler, pausing and offboarding', () => {
       /Handed over from @dev to @eng-head when the Board offboarded @dev at \S+\. Handoff note:\nHalf done; see the notes\./,
     );
     expect((await test.model()).work.notices[ids.head] ?? []).toEqual([]);
+  });
+});
+
+describe('the scheduler and conflicts', () => {
+  const STANDARDS = 'departments/eng/standards.md';
+  const V1 = '# Standards\nTest.\n';
+  const OURS = '# Standards\nOurs.\n';
+  const write = (path: string, content: string, base: string | null): EventDraft => ({
+    type: EVENT_TYPES.fileWritten,
+    actor: 'board',
+    payload: { path, content, base, resolves: [] },
+  });
+
+  /** Two changes to the eng standards made apart, the second lost to the first. */
+  async function conflicted(test: TestCompany): Promise<string> {
+    expect(await appendChecked(test, write(STANDARDS, V1, null))).toBeUndefined();
+    expect(await appendChecked(test, write(STANDARDS, OURS, contentHash(V1)))).toBeUndefined();
+    const [lost] = await test.ledger.append(
+      write(STANDARDS, '# Standards\nTheirs.\n', contentHash(V1)),
+    );
+    expect((await test.model()).files.conflicts.map((c) => c.change)).toEqual([lost?.id]);
+    return lost?.id ?? '';
+  }
+
+  it('wakes the owner of a conflict once, and whoever it falls to next', async () => {
+    const { test, ids, provider, scheduler } = await setup();
+    await scheduler.start();
+    const lost = await conflicted(test);
+    await scheduler.idle();
+    const conflict = { kind: 'conflict', message: null, item: lost };
+    expect(await wokeFor(test, ids.head)).toEqual([conflict]);
+    expect(provider.requests.at(-1)?.messages[1]?.content).toContain(
+      'You cannot resolve conflicts without conflict.resolve',
+    );
+
+    // Shown it once, the head is not woken for it again by other changes.
+    expect(
+      await appendChecked(test, write('charter.md', '# Charter\nMore.\n', null)),
+    ).toBeUndefined();
+    await scheduler.idle();
+    expect(await wokeFor(test, ids.head)).toEqual([conflict]);
+
+    // With the head paused, it falls to the CEO.
+    expect(
+      await appendChecked(test, {
+        type: EVENT_TYPES.agentPaused,
+        actor: 'board',
+        payload: { agent: ids.head, reason: '' },
+      }),
+    ).toBeUndefined();
+    await scheduler.idle();
+    expect(await wokeFor(test, ids.ceo)).toEqual([conflict]);
+    expect(await wokeFor(test, ids.dev)).toEqual([]);
+  });
+
+  it('wakes owners for the conflicts found while it was stopped', async () => {
+    const { test, ids, scheduler } = await setup();
+    const lost = await conflicted(test);
+    await scheduler.start();
+    await scheduler.idle();
+    expect(await wokeFor(test, ids.head)).toEqual([
+      { kind: 'conflict', message: null, item: lost },
+    ]);
+  });
+
+  it('drops conflict wakes over the hourly rate limit, and shows the conflict in the next wake', async () => {
+    const { test, ids, scheduler } = await setup({ limits: { maxWakesPerHour: 1 } });
+    await scheduler.start();
+    await boardPost(test, '@eng-head', 'Morning.');
+    await scheduler.idle();
+    const lost = await conflicted(test);
+    await scheduler.idle();
+
+    const dropped = await entries(test, EVENT_TYPES.triggerDropped);
+    expect(dropped.map((e) => [e.causationId, e.payload])).toEqual([
+      [lost, { agent: ids.head, trigger: { kind: 'conflict', item: lost }, reason: 'rate_limit' }],
+    ]);
+    expect(await scheduler.wake(ids.head)).toMatchObject({
+      status: 'slept',
+      conflicts: [{ conflict: lost, present: contentHash(OURS) }],
+    });
+  });
+
+  it('drops a conflict wake due once another wake ends, over the hourly rate limit', async () => {
+    const { test, ids, provider, scheduler } = await setup({ limits: { maxWakesPerHour: 1 } });
+    await scheduler.start();
+    provider.hold();
+    await boardPost(test, '@eng-head', 'Morning.');
+    // The conflict arrives after the head's wake has shown what it shows.
+    await vi.waitFor(() => expect(provider.requests).toHaveLength(1));
+    const lost = await conflicted(test);
+    provider.release();
+    await scheduler.idle();
+    const dropped = await entries(test, EVENT_TYPES.triggerDropped);
+    expect(dropped.map((e) => e.payload)).toEqual([
+      { agent: ids.head, trigger: { kind: 'conflict', item: lost }, reason: 'rate_limit' },
+    ]);
   });
 });
 

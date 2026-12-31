@@ -1,7 +1,7 @@
 import type { ModelRequest } from '@directorate/core';
 import { describe, expect, it } from 'vitest';
 import { createDemoProvider } from './demo.js';
-import { DEMO_PLACE_REASON, DEMO_REVIEW_NOTE } from './demo-governance.js';
+import { DEMO_PLACE_REASON, DEMO_RESOLVE_REASON, DEMO_REVIEW_NOTE } from './demo-governance.js';
 
 const send = { name: 'message.send', description: 'Send.', parameters: { type: 'object' } };
 
@@ -553,6 +553,71 @@ describe('the demo model and governance', () => {
     );
     expect(await after('Error: Big Server cannot host @cto: Big Server is away.')).toBe(
       'Could not move the agents: Big Server cannot host @cto: Big Server is away.',
+    );
+  });
+
+  it('keeps what is there when a conflict falls to the agent', async () => {
+    const present = 'a'.repeat(64);
+    const wake = (names: string[]): ModelRequest => ({
+      model: 'mock/scripted',
+      messages: [
+        { role: 'system', content: 'You are @eng-head.' },
+        {
+          role: 'user',
+          content: [
+            'You were woken because a conflict on the company file departments/eng/standards.md falls to you (conflict 0123456789ab).',
+            '',
+            `<conflict id="0123456789ab" on="departments/eng/standards.md" present="${present}">`,
+            'Why: It changed the same lines as another change.',
+            '</conflict>',
+          ].join('\n'),
+        },
+      ],
+      metadata: { agent: 'eng-head', purpose: 'wake' },
+      tools: tools(names),
+    });
+    expect(await callsOf(wake(['message.send', 'conflict.resolve']))).toEqual([
+      {
+        name: 'conflict.resolve',
+        arguments: {
+          conflict: '0123456789ab',
+          against: present,
+          keep: 'current',
+          reason: DEMO_RESOLVE_REASON,
+        },
+      },
+    ]);
+    expect((await createDemoProvider().complete(wake(['message.send']))).message).toEqual({
+      content:
+        'Left the conflict on the company file departments/eng/standards.md to wait for the Board: I cannot resolve conflicts.',
+      toolCalls: [],
+    });
+
+    const after = async (content: string) => {
+      const request = wake(['conflict.resolve']);
+      const resolved = await createDemoProvider().complete({
+        ...request,
+        messages: [
+          ...request.messages,
+          {
+            role: 'assistant',
+            content: '',
+            toolCalls: [{ id: 'call_0_0', name: 'conflict.resolve', arguments: {} }],
+          },
+          { role: 'tool', toolCallId: 'call_0_0', content },
+        ],
+      });
+      return resolved.message.content;
+    };
+    const approval = `apr_${'0'.repeat(26)}`;
+    expect(
+      await after(JSON.stringify({ ok: false, pending: true, approval, waits_for: 'the Board' })),
+    ).toBe(`Asked to keep what is there; approval ${approval} waits for the Board.`);
+    expect(await after(JSON.stringify({ ok: true, resolved: '0123456789ab' }))).toBe(
+      'Kept what is there in conflict 0123456789ab, without real judgement.',
+    );
+    expect(await after('Error: You handed it to the Board already')).toBe(
+      'Could not resolve the conflict: You handed it to the Board already',
     );
   });
 });

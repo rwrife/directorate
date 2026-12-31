@@ -1,4 +1,5 @@
 import type { ToolSpec } from '@directorate/core';
+import { CONFLICT_TOOLS } from './conflict-tools.js';
 import { CURATION_TOOLS } from './curation-tools.js';
 import { GOVERNANCE_TOOLS } from './governance-tools.js';
 import { HIRING_TOOLS } from './hiring-tools.js';
@@ -9,6 +10,7 @@ import { QUESTION_TOOLS } from './question-tools.js';
 import type { Tool } from './tool-types.js';
 import { WORK_TOOLS } from './work-tools.js';
 
+export { CONFLICT_ESCALATE, CONFLICT_RESOLVE } from './conflict-tools.js';
 export { KNOWLEDGE_REJECT, WIKI_REVIEW } from './curation-tools.js';
 export {
   APPROVAL_REQUEST,
@@ -43,6 +45,7 @@ export const IMPLEMENTED_TOOLS: readonly Tool[] = [
   ...GOVERNANCE_TOOLS,
   ...HIRING_TOOLS,
   ...PLACEMENT_TOOLS,
+  ...CONFLICT_TOOLS,
 ];
 
 const byName = new Map(IMPLEMENTED_TOOLS.map((tool) => [tool.spec.name, tool]));

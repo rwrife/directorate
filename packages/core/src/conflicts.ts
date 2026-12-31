@@ -1,4 +1,6 @@
 import {
+  agentSleptPayloadSchema,
+  type ConflictKind,
   conflictEscalatedPayloadSchema,
   conflictResolvedPayloadSchema,
   EVENT_TYPES,
@@ -18,6 +20,9 @@ import {
   isPageConflict,
   type KnowledgeContext,
   type KnowledgeState,
+  type PageConflict,
+  pageConflictOwner,
+  pageSnapshotText,
   resolvePageConflict,
 } from './knowledge.js';
 import type { OrgState } from './org.js';
@@ -67,21 +72,115 @@ export function waitsForBoard(
   return owner === null || conflict.escalated !== null || now - conflict.since >= escalateMs;
 }
 
-/** What conflicts are found in: the company's files and its wiki. */
+/** What an owner was last shown of a conflict: who, and what was present then. */
+export interface ConflictShown {
+  readonly agent: string;
+  readonly present: string | null;
+}
+
+/**
+ * What conflicts are found in, the company's files and its wiki, and what each conflict's owner
+ * was last shown of it, by conflict.
+ */
 export interface ConflictedState {
   readonly files: FilesState;
   readonly knowledge: KnowledgeState;
+  readonly conflictsShown: Readonly<Record<string, ConflictShown>>;
+}
+
+/** An open conflict, on a company file or a wiki page. */
+export type OpenConflict =
+  | { readonly kind: 'file'; readonly conflict: FileConflict }
+  | { readonly kind: 'page'; readonly conflict: PageConflict };
+
+/** The open conflicts, oldest first. */
+export function openConflicts(state: Omit<ConflictedState, 'conflictsShown'>): OpenConflict[] {
+  return [
+    ...state.files.conflicts.map((conflict) => ({ kind: 'file' as const, conflict })),
+    ...state.knowledge.conflicts.map((conflict) => ({ kind: 'page' as const, conflict })),
+  ].sort((a, b) => a.conflict.since - b.conflict.since);
+}
+
+/** Who resolves a conflict now: an active agent's id, or null for the Board. */
+export function conflictOwner(
+  org: OrgState,
+  found: { readonly kind: ConflictKind; readonly conflict: { readonly path: string } },
+): string | null {
+  return found.kind === 'file'
+    ? fileConflictOwner(org, found.conflict.path)
+    : pageConflictOwner(org);
+}
+
+/**
+ * What is present where a conflict is, to resolve against: a file's content hash (null where
+ * there is no file) or a page's snapshot hash.
+ */
+export function conflictPresent(
+  state: Omit<ConflictedState, 'conflictsShown'>,
+  found:
+    | { readonly kind: 'file'; readonly conflict: { readonly path: string } }
+    | { readonly kind: 'page'; readonly conflict: { readonly page: string } },
+): string | null {
+  return found.kind === 'file'
+    ? (state.files.files[found.conflict.path]?.hash ?? null)
+    : (state.knowledge.pages[found.conflict.page]?.snapshot ?? null);
+}
+
+/**
+ * The text a conflict's side holds, by its hash: a file's content, or a page's title, department
+ * and readers, then its body. Null for no file or content this office does not have.
+ */
+export function conflictText(
+  state: Omit<ConflictedState, 'conflictsShown'>,
+  kind: ConflictKind,
+  hash: string | null,
+): string | null {
+  if (hash === null) return null;
+  if (kind === 'file') return state.files.contents[hash] ?? null;
+  const snapshot = state.knowledge.snapshots[hash];
+  return snapshot ? pageSnapshotText(snapshot) : null;
+}
+
+/** An open conflict that waits for its owner to see it as it is now (ADR-0032). */
+export interface ConflictNotice {
+  /** The conflict: the entry that lost. */
+  readonly conflict: string;
+  readonly kind: ConflictKind;
+  readonly present: string | null;
+  readonly since: number;
+}
+
+/**
+ * The open conflicts that fall to an agent and that it was not shown as they are now, oldest
+ * first. They follow ownership: a conflict whose owner changes waits for the new owner, and one
+ * that closes waits for nobody. One the owner handed to the Board waits for the Board instead.
+ */
+export function conflictNoticesFor(
+  state: ConflictedState & { readonly org: OrgState },
+  agent: string,
+): ConflictNotice[] {
+  const notices: ConflictNotice[] = [];
+  for (const found of openConflicts(state)) {
+    const { conflict } = found;
+    if (conflict.escalated !== null || conflictOwner(state.org, found) !== agent) continue;
+    const present = conflictPresent(state, found);
+    const shown = state.conflictsShown[conflict.change];
+    if (shown?.agent === agent && shown.present === present) continue;
+    notices.push({ conflict: conflict.change, kind: found.kind, present, since: conflict.since });
+  }
+  return notices;
 }
 
 /**
  * Applies `conflict.resolved` and `conflict.escalated` (ADR-0032), to the page or the file whose
- * conflict they name.
+ * conflict they name, and records the conflicts a wake showed its agent.
  */
 export function applyConflictEvent(
   state: ConflictedState,
   context: KnowledgeContext,
   event: SignedEvent,
 ): ConflictedState | { readonly reject: string } {
+  if (event.type === EVENT_TYPES.agentSlept) return shownTo(state, event);
   const resolving = event.type === EVENT_TYPES.conflictResolved;
   if (!resolving && event.type !== EVENT_TYPES.conflictEscalated) return state;
   const named = (event.payload as { conflict?: unknown } | null)?.conflict;
@@ -96,6 +195,19 @@ export function applyConflictEvent(
     ? resolve(state.files, context.org, event)
     : escalate(state.files, context.org, event);
   return 'reject' in files ? files : { ...state, files };
+}
+
+/** Records what a wake showed its agent of the conflicts still open. */
+function shownTo(state: ConflictedState, event: SignedEvent): ConflictedState {
+  // Already checked by the wake reducer.
+  const slept = parsePayload(agentSleptPayloadSchema, event.payload);
+  if (!slept.ok || !slept.value.conflicts?.length) return state;
+  const open = new Set(openConflicts(state).map((f) => f.conflict.change));
+  let shown = state.conflictsShown;
+  for (const { conflict, present } of slept.value.conflicts) {
+    if (open.has(conflict)) shown = { ...shown, [conflict]: { agent: event.actor, present } };
+  }
+  return shown === state.conflictsShown ? state : { ...state, conflictsShown: shown };
 }
 
 function resolve(state: FilesState, org: OrgState, event: SignedEvent): FilesResult {

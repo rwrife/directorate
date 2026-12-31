@@ -2,6 +2,7 @@ import {
   type ChatMessage,
   type CompanyDefinition,
   type CompanyModel,
+  type ConflictNotice,
   curatorOf,
   departmentChannelsOf,
   describePolicyRule,
@@ -17,6 +18,12 @@ import {
   type WorkNotice,
 } from '@directorate/core';
 import { parseChannel, type WakeTriggerKind } from '@directorate/shared';
+import {
+  conflictBriefs,
+  conflictTrigger,
+  type EntrySide,
+  type ShownConflict,
+} from './conflict-context.js';
 import { type CurationLead, curationLead } from './curation-context.js';
 import { governanceTrigger } from './governance-tools.js';
 import { placementSection } from './placement-tools.js';
@@ -27,9 +34,10 @@ import { type WorkBriefs, workBriefs, workTrigger } from './work-context.js';
  * Builds the two messages an agent starts each wake with (ADR-0023): a system message saying who
  * it is and how it works, and a user message with what woke it, its work (ADR-0025), its questions
  * and answers and what the knowledge base holds about what woke it (ADR-0026), and its unread
- * inbox, and for the CEO, the agents that cannot work where they are (ADR-0031). Content is dropped
- * to fit the token budget: the knowledge base results first, then older inbox messages, then the
- * question lists, then the agents that cannot work where they are, then the work lists, then the
+ * inbox, for the CEO, the agents that cannot work where they are (ADR-0031), and for the owner of
+ * conflicts, the conflicts that fall to it (ADR-0032). Content is dropped to fit the token budget:
+ * the knowledge base results first, then older inbox messages, then the question lists, then the
+ * agents that cannot work where they are, then the conflicts, then the work lists, then the
  * department standards, then the charter. Identity, rules and the trigger are always kept.
  */
 
@@ -49,6 +57,8 @@ export interface ContextInput {
     readonly knowledge?: KnowledgeNotice | null;
     /** The governance notice that woke the agent, for a governance wake (ADR-0027). */
     readonly governance?: GovernanceNotice | null;
+    /** The conflict that woke the agent, for a conflict wake (ADR-0032). */
+    readonly conflict?: ConflictNotice | null;
   };
   /** Unread messages, oldest first. */
   readonly inbox: readonly MessageRecord[];
@@ -61,6 +71,8 @@ export interface ContextInput {
   readonly now?: number;
   /** Where agents can work, for the CEO (ADR-0031). */
   readonly placement?: OverseerReport | null;
+  /** Who wrote what stayed in the conflicts that fall to the agent, by entry (ADR-0032). */
+  readonly kept?: ReadonlyMap<string, EntrySide>;
 }
 
 export interface AssembledContext {
@@ -73,6 +85,8 @@ export interface AssembledContext {
   readonly shownKnowledge: readonly string[];
   /** Approvals whose governance notices were shown: the agent has now seen them. */
   readonly shownGovernance: readonly string[];
+  /** Conflicts shown, trigger included, with what was present as shown. */
+  readonly shownConflicts: readonly ShownConflict[];
   /** Unread messages left out to fit the budget. */
   readonly omitted: number;
   readonly dropped: readonly Droppable[];
@@ -88,7 +102,8 @@ export interface KnowledgeExcerpt {
   readonly text: string;
 }
 
-type Droppable = 'knowledge' | 'questions' | 'placement' | 'work' | 'standards' | 'charter';
+type Droppable =
+  'knowledge' | 'questions' | 'placement' | 'conflicts' | 'work' | 'standards' | 'charter';
 
 export function assembleContext(input: ContextInput): AssembledContext {
   const { trigger } = input;
@@ -100,6 +115,14 @@ export function assembleContext(input: ContextInput): AssembledContext {
   const briefs = workBriefs(input.model, input.agent.id, notice);
   const questions = questionBriefs(input.model, questionAgent(input), lead);
   const knowledge = input.knowledge ?? [];
+  const conflict = trigger.conflict ?? null;
+  const conflicts = conflictBriefs(
+    input.model,
+    input.definition,
+    questionAgent(input),
+    conflict,
+    keptOf(input),
+  );
   // A wake about an office reported away shows the agents in its trigger.
   const placement =
     input.placement && trigger.governance?.reason !== 'office_away'
@@ -116,6 +139,7 @@ export function assembleContext(input: ContextInput): AssembledContext {
       dropped.includes('work') ? null : briefs,
       dropped.includes('questions') ? null : questions,
       dropped.includes('placement') ? null : placement,
+      dropped.includes('conflicts') ? null : conflicts.text,
       dropped.includes('knowledge') ? [] : knowledge,
       shownOthers,
       start,
@@ -143,6 +167,10 @@ export function assembleContext(input: ContextInput): AssembledContext {
         dropped.push('placement');
         continue;
       }
+      if (!dropped.includes('conflicts') && conflicts.text !== null) {
+        dropped.push('conflicts');
+        continue;
+      }
       if (!dropped.includes('work')) {
         dropped.push('work');
         continue;
@@ -168,17 +196,26 @@ export function assembleContext(input: ContextInput): AssembledContext {
       ...(dropped.includes('questions') ? [] : questions.shown),
     ];
     const shownGovernance = trigger.governance ? [trigger.governance.item] : [];
+    const shownConflicts = [
+      ...(conflict ? [{ conflict: conflict.conflict, present: conflict.present }] : []),
+      ...(dropped.includes('conflicts') ? [] : conflicts.shown),
+    ];
     return {
       messages,
       shown,
       shownWork,
       shownKnowledge,
       shownGovernance,
+      shownConflicts,
       omitted: start,
       dropped,
       tokens,
     };
   }
+}
+
+function keptOf(input: ContextInput): ReadonlyMap<string, EntrySide> {
+  return input.kept ?? new Map();
 }
 
 function nowOf(input: ContextInput): number {
@@ -332,6 +369,11 @@ function rules(input: ContextInput): string {
       "- Some requests wait for your review before the Board's: hires that grant risky or unbuilt tools, and calls your security rules send to you. You are woken for each; check it against the company's standards and decide it with approval.review, with a note saying why.",
     );
   }
+  if (tools.includes('conflict.resolve')) {
+    knowledge.push(
+      '- Changes made apart at two offices sometimes conflict. When one falls to you (the standards of a department you head, the file of an agent you hired, or a wiki page if you are the curator), you are woken with both sides: keep one with conflict.resolve, saying why, or hand it to the Board with conflict.escalate.',
+    );
+  }
   if (tools.includes('knowledge.answer')) {
     knowledge.push(
       '- Answer the questions waiting for you with knowledge.answer when you can, citing refs. Answers become knowledge others can find.',
@@ -359,6 +401,7 @@ function userMessage(
   briefs: WorkBriefs | null,
   questions: QuestionBriefs | null,
   placement: string | null,
+  conflicts: string | null,
   knowledge: readonly KnowledgeExcerpt[],
   shown: readonly MessageRecord[],
   omitted: number,
@@ -373,6 +416,16 @@ function userMessage(
         trigger.governance,
         nowOf(input),
         input.placement ?? null,
+      ),
+    );
+  } else if (trigger.conflict) {
+    lines.push(
+      conflictTrigger(
+        input.model,
+        input.definition,
+        toolNames(input),
+        trigger.conflict,
+        keptOf(input),
       ),
     );
   } else if (trigger.notice) {
@@ -403,6 +456,7 @@ function userMessage(
   }
   lines.push('');
   if (placement) lines.push(placement, '');
+  if (conflicts) lines.push(conflicts, '');
   if (briefs) lines.push(briefs.text, '');
   if (questions?.text) lines.push(questions.text, '');
   if (knowledge.length > 0) lines.push(knowledgeSection(input, knowledge), '');
