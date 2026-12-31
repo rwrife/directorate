@@ -27,6 +27,7 @@ import {
   type SignedEvent,
   type WakeTriggerKind,
 } from '@directorate/shared';
+import { approvalsToRun, runApproval } from './approvals.js';
 import { dueWorkEntries } from './heartbeats.js';
 import { runWake, type WakeResult, type WakeTrigger } from './wake.js';
 
@@ -54,6 +55,10 @@ import { runWake, type WakeResult, type WakeTrigger } from './wake.js';
  * limit is clipped to that headroom. Wakes the Board starts, by hand or with a message,
  * governance wakes and escalations run anyway with the normal limit. After each wake and each cap change, and every
  * minute, the scheduler records the thresholds crossed.
+ *
+ * Approved actions (ADR-0027) are run here too, as their requester, when it works from this office:
+ * when the decision arrives, and on start for any left from before. This happens whether or not
+ * agents wake by themselves.
  */
 
 /** Entries that can leave work notices. */
@@ -166,6 +171,7 @@ export class Scheduler {
     this.#unsubscribe = this.#options.ledger.subscribe((events) => {
       this.#serially(() => this.#onEntries(events));
     });
+    await this.#serially(() => this.#runApproved());
     if (!this.automatic) return;
     await this.#serially(() => this.#wakeForUnread());
     await this.checkWork();
@@ -210,6 +216,26 @@ export class Scheduler {
     // A new month, or spend recorded elsewhere, changes what budgets allow.
     await this.#retryHeld();
     return written;
+  }
+
+  /** Runs the approved actions due at this office, one at a time. */
+  async #runApproved(): Promise<void> {
+    const model = await this.#options.state();
+    for (const id of approvalsToRun(model, this.#options.office)) {
+      if (this.#stopped) return;
+      await runApproval(
+        {
+          ledger: this.#options.ledger,
+          state: this.#options.state,
+          definition: this.#options.definition(),
+          office: this.#options.office,
+          clock: this.#options.clock,
+          ...(this.#options.ids ? { ids: this.#options.ids } : {}),
+          ...(this.#options.search ? { search: this.#options.search } : {}),
+        },
+        id,
+      );
+    }
   }
 
   /** Records the budget thresholds crossed and not yet recorded. */
@@ -348,6 +374,7 @@ export class Scheduler {
       await this.#recordCrossings();
       await this.#retryHeld();
     }
+    if (events.some((e) => e.type === EVENT_TYPES.approvalDecided)) await this.#runApproved();
     if (!this.automatic) return;
     const posted = events.filter((e) => e.type === EVENT_TYPES.messagePosted);
     const work = new Set(events.filter((e) => WORK_TYPES.has(e.type)).map((e) => e.id));

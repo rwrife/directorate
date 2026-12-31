@@ -491,8 +491,19 @@ export class CompanyService {
       onError: (error) =>
         logger.error('Scheduling agents failed', { slug, error: (error as Error).message }),
     });
-    // Approvals that reach the Board are logged as they arrive, from any office.
+    // Approvals that reach the Board, and approved actions as they run, are logged as they arrive,
+    // from any office.
     const unwatch = opened.ledger.subscribe((events) => {
+      for (const event of events) {
+        if (event.type !== EVENT_TYPES.approvalExecuted) continue;
+        const { approval, ok, error } = event.payload as {
+          approval: string;
+          ok: boolean;
+          error: string | null;
+        };
+        if (ok) logger.info('Approved action ran', { slug, approval });
+        else logger.warn('Approved action could not run', { slug, approval, error });
+      }
       const asked = events
         .filter(
           (e) => e.type === EVENT_TYPES.approvalRequested || e.type === EVENT_TYPES.approvalDecided,

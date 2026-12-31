@@ -89,7 +89,7 @@ Design: [ADR-0027](adr/0027-governance-policy-approvals-budgets-and-hiring.md). 
 
 1. Budget accounting: caps and spend by scope and period in the company model, the seeded and reconciled company cap, and the Board's budget view and commands. ✅ (#93)
 2. Budget enforcement: threshold crossings, pauses, reservations and clipped wakes, and what still wakes while paused. ✅ (#94)
-3. Policy and approvals: the policy engine, gated tool calls, approvals executed when approved, the `governance` trigger, `approval.request`, and the Board's queue. Approvals, the trigger, `approval.request` and the queue: ✅ (#95).
+3. Policy and approvals: the policy engine, gated tool calls, approvals executed when approved, the `governance` trigger, `approval.request`, and the Board's queue. ✅ (#95, #96)
 4. The CFO: `budget.manage`, a `budget` notice for each threshold crossed, its budget context, and raising the company's cap through an approval.
 5. Hiring: `org.propose_hire`, hires with their definition, agent files written from the ledger, buddies and onboarding packets.
 6. Pausing and offboarding: the Board's commands, handoff notes and reassigned work.
