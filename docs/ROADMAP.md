@@ -189,7 +189,13 @@ Builds the [mesh](MESH.md) on the Phase 1 foundations, in parts, each with its o
 4. ✅ Views: `office list` and the API (#153).
 5. ✅ Tests across offices: a desk and a laptop that never connect directly converging through a bare repository in CI, with company files and wiki pages, a revoked office that cannot open what is pushed after, and a restored office taking back what it pushed (#154).
 
-Later parts: repair (settled history, checkpoints, contributions, and placing tasks with execution leases once they run in workspaces); reach and views (LAN discovery, compacting the relay, the mesh views).
+**Part 7** ([ADR-0035](adr/0035-roaming-part-7-compacting-the-relay.md)): compacting the relay. Each office drops from its own ref the bundles that every office it pushes for already holds, by its own state, so the relay holds about what offices still need rather than everything ever pushed.
+
+1. ✅ Design: ADR-0035 (#155).
+2. Compaction in `core`: which bundles can go, what each bundle holds, a push that drops files, the in-memory store and the simulator.
+3. Compaction in the daemon: the git store's rewrite with `--force-with-lease`, the views, and tests across daemons.
+
+Later parts: repair (settled history, checkpoints, contributions, and placing tasks with execution leases once they run in workspaces); reach and views (LAN discovery, the mesh views).
 
 **Definition of done:** a simulated three-office company survives partitions, offline gaps and a revoked office in CI, converging to identical projections with every mesh invariant holding; then the same scenario runs across real machines.
 

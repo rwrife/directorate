@@ -1,6 +1,6 @@
 # ADR-0034: Roaming, part 6: the git relay
 
-- **Status:** Accepted
+- **Status:** Accepted (refined by [ADR-0035](0035-roaming-part-7-compacting-the-relay.md): offices compact their own refs)
 - **Date:** 2027-01-01
 - **Deciders:** project maintainers
 
@@ -89,7 +89,7 @@ As built (#152, #153, #154): "Offices with a git relay" in `offices.test.ts` run
   - The host sees only ciphertext, plus refs that name the company and its offices.
   - Revoking an office needs no key rotation, and no change to the ledger or the protocol.
 - **Negative:**
-  - The relay only grows. Compaction is left for later (MESH open question 27).
+  - The relay only grows. Compaction is left for later (MESH open question 27), and comes in [ADR-0035](0035-roaming-part-7-compacting-the-relay.md).
   - Each bundle carries a wrapped key per office, so a company with many offices pays a little per bundle.
   - An office must push once before others can seal to it, so a new office that only reaches the relay waits for its first round, and the others' next ones, before it hears anything beyond what pairing gave it.
   - Whoever can write to the relay can delete it or hold back pushes; offices then fall back to direct syncs. Nobody can forge entries, which are signed.

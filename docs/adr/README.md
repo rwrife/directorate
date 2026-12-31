@@ -50,4 +50,5 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by ADR-N
 | [0031](0031-roaming-part-3-the-overseer-presence-and-placement.md) | Roaming, part 3: the Overseer, presence and placement | Accepted |
 | [0032](0032-roaming-part-4-conflicts-and-the-resolution-ladder.md) | Roaming, part 4: conflicts and the resolution ladder | Accepted |
 | [0033](0033-roaming-part-5-spending-while-apart.md) | Roaming, part 5: spending while apart | Accepted |
-| [0034](0034-roaming-part-6-the-git-relay.md) | Roaming, part 6: the git relay | Accepted |
+| [0034](0034-roaming-part-6-the-git-relay.md) | Roaming, part 6: the git relay | Accepted (refined by 0035) |
+| [0035](0035-roaming-part-7-compacting-the-relay.md) | Roaming, part 7: compacting the relay | Accepted |
