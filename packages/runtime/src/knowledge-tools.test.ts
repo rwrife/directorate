@@ -337,7 +337,7 @@ describe('knowledge tools', () => {
     ]);
     expect(revised.replies[0]).toMatchObject({ ok: true, version: 2 });
     expect(revised.replies[1]).toBe(
-      'Error: The page changed since you read it; it is now version 2',
+      'Error: The page changed since you read it, and your change does not merge: it changed the same lines as another revision. Read it again with wiki.read',
     );
     expect(revised.replies[2]).toBe(
       'Error: Name the revision you read as base; wiki.read shows it',

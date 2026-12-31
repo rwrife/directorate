@@ -42,6 +42,8 @@ import {
   type ChannelInfo,
   type CompanyDetail,
   type CompanySummary,
+  type ConflictDetail,
+  type ConflictsView,
   type DataResponse,
   EVENT_TYPES,
   EVENTS_PAGE_MAX,
@@ -3008,18 +3010,67 @@ describe('knowledge', () => {
     });
     expect(parsePageFile(await read(rota.path))).toMatchObject({ department: 'qa' });
 
-    // A file edited while Directorate runs is kept as a candidate when the page moves on first.
+    // A file edited while Directorate runs, when the page moves on first, merges with the change
+    // if they touch different lines (ADR-0032)...
+    const steps = await write({
+      title: 'Release steps',
+      kind: 'playbook',
+      body: 'Tag the build.\n\nRun the tests.\n\nShip it.',
+    });
+    const stepsText = await read(steps.path);
+    await writeFile(file(steps.path), stepsText.replace('Tag the build.', 'Tag the build in git.'));
+    await revise(steps, {
+      base: steps.revision,
+      body: 'Tag the build.\n\nRun the tests.\n\nShip.',
+    });
+    await daemon.companies.require('acme').wiki.flush();
+    const merged = 'Tag the build in git.\n\nRun the tests.\n\nShip.';
+    expect(await show(steps.id)).toMatchObject({ version: 3, body: merged });
+    expect(await read(steps.path)).toContain(`\n${merged}\n`);
+
+    // ...and is kept as a conflict for the curator if they change the same line.
     await writeFile(file(schedule.path), text.replace('Fridays.', 'Thursdays.'));
     const noon = await revise(schedule, { base: schedule.revision, body: 'Fridays at noon.' });
+    await daemon.companies.require('acme').wiki.flush();
     expect(await read(schedule.path)).toContain('version: 2\n');
     expect(await read(schedule.path)).toContain('\nFridays at noon.\n');
-    expect(await candidates()).toEqual([
+    expect(await candidates()).toEqual([]);
+    const conflicts = (
+      await api<DataResponse<ConflictsView>>(daemon, '/v1/companies/acme/conflicts')
+    ).body.data.conflicts;
+    expect(conflicts).toEqual([
       expect.objectContaining({
-        proposedBy: expect.objectContaining({ id: 'board' }),
+        kind: 'page',
         page: schedule.id,
-        body: 'Thursdays.',
+        path: schedule.path,
+        owner: expect.objectContaining({ handle: 'cko' }),
+        lost: expect.objectContaining({ by: 'board' }),
+        reason: 'It changed the same lines as another revision',
       }),
     ]);
+    const id = (conflicts[0] as { id: string }).id;
+    const shown = (
+      await api<DataResponse<ConflictDetail>>(daemon, `/v1/companies/acme/conflicts/${id}`)
+    ).body.data;
+    expect(shown).toMatchObject({
+      presentText:
+        'title: Release schedule\ndepartment: none\nreaders: everyone\n\nFridays at noon.\n',
+      proposedText: 'title: Release schedule\ndepartment: none\nreaders: everyone\n\nThursdays.\n',
+    });
+    // The Board settles it for the curator, keeping what is there.
+    const settled = await api<MutationResponse<ConflictDetail>>(
+      daemon,
+      `/v1/companies/acme/conflicts/${id}/resolve`,
+      { method: 'POST', body: { against: shown.present, keep: 'current', reason: 'Noon it is.' } },
+    );
+    expect(settled.body.data).toMatchObject({
+      status: 'resolved',
+      resolution: { keep: 'current' },
+    });
+    expect(
+      (await api<DataResponse<ConflictsView>>(daemon, '/v1/companies/acme/conflicts')).body.data
+        .conflicts,
+    ).toEqual([]);
 
     const twin = await write({ title: 'Release schedule', kind: 'faq', body: 'A copy.' });
     await api(daemon, `${wiki}/${twin.id}/archive`, { method: 'POST', body: { reason: 'Copy.' } });
@@ -3060,7 +3111,7 @@ describe('knowledge', () => {
     // An unknown department is dropped rather than losing the page.
     expect(await show('wiki/faq/sales.md')).toMatchObject({ title: 'Sales', department: null });
     expect(await read('wiki/drafts/idea.md')).toBe('Not a page folder.');
-    expect((await pages()).map((p) => p.path)).toHaveLength(5);
+    expect((await pages()).map((p) => p.path)).toHaveLength(6);
     const entries = () => daemon.companies.require('acme').store.count();
     const recorded = await entries();
     await stop(daemon);

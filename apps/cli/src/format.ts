@@ -466,7 +466,9 @@ export function conflictCard(conflict: ConflictDetail, slug: string): string {
     '',
     'To resolve it as the Board, keeping what is there or taking the change that lost:',
     `  directorate conflict resolve ${slug} ${id} --against ${conflict.present?.slice(0, CONFLICT_ID_PREFIX) ?? 'none'} --keep current|proposed --reason <why>`,
-    'or writing the two put together: --file <path> instead of --keep.',
+    conflict.kind === 'page'
+      ? "or writing the two put together: --file <path> with the page's body, instead of --keep. Its title and readers stay."
+      : 'or writing the two put together: --file <path> instead of --keep.',
   );
   return lines.join('\n');
 }

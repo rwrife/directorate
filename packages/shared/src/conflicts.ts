@@ -78,7 +78,7 @@ export const resolveConflictRequestSchema = z
   .superRefine(mergedHasContent);
 export type ResolveConflictRequest = z.infer<typeof resolveConflictRequestSchema>;
 
-export const CONFLICT_KINDS = ['file'] as const;
+export const CONFLICT_KINDS = ['file', 'page'] as const;
 export type ConflictKind = (typeof CONFLICT_KINDS)[number];
 
 /** One of the two entries a conflict is between. */
@@ -96,8 +96,10 @@ export interface ConflictView {
   /** The entry that lost. */
   id: string;
   kind: ConflictKind;
-  /** The file's path. */
+  /** The file's path, or the page's. */
   path: string;
+  /** The page's id, for a page. */
+  page: string | null;
   /** Why the change did not apply. */
   reason: string;
   /** The change that lost. */
@@ -133,7 +135,11 @@ export interface DiffLineView {
   text: string;
 }
 
-/** `GET /v1/companies/:slug/conflicts/:id`: the conflict with both sides and what each changed. */
+/**
+ * `GET /v1/companies/:slug/conflicts/:id`: the conflict with both sides and what each changed. For
+ * a page, each text is its title, department and readers, then its body, and merged `content` is
+ * a new body.
+ */
 export interface ConflictDetail extends ConflictView {
   /** The hash of what is present now, to resolve against; null where there is no file. */
   present: string | null;

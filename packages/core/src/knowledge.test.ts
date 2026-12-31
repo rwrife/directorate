@@ -6,6 +6,8 @@ import {
   emptyKnowledge,
   knowledgeBatchDenial,
   pagePathFor,
+  pageRevisionConflict,
+  pageSnapshotHash,
 } from './knowledge.js';
 import {
   appendChecked,
@@ -501,7 +503,7 @@ describe('the curator', () => {
 
   it('clears the notices a wake showed it, as anyone does', async () => {
     const { agents, ask, ok, propose, model } = await company();
-    const question = await ask(agents.dev);
+    const question = await ask(agents.dev, { to: { kind: 'agent', agent: agents.head } });
     const proposal = propose(agents.head);
     await proposal.result;
     await ok('system', EVENT_TYPES.knowledgeReviewRequested, {
@@ -553,5 +555,233 @@ describe('knowledge helpers', () => {
         at,
       ),
     ).toBe('Another page already uses wiki/faq/release-schedule.md');
+  });
+});
+
+describe('pages written apart (ADR-0032)', () => {
+  const BODY = 'One.\n\nTwo.\n\nThree.';
+
+  /** A page, and revisions of it made against its first version, as if written at another office. */
+  async function apart() {
+    const c = await company();
+    const first = await c.page({ body: BODY });
+    const revision = (fields: Record<string, unknown> = {}) =>
+      c.pagePayload({ page: first.id, base: first.revision, baseHash: first.snapshot, ...fields });
+    const revise = (fields: Record<string, unknown> = {}, by: Actor = c.agents.cko) =>
+      c.write(by, EVENT_TYPES.wikiPageWritten, revision(fields));
+    const current = async () => (await c.knowledge()).pages[first.id] as NonNullable<typeof first>;
+    const conflicts = async () => (await c.knowledge()).conflicts;
+    return { ...c, first, revision, revise, current, conflicts };
+  }
+
+  it('merge revisions made against an older version when only their bodies differ', async () => {
+    const { agents, first, revise, current, knowledge, write, pagePayload } = await apart();
+    expect(await revise({ body: 'One!\n\nTwo.\n\nThree.' })).toBeUndefined();
+    // Made against the first version, it merges with the change since.
+    expect(await revise({ body: 'One.\n\nTwo.\n\nThree!' }, 'board')).toBeUndefined();
+    const merged = await current();
+    expect(merged).toMatchObject({ version: 3, body: 'One!\n\nTwo.\n\nThree!' });
+    expect(merged.snapshot).toBe(pageSnapshotHash(merged));
+    expect(merged.revisions.at(-1)).toMatchObject({ by: 'board', snapshot: merged.snapshot });
+
+    // A revision made on top of that one, as its writer saw it, merges against what it read.
+    const written = { ...merged, body: 'One.\n\nTwo.\n\nThree!' };
+    const read = pageSnapshotHash(written);
+    expect((await knowledge()).snapshots[read]).toMatchObject({ body: written.body });
+    expect(
+      await write(
+        agents.cko,
+        EVENT_TYPES.wikiPageWritten,
+        pagePayload({
+          page: first.id,
+          base: merged.revision,
+          baseHash: read,
+          body: 'One.\n\nTwo!\n\nThree!',
+        }),
+      ),
+    ).toBeUndefined();
+    expect(await current()).toMatchObject({ version: 4, body: 'One!\n\nTwo!\n\nThree!' });
+    expect((await knowledge()).conflicts).toEqual([]);
+  });
+
+  it('keep a revision that cannot merge as a conflict, and change nothing', async () => {
+    const { agents, revise, revision, current, conflicts, propose, test, write } = await apart();
+    expect(await revise({ body: 'One!\n\nTwo.\n\nThree.' })).toBeUndefined();
+    const before = await current();
+    const reasons: string[] = [];
+    const lose = async (fields: Record<string, unknown>) => {
+      expect(await revise(fields)).toBeUndefined();
+      reasons.push((await conflicts()).at(-1)?.reason as string);
+    };
+    await lose({ body: 'One?\n\nTwo.\n\nThree.' });
+    await lose({ body: 'One.\n\nTwo!\n\nThree.', title: 'Release days' });
+    await lose({ body: 'One.\n\nTwo!\n\nThree.', baseHash: 'f'.repeat(64) });
+    const { candidate, result } = propose(agents.dev);
+    expect(await result).toBeUndefined();
+    await lose({ body: 'One.\n\nTwo!\n\nThree.', resolves: [candidate] });
+    expect(reasons).toEqual([
+      'It changed the same lines as another revision',
+      'The title, department or readers changed meanwhile',
+      'It was made against a version of the page this ledger never had',
+      'It promotes candidates, which go with its text',
+    ]);
+    expect(await current()).toEqual(before);
+    expect((await test.model()).rejected).toEqual([]);
+    expect((await test.model()).knowledge.candidates[candidate]?.status).toBe('pending');
+    const [first] = await conflicts();
+    expect(first).toMatchObject({
+      page: before.id,
+      path: before.path,
+      by: agents.cko,
+      current: before.snapshot,
+      kept: before.revision,
+      escalated: null,
+    });
+
+    // Without a snapshot to merge against, a stale revision is still refused.
+    const { baseHash: _none, ...older } = revision({ body: 'Two.' }) as Record<string, unknown>;
+    expect(await write(agents.cko, EVENT_TYPES.wikiPageWritten, older)).toBe(
+      'The page changed since you read it; it is now version 2',
+    );
+  });
+
+  it('do not merge a body into a page whose title or readers changed meanwhile', async () => {
+    const { revise, current, conflicts } = await apart();
+    expect(await revise({ title: 'Release days', acl: { read: ['directors'] } })).toBeUndefined();
+    const before = await current();
+    expect(await revise({ body: 'One.\n\nTwo.\n\nThree!' })).toBeUndefined();
+    expect((await conflicts()).map((c) => c.reason)).toEqual([
+      'The title, department or readers changed meanwhile',
+    ]);
+    expect(await current()).toEqual(before);
+  });
+
+  it('keep a revision of a page archived meanwhile as a conflict', async () => {
+    const { agents, revise, current, conflicts, ok } = await apart();
+    expect(await revise({ body: 'One!\n\nTwo.\n\nThree.' })).toBeUndefined();
+    const page = await current();
+    await ok(agents.cko, EVENT_TYPES.wikiPageArchived, {
+      page: page.id,
+      revision: page.revision,
+      reason: 'Old.',
+    });
+    expect(await revise({ body: 'One.\n\nTwo.\n\nThree!' })).toBeUndefined();
+    expect((await conflicts()).map((c) => c.reason)).toEqual(['The page was archived meanwhile']);
+    expect(await current()).toMatchObject({ status: 'archived', version: 2 });
+  });
+
+  it('say which revisions a tool should refuse rather than record as a conflict', async () => {
+    const { revision, revise, knowledge } = await apart();
+    expect(await revise({ body: 'One!\n\nTwo.\n\nThree.' })).toBeUndefined();
+    const k = await knowledge();
+    expect(
+      pageRevisionConflict(k, revision({ body: 'One.\n\nTwo.\n\nThree!' }) as never),
+    ).toBeNull();
+    expect(pageRevisionConflict(k, revision({ body: 'One?\n\nTwo.\n\nThree.' }) as never)).toBe(
+      'It changed the same lines as another revision',
+    );
+  });
+
+  it('are resolved by the curator or the Board, against what is there', async () => {
+    const { agents, revise, current, conflicts, write, knowledge, propose, ask } = await apart();
+    expect(await revise({ body: 'One!\n\nTwo.\n\nThree.' })).toBeUndefined();
+    const { candidate, result } = propose(agents.dev);
+    expect(await result).toBeUndefined();
+    // The Board's revision cites a question only its asker and @eng-head may read.
+    const question = await ask(agents.dev, { to: { kind: 'agent', agent: agents.head } });
+    expect(
+      await revise(
+        { body: 'One?\n\nTwo.\n\nThree.', sources: [question], resolves: [candidate] },
+        'board',
+      ),
+    ).toBeUndefined();
+    const present = await current();
+    const conflict = (await conflicts())[0]?.change as string;
+    const resolve = (by: Actor, against: string, keep: string, content?: string) =>
+      write(by, EVENT_TYPES.conflictResolved, {
+        conflict,
+        against,
+        keep,
+        ...(content === undefined ? {} : { content }),
+        reason: 'Settled.',
+      });
+
+    expect(await resolve(agents.head, present.snapshot, 'proposed')).toBe(
+      'Only @cko or the Board resolves this conflict',
+    );
+    expect(await resolve(agents.cko, 'a'.repeat(64), 'proposed')).toBe(
+      `${present.path} changed since the conflict was shown; look at it again`,
+    );
+    // Taking it is publishing it: the curator may not show the question to everyone.
+    expect(await resolve(agents.cko, present.snapshot, 'proposed')).toMatch(
+      new RegExp(`^The page would show ${question} to people who cannot read it`),
+    );
+    expect(await resolve('board', present.snapshot, 'proposed')).toBeUndefined();
+    const taken = await current();
+    expect(taken).toMatchObject({ version: 3, body: 'One?\n\nTwo.\n\nThree.' });
+    expect(taken.revisions.at(-1)).toMatchObject({ by: 'board', snapshot: taken.snapshot });
+    // Its sources come along; the candidates it would have promoted stay for the curator.
+    expect(taken.sources).toContain(question);
+    expect(taken.candidates).not.toContain(candidate);
+    expect((await knowledge()).candidates[candidate]?.status).toBe('pending');
+    expect((await knowledge()).resolved).toEqual([
+      expect.objectContaining({ by: 'board', keep: 'proposed', reason: 'Settled.' }),
+    ]);
+    expect(await resolve('board', taken.snapshot, 'current')).toBe(
+      `Conflict ${conflict.slice(0, 12)} was resolved already`,
+    );
+  });
+
+  it('let the curator write merged text, and keep only what is there on an archived page', async () => {
+    const { agents, ok, revise, current, conflicts, write } = await apart();
+    expect(await revise({ body: 'One!\n\nTwo.\n\nThree.' })).toBeUndefined();
+    expect(await revise({ body: 'One?\n\nTwo.\n\nThree.' })).toBeUndefined();
+    expect(await revise({ body: 'One;\n\nTwo.\n\nThree.' })).toBeUndefined();
+    const [merge, archived] = (await conflicts()).map((c) => c.change) as [string, string];
+    const present = await current();
+    const resolve = (conflict: string, keep: string, content?: string) =>
+      write(agents.cko, EVENT_TYPES.conflictResolved, {
+        conflict,
+        against: present.snapshot,
+        keep,
+        ...(content === undefined ? {} : { content }),
+        reason: 'Settled.',
+      });
+    expect(await resolve(merge, 'merged', '  One!?\n\nTwo.\n\nThree.\n')).toBeUndefined();
+    const merged = await current();
+    expect(merged).toMatchObject({
+      version: 3,
+      body: 'One!?\n\nTwo.\n\nThree.',
+      title: present.title,
+    });
+
+    await ok(agents.cko, EVENT_TYPES.wikiPageArchived, {
+      page: merged.id,
+      revision: merged.revision,
+      reason: 'Old.',
+    });
+    const keep = (k: string) =>
+      write(agents.cko, EVENT_TYPES.conflictResolved, {
+        conflict: archived,
+        against: merged.snapshot,
+        keep: k,
+        reason: 'Settled.',
+      });
+    expect(await keep('proposed')).toBe('The page was archived; it can only keep what is there');
+    expect(await keep('current')).toBeUndefined();
+    expect(await current()).toMatchObject({ status: 'archived', version: 3 });
+  });
+
+  it('are handed to the Board by the curator, once', async () => {
+    const { agents, revise, conflicts, write } = await apart();
+    expect(await revise({ body: 'One!\n\nTwo.\n\nThree.' })).toBeUndefined();
+    expect(await revise({ body: 'One?\n\nTwo.\n\nThree.' })).toBeUndefined();
+    const conflict = (await conflicts())[0]?.change as string;
+    const escalate = (by: Actor) =>
+      write(by, EVENT_TYPES.conflictEscalated, { conflict, reason: 'The Board should decide.' });
+    expect(await escalate(agents.dev)).toBe('Only @cko hands this conflict to the Board');
+    expect(await escalate(agents.cko)).toBeUndefined();
+    expect((await conflicts())[0]?.escalated).toMatchObject({ by: agents.cko });
+    expect(await escalate(agents.cko)).toBe('The conflict was handed to the Board already');
   });
 });

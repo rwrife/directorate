@@ -6,12 +6,20 @@ import {
   type SignedEvent,
 } from '@directorate/shared';
 import {
+  type ConflictEscalation,
   caseClash,
   contentHash,
   type FileConflict,
   type FilesResult,
   type FilesState,
 } from './files.js';
+import {
+  escalatePageConflict,
+  isPageConflict,
+  type KnowledgeContext,
+  type KnowledgeState,
+  resolvePageConflict,
+} from './knowledge.js';
 import type { OrgState } from './org.js';
 import { ceoOf, headOf } from './work.js';
 
@@ -51,7 +59,7 @@ export function fileConflictOwner(org: OrgState, path: string): string | null {
  * `escalateMs` have passed since the later of its two sides was written. A view, never folded.
  */
 export function waitsForBoard(
-  conflict: FileConflict,
+  conflict: { readonly since: number; readonly escalated: ConflictEscalation | null },
   owner: string | null,
   now: number,
   escalateMs: number,
@@ -59,15 +67,35 @@ export function waitsForBoard(
   return owner === null || conflict.escalated !== null || now - conflict.since >= escalateMs;
 }
 
-/** Applies `conflict.resolved` and `conflict.escalated` to the company's files (ADR-0032). */
+/** What conflicts are found in: the company's files and its wiki. */
+export interface ConflictedState {
+  readonly files: FilesState;
+  readonly knowledge: KnowledgeState;
+}
+
+/**
+ * Applies `conflict.resolved` and `conflict.escalated` (ADR-0032), to the page or the file whose
+ * conflict they name.
+ */
 export function applyConflictEvent(
-  state: FilesState,
-  org: OrgState,
+  state: ConflictedState,
+  context: KnowledgeContext,
   event: SignedEvent,
-): FilesResult {
-  if (event.type === EVENT_TYPES.conflictResolved) return resolve(state, org, event);
-  if (event.type === EVENT_TYPES.conflictEscalated) return escalate(state, org, event);
-  return state;
+): ConflictedState | { readonly reject: string } {
+  const resolving = event.type === EVENT_TYPES.conflictResolved;
+  if (!resolving && event.type !== EVENT_TYPES.conflictEscalated) return state;
+  const named = (event.payload as { conflict?: unknown } | null)?.conflict;
+  if (typeof named === 'string' && isPageConflict(state.knowledge, named)) {
+    const view = { ...context, knowledge: state.knowledge };
+    const knowledge = resolving
+      ? resolvePageConflict(view, event)
+      : escalatePageConflict(view, event);
+    return 'reject' in knowledge ? knowledge : { ...state, knowledge };
+  }
+  const files = resolving
+    ? resolve(state.files, context.org, event)
+    : escalate(state.files, context.org, event);
+  return 'reject' in files ? files : { ...state, files };
 }
 
 function resolve(state: FilesState, org: OrgState, event: SignedEvent): FilesResult {
