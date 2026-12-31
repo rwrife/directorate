@@ -33,6 +33,7 @@ import {
   ModelProviderError,
   modelDenial,
   nextReviewer,
+  type OfficeObservation,
   type OrgIndex,
   type OrgIndexEntry,
   Overseer,
@@ -41,6 +42,7 @@ import {
   openCompany,
   openWelcome,
   orgSeedDrafts,
+  overseerInputOf,
   overseerReport,
   type PlacementSubject,
   type PlacementView,
@@ -1920,6 +1922,7 @@ export class CompanyService {
       clock,
       automatic: agents !== false,
       halted: (model) => floorRefusal(model, office),
+      offices: () => this.#observation(company),
       onWake: (agent, result) => {
         if (result.status === 'skipped') {
           logger.info('Wake skipped', { slug, agent: handle(agent), reason: result.reason });
@@ -2142,19 +2145,20 @@ export class CompanyService {
   }
 
   async #overseerInput(company: HostedCompany): Promise<OverseerInput> {
+    const observed = await this.#observation(company);
+    const { state } = company.runner;
+    return overseerInputOf(state, company.definition, this.officeId, observed, observed.now);
+  }
+
+  /** What this office observes of a company's other offices, now (ADR-0031). */
+  async #observation(company: HostedCompany): Promise<OfficeObservation & { now: number }> {
     const forks = await company.ledger.forks();
     const now = this.#options.clock.now();
-    const subjects = new Map(orgIndex(company).agents.map((e) => [e.id, placementSubject(e)]));
-    const { fallbackMinutes } = placementSettings(company.definition.config);
     return {
-      state: company.runner.state,
-      subject: (agent) => subjects.get(agent) ?? null,
-      self: this.officeId,
       now,
-      lastHeard: (office) => company.presence.lastHeard(office, now),
       away: company.isAway,
       forked: (office) => forks.has(office),
-      fallbackMs: fallbackMinutes * 60_000,
+      lastHeard: (office) => company.presence.lastHeard(office, now),
     };
   }
 

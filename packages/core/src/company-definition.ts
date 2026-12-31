@@ -63,8 +63,11 @@ export interface TemplateDefinition extends CompanyDefinition<CompanyDefaults> {
 const DEPARTMENT_FILE = /^departments\/([^/]+)\/department\.yaml$/;
 const AGENT_FILE = /^agents\/([^/]+)\.md$/;
 
-/** Tools only directors may hold: only a director can propose a hire (DOMAIN-MODEL invariant 1). */
-export const DIRECTOR_ONLY_TOOLS: readonly string[] = ['org.propose_hire'];
+/**
+ * Tools only directors may hold: only a director can propose a hire (DOMAIN-MODEL invariant 1), and
+ * only the CEO places agents (ADR-0031).
+ */
+export const DIRECTOR_ONLY_TOOLS: readonly string[] = ['org.propose_hire', 'org.place'];
 
 export function loadTemplate(files: CompanyFiles): DefinitionResult<TemplateDefinition> {
   const problems: DefinitionProblem[] = [];

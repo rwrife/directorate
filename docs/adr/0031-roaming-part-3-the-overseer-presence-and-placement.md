@@ -76,6 +76,13 @@ Tasks are not placed on their own yet. A task is worked in its assignee's wakes,
   - The tool is in the `plan` action class, so a supervised company needs the Board's approval. An approved move runs when it is approved, at the CEO's office then, and checks again that the office is eligible and that the agent has not moved meanwhile.
   - The CEO can use it whenever it wants, not only for failover, for example to move the iOS developer to the Mac.
   - The CEO also sees stranded agents whose office is present but not eligible, in its wakes, and moves them or asks the Board.
+  - **As built** (#139):
+    - An `office.away` the projection accepts leaves the CEO an `office_away` governance notice, which wakes it like its other governance notices. A CEO that works from the office that went away sees it once it is moved or its office returns.
+    - That wake opens with the office and when it was last heard from, then lists each stranded agent: why, the offices that can host it, and what the fallback will do and when, or why it will not (the agent is pinned, no office can host it, its office is present, or this office hears from no other). Every other wake of the CEO lists them too, and they are dropped before the work lists when the context is too long. Only the CEO's wakes work them out.
+    - `org.place` takes `agent`, `office` (a name, an id or a unique prefix of one), an optional `from`, and `reason`. It refuses anyone but the CEO, agents pinned to an office, the office the agent already works from, and an office that cannot host the agent as this office sees it, naming the ones that can. Agent files may give it only to directors, like `org.propose_hire`.
+    - What an office observes of the others (away, forked, when last heard from) reaches each wake and each approved action as it runs, and the daemon's Overseer and the CEO's wakes build the Overseer's report from it the same way (`overseerInputOf`).
+    - An approval request for a move records the office the agent worked from as `from`, so the approved move checks it again: if the agent was moved meanwhile, by anyone, the approved move fails, saying so, rather than undoing that move. Any tool can now say which arguments its approval requests record (`approvalArguments`).
+    - On the demo model, a CEO woken this way moves each agent the fallback would move to where the fallback would, saying that no real judgement was made.
 - **The fallback.** It moves an agent, with `agent.rehomed`, actor `system` and the reason, when:
   - the agent is still homed at an office reported away, `placement.fallback_minutes` (default 30) after the `office.away`;
   - or at once, when its office was revoked or retired, since that office will not come back.

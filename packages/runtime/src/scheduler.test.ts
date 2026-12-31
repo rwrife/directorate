@@ -5,6 +5,7 @@ import {
   type ModelProviderErrorKind,
   type ModelRequest,
   type ModelResponse,
+  type OfficeObservation,
   openCompany,
   type ToolCall,
   VirtualClock,
@@ -121,6 +122,7 @@ async function setup(
     failedWakeRetry?: { firstMs: number; maxMs: number };
     onRetry?: (agent: string, delayMs: number) => void;
     halted?: () => string | null;
+    offices?: OfficeObservation;
   } = {},
 ) {
   const files = withTools(options.files ?? miniTemplateFiles(), options.tools ?? ['message.send']);
@@ -158,6 +160,7 @@ async function setup(
     ...(options.failedWakeRetry ? { failedWakeRetry: options.failedWakeRetry } : {}),
     ...(options.onRetry ? { onRetry: options.onRetry } : {}),
     ...(options.halted ? { halted: options.halted } : {}),
+    ...(options.offices ? { offices: async () => options.offices as OfficeObservation } : {}),
   });
   running.push(scheduler);
   return { test, ids, provider, scheduler };
@@ -1483,7 +1486,120 @@ describe('the scheduler and home offices', () => {
     expect(model.org.agents[ids.dev]?.homeOffice).toBe(desk);
     expect(await wokeFor(test, ids.dev)).toEqual([{ kind: 'message', message: away.id }]);
   });
+
+  it('wakes the CEO for an office reported away, and moves agents by what this office observes', async () => {
+    const away = new Set<string>();
+    const offices: OfficeObservation = {
+      away: (office) => away.has(office),
+      forked: () => false,
+      lastHeard: () => null,
+    };
+    const files = miniTemplateFiles();
+    const ceo = (files.get('agents/ceo.md') as string).replace('tools: [', 'tools: [org.place, ');
+    files.set('agents/ceo.md', ceo);
+    const { test, ids, provider, scheduler } = await setup({
+      files,
+      offices,
+      script: (agent, request) =>
+        agent === 'ceo' &&
+        request.messages[1]?.content.startsWith('You were woken because the Overseer')
+          ? {
+              toolCalls: [
+                {
+                  id: 'call_1',
+                  name: 'org.place',
+                  arguments: { agent: '@dev', office: 'Server', reason: 'The laptop is away.' },
+                },
+              ],
+            }
+          : null,
+    });
+    const desk = test.keys.officeId;
+    const [laptop, server] = [testOfficeKeys(2), testOfficeKeys(3)];
+    const advertise = (office: string): EventDraft => ({
+      type: EVENT_TYPES.officeAdvertised,
+      actor: 'system',
+      subject: office,
+      payload: {
+        office,
+        addresses: [],
+        protocol: MESH_PROTOCOL,
+        capabilities: { os: 'linux', arch: 'x64', providers: ['mock'], tools: [], labels: {} },
+      },
+    });
+    for (const [keys, name] of [
+      [laptop, 'Laptop'],
+      [server, 'Server'],
+    ] as const) {
+      await appendChecked(test, {
+        type: EVENT_TYPES.officeEnrolled,
+        actor: 'board',
+        subject: keys.officeId,
+        payload: { office: keys.officeId, publicKey: keys.publicKey, name },
+      });
+    }
+    await appendChecked(test, advertise(desk));
+    const opened = await openCompany({
+      keys: server,
+      store: new MemoryEventStore(),
+      clock: test.clock,
+      company: test.company,
+      bootstrap: [{ office: desk, publicKey: test.keys.publicKey }],
+    });
+    await opened.ledger.ingest(await test.store.readOrdered(null, 10_000));
+    await test.ledger.ingest(await opened.ledger.append(advertise(server.officeId)));
+    await appendChecked(test, {
+      type: EVENT_TYPES.agentRehomed,
+      actor: 'board',
+      subject: ids.dev,
+      payload: { agent: ids.dev, office: laptop.officeId },
+    });
+    await appendChecked(test, supervisedDraft);
+    await scheduler.start();
+    await scheduler.idle();
+
+    away.add(laptop.officeId);
+    const [report] = await test.ledger.append({
+      type: EVENT_TYPES.officeAway,
+      actor: 'overseer',
+      subject: laptop.officeId,
+      payload: { office: laptop.officeId, lastHeard: null, reason: 'away' },
+    });
+    await scheduler.idle();
+    expect(await wokeFor(test, ids.ceo)).toEqual([
+      { kind: 'governance', message: null, item: report?.id },
+    ]);
+    // The wake saw the laptop away, as this office observes it.
+    expect(provider.requests[0]?.messages[1]?.content).toContain(
+      '- @dev works from Laptop, which is away. It can work from Server or Test Office.',
+    );
+    const [approval] = Object.values((await test.model()).governance.approvals);
+    expect(approval).toMatchObject({ tool: 'org.place', status: 'pending', class: 'plan' });
+    const id = approval?.id ?? '';
+
+    // The server goes away before the Board approves: the approved move is refused where it runs.
+    away.add(server.officeId);
+    await appendChecked(test, {
+      type: EVENT_TYPES.approvalDecided,
+      actor: 'board',
+      subject: id,
+      payload: { approval: id, verdict: 'approved', note: '' },
+    });
+    await scheduler.idle();
+    const model = await test.model();
+    expect(model.governance.approvals[id]?.executed).toMatchObject({
+      ok: false,
+      error: 'Server cannot host @dev: Server is away. It can work from Test Office.',
+    });
+    expect(model.org.agents[ids.dev]?.homeOffice).toBe(laptop.officeId);
+  });
 });
+
+const supervisedDraft: EventDraft = {
+  type: EVENT_TYPES.autonomyChanged,
+  actor: 'board',
+  payload: { autonomy: 'supervised' },
+};
 
 describe('the scheduler and security rules', () => {
   const policy = (args: Record<string, JsonValue>): Answer => ({

@@ -12,6 +12,7 @@ import {
   draftPolicyRuleRemoval,
   type GovernanceNotice,
   nextReviewer,
+  type OverseerReport,
   pendingApprovalsOf,
   resolveBudgetScope,
   scopeBudget,
@@ -38,6 +39,7 @@ import {
   parsePayload,
   policyManageArgumentsSchema,
 } from '@directorate/shared';
+import { placementTrigger } from './placement-tools.js';
 import { argumentsError, type Tool, type ToolRun } from './tool-types.js';
 
 /** Governance tools and what a governance wake shows (ADR-0027). */
@@ -427,17 +429,21 @@ export function budgetPicture(model: CompanyModel, now: number): string {
 }
 
 /**
- * What woke an agent for a governance notice: a request to review, how its own one ended, or a
- * budget threshold crossed.
+ * What woke an agent for a governance notice: a request to review, how its own one ended, a budget
+ * threshold crossed, its onboarding, or an office reported away.
  */
 export function governanceTrigger(
   model: CompanyModel,
   agent: { readonly id: string; readonly tools: readonly string[] },
   notice: GovernanceNotice,
   now: number,
+  placement: OverseerReport | null = null,
 ): string {
   if (notice.reason === 'budget_crossed') return budgetTrigger(model, agent, notice, now);
   if (notice.reason === 'onboarding') return onboardingTrigger(model, agent);
+  if (notice.reason === 'office_away') {
+    return placementTrigger(model, agent, notice, placement, now);
+  }
   const approval = model.governance.approvals[notice.item];
   if (!approval) return `You were woken about approval ${notice.item}, which no longer exists.`;
   const lines: string[] = [];

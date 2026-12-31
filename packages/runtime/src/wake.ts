@@ -5,6 +5,7 @@ import {
   type Clock,
   type CompanyDefinition,
   type CompanyModel,
+  ceoOf,
   estimateRequestTokens,
   evaluatePolicy,
   type GovernanceNotice,
@@ -20,7 +21,12 @@ import {
   type ModelProvider,
   ModelProviderError,
   type ModelResponse,
+  NOTHING_OBSERVED,
+  type OfficeObservation,
   type OrgIndexEntry,
+  type OverseerReport,
+  overseerInputOf,
+  overseerReport,
   type PolicyDecision,
   pendingApprovalsOf,
   type ToolCall,
@@ -91,6 +97,11 @@ export interface WakeOptions {
    * which is fine for tests and slow for large companies.
    */
   readonly search?: KnowledgeSearch;
+  /**
+   * What this office observes of the others (ADR-0031), for the CEO's view of where agents work and
+   * for moving them. Without it, every office is present.
+   */
+  readonly offices?: () => Promise<OfficeObservation>;
   /** Aborting stops the wake; it ends as `failed` with error `interrupted`. */
   readonly signal?: AbortSignal;
 }
@@ -304,6 +315,7 @@ class Wake {
       tools,
       budget: this.#options.limits.contextTokens,
       now: this.#options.clock.now(),
+      placement: await this.#placement(model),
     });
     const conversation: ChatMessage[] = [...context.messages];
 
@@ -482,6 +494,7 @@ class Wake {
       correlationId: this.#correlationId,
       search: this.#search,
       question: this.#answering(),
+      offices: await this.#observe(),
     };
     const plan = tool.plan(call.arguments, run);
     if ('error' in plan) return failed(plan.error);
@@ -535,13 +548,12 @@ class Wake {
     said: string,
     failed: (reason: string) => Promise<string>,
   ): Promise<string> {
-    const args = (
-      call.arguments !== null &&
+    const args = (tool.approvalArguments?.(call.arguments, run) ??
+      (call.arguments !== null &&
       typeof call.arguments === 'object' &&
       !Array.isArray(call.arguments)
         ? call.arguments
-        : {}
-    ) as { [key: string]: JsonValue };
+        : {})) as { [key: string]: JsonValue };
     const key = canonicalJson(args);
     const pending = pendingApprovalsOf(run.model.governance, this.#agent.id);
     const same = pending.find(
@@ -594,6 +606,27 @@ class Wake {
       decision.reviewers,
       `This needs approval (${decision.rule}). It runs by itself once approved, and you will be woken with the outcome; do not call it again.`,
     );
+  }
+
+  /** What this office observes of the others; every office present if it cannot say. */
+  async #observe(): Promise<OfficeObservation> {
+    try {
+      return (await this.#options.offices?.()) ?? NOTHING_OBSERVED;
+    } catch {
+      return NOTHING_OBSERVED;
+    }
+  }
+
+  /**
+   * Where agents can work, for the CEO, who places them, and for whoever an office reported away
+   * woke (ADR-0031).
+   */
+  async #placement(model: CompanyModel): Promise<OverseerReport | null> {
+    const ceo = ceoOf(model.org) === this.#agent.id;
+    if (!ceo && this.#governance?.reason !== 'office_away') return null;
+    const observed = await this.#observe();
+    const { definition, office, clock } = this.#options;
+    return overseerReport(overseerInputOf(model, definition, office, observed, clock.now()));
   }
 
   /** The open question the wake is about, if a question routed or passed on to the agent woke it. */

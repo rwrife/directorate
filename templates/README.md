@@ -55,7 +55,8 @@ Templates and companies are validated when loaded. Among other things:
 - Every department's head is a tier 2 agent of that department who reports to the department's
   sponsor, and the sponsor is a director. Every tier 2 agent heads its department.
 - Reporting lines never loop.
-- Only directors may hold `org.propose_hire`: only directors can hire.
+- Only directors may hold `org.propose_hire` and `org.place`: only directors can hire, and only
+  the CEO places agents.
 - Every department has a non-empty `standards.md`.
 
 The template format is a first cut; see the open design step "Company template format" in the

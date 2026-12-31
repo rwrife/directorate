@@ -169,10 +169,13 @@ describe('company definition validation', () => {
       withFile(
         'agents/dev.md',
         agent(
-          'handle: dev\nname: Dev\nrole: dev\ntier: 3\ndepartment: eng\nreports_to: eng-head\ntools: [org.propose_hire]',
+          'handle: dev\nname: Dev\nrole: dev\ntier: 3\ndepartment: eng\nreports_to: eng-head\ntools: [org.propose_hire, org.place]',
         ),
       ),
-      ['agents/dev.md: tools: only directors may hold org.propose_hire'],
+      [
+        'agents/dev.md: tools: only directors may hold org.propose_hire',
+        'agents/dev.md: tools: only directors may hold org.place',
+      ],
     ],
     [
       'IC reporting outside the department',

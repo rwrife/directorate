@@ -13,6 +13,7 @@ import {
   type Ledger,
   type MessageRecord,
   type ModelProvider,
+  type OfficeObservation,
   scopesOf,
   wakesInLastHour,
 } from '@directorate/core';
@@ -77,13 +78,14 @@ const WORK_TYPES: ReadonlySet<string> = new Set([
   EVENT_TYPES.agentOffboarded,
 ]);
 
-/** Entries that can leave governance notices (ADR-0027). */
+/** Entries that can leave governance notices (ADR-0027), and for the CEO, an office away (ADR-0031). */
 const GOVERNANCE_TYPES: ReadonlySet<string> = new Set([
   EVENT_TYPES.approvalRequested,
   EVENT_TYPES.approvalDecided,
   EVENT_TYPES.approvalExecuted,
   EVENT_TYPES.budgetThresholdCrossed,
   EVENT_TYPES.agentHired,
+  EVENT_TYPES.officeAway,
 ]);
 
 /** Entries that can leave knowledge notices for agents or the curator. */
@@ -114,6 +116,11 @@ export interface SchedulerOptions {
   readonly ids?: IdSource;
   /** The company's knowledge search, shared by its wakes (ADR-0026). */
   readonly search?: KnowledgeSearch;
+  /**
+   * What this office observes of the others (ADR-0031), for the CEO's wakes and for moving agents.
+   * Without it, every office is present.
+   */
+  readonly offices?: () => Promise<OfficeObservation>;
   /** How often to check tasks for stalls, in milliseconds. Default one minute. */
   readonly heartbeatCheckMs?: number;
   /**
@@ -267,6 +274,7 @@ export class Scheduler {
           clock: this.#options.clock,
           ...(this.#options.ids ? { ids: this.#options.ids } : {}),
           ...(this.#options.search ? { search: this.#options.search } : {}),
+          ...(this.#options.offices ? { offices: this.#options.offices } : {}),
         },
         id,
       );
@@ -696,6 +704,7 @@ export class Scheduler {
         signal: AbortSignal.any([this.#abort.signal, slot.abort.signal]),
         ...(this.#options.ids ? { ids: this.#options.ids } : {}),
         ...(this.#options.search ? { search: this.#options.search } : {}),
+        ...(this.#options.offices ? { offices: this.#options.offices } : {}),
       });
     } catch (error) {
       if (!(error instanceof HaltedError)) this.#options.onError?.(error);

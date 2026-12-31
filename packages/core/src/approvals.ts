@@ -22,15 +22,19 @@ import type { OrgState } from './org.js';
  */
 
 export type GovernanceNoticeReason =
-  'approval_review' | 'approval_decided' | 'budget_crossed' | 'onboarding';
+  'approval_review' | 'approval_decided' | 'budget_crossed' | 'onboarding' | 'office_away';
 
 /**
  * Something an agent must see: a request to review, the outcome of its own request, (for the CFO)
- * a budget threshold crossed, or (for a new hire) its onboarding.
+ * a budget threshold crossed, (for a new hire) its onboarding, or (for the CEO) an office reported
+ * away (ADR-0031).
  */
 export interface GovernanceNotice {
   readonly entry: string;
-  /** The approval it concerns, or the `budget.threshold_crossed` or `agent.hired` entry. */
+  /**
+   * The approval it concerns, or the `budget.threshold_crossed`, `agent.hired` or `office.away`
+   * entry.
+   */
   readonly item: string;
   readonly reason: GovernanceNoticeReason;
   readonly by: Actor;

@@ -1,11 +1,17 @@
-import { EVENT_TYPES, type EventDraft, type OfficeAwayReason } from '@directorate/shared';
+import {
+  EVENT_TYPES,
+  type EventDraft,
+  type OfficeAwayReason,
+  placementSettings,
+} from '@directorate/shared';
 import {
   belowFloor,
   type CompanyState,
   type OfficeAwayReport,
   type OfficeRecord,
 } from './company.js';
-import type { OrgState } from './org.js';
+import type { CompanyDefinition } from './company-definition.js';
+import { buildOrgIndex, type OrgState } from './org.js';
 import {
   choosePlacement,
   eligibility,
@@ -40,6 +46,47 @@ export interface OverseerInput {
   readonly forked?: (office: string) => boolean;
   /** How long after an office is reported the fallback moves its agents. */
   readonly fallbackMs: number;
+}
+
+/** What an office observes of the others, beyond its ledger (ADR-0031). */
+export interface OfficeObservation {
+  /** Whether this office believes an office is away. It never is to itself. */
+  readonly away: (office: string) => boolean;
+  /** Whether an office forked (ADR-0030). */
+  readonly forked: (office: string) => boolean;
+  /** When any office last heard from an office, as this one knows; null if none has. */
+  readonly lastHeard: (office: string) => number | null;
+}
+
+/** What an office that observes nothing sees: every office present, none forked. */
+export const NOTHING_OBSERVED: OfficeObservation = {
+  away: () => false,
+  forked: () => false,
+  lastHeard: () => null,
+};
+
+/**
+ * The Overseer's input for a company, from its agent files, its `placement` settings and what this
+ * office observes.
+ */
+export function overseerInputOf(
+  state: CompanyState & { readonly org: OrgState },
+  definition: CompanyDefinition,
+  self: string,
+  observed: OfficeObservation,
+  now: number,
+): OverseerInput {
+  const subjects = new Map(buildOrgIndex(definition, state.org).agents.map((e) => [e.id, e]));
+  return {
+    state,
+    subject: (agent) => subjects.get(agent) ?? null,
+    self,
+    now,
+    lastHeard: observed.lastHeard,
+    away: observed.away,
+    forked: observed.forked,
+    fallbackMs: placementSettings(definition.config).fallbackMinutes * 60_000,
+  };
 }
 
 /** An agent that cannot work where it is. */
