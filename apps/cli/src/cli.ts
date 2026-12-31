@@ -38,6 +38,8 @@ import {
   orgProblems,
   pageCard,
   pageRows,
+  questionCard,
+  questionRows,
   searchLines,
   table,
   taskCard,
@@ -697,6 +699,73 @@ const COMMANDS: readonly Command[] = [
       else if (candidates.length === 0)
         ctx.out(status && status !== 'pending' ? 'No candidates' : 'No pending candidates');
       else ctx.out(candidateRows(candidates));
+      return 0;
+    },
+  },
+  {
+    name: ['question', 'list'],
+    args: ['<slug>'],
+    summary: "List a company's questions: open ones by default",
+    options: { status: { type: 'string' }, board: { type: 'boolean' } },
+    optionHelp: [
+      ['--status <status>', 'open (the default), answered or all'],
+      [
+        '--board',
+        "Only the Board's queue: questions nobody else could take, or nobody answered in time",
+      ],
+    ],
+    run: async (ctx) => {
+      const status = ctx.values.status as string | undefined;
+      const board = ctx.values.board === true;
+      const { client } = await discover(ctx.home);
+      const questions = await client.questions(ctx.args[0] as string, {
+        ...(status ? { status } : {}),
+        ...(board ? { board } : {}),
+      });
+      if (ctx.json) ctx.print(questions);
+      else if (questions.length === 0)
+        ctx.out(
+          board
+            ? 'No questions are waiting for the Board'
+            : status && status !== 'open'
+              ? 'No questions'
+              : 'No open questions',
+        );
+      else ctx.out(questionRows(questions));
+      return 0;
+    },
+  },
+  {
+    name: ['question', 'show'],
+    args: ['<slug>', '<question>'],
+    summary: 'Show a question and its answer, by id or id prefix',
+    run: async (ctx) => {
+      const [slug, ref] = ctx.args as [string, string];
+      const { client } = await discover(ctx.home);
+      const question = await client.question(slug, ref);
+      if (ctx.json) ctx.print(question);
+      else ctx.out(questionCard(question));
+      return 0;
+    },
+  },
+  {
+    name: ['question', 'answer'],
+    args: ['<slug>', '<question>', '<answer>'],
+    summary: 'Answer a question as the Board; its asker is woken with the answer',
+    options: { cite: { type: 'string', multiple: true } },
+    optionHelp: [
+      ['--cite <ref>', 'A page, question, work item or message it relies on; repeat for more'],
+    ],
+    run: async (ctx) => {
+      const [slug, ref, body] = ctx.args as [string, string, string];
+      const citations = (ctx.values as Record<string, unknown>).cite as string[] | undefined;
+      const { client } = await discover(ctx.home);
+      const { data } = await client.answerQuestion(slug, ref, {
+        body,
+        ...(citations ? { citations } : {}),
+      });
+      if (ctx.json) ctx.print(data);
+      else ctx.out(`Answered ${data.id}; ${data.asker.name} will be told`);
       return 0;
     },
   },

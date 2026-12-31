@@ -64,8 +64,28 @@ export const companyDefaultsSchema = z.strictObject({
       heartbeat_minutes: z.int().min(1).max(10_080).optional(),
     })
     .optional(),
+  /** Knowledge settings (ADR-0026). Anything left out uses the default. */
+  knowledge: z
+    .strictObject({
+      /** Minutes an open question waits for an answer before it is passed on. */
+      answer_minutes: z.int().min(1).max(10_080).optional(),
+    })
+    .optional(),
 });
 export type CompanyDefaults = z.infer<typeof companyDefaultsSchema>;
+
+/** Knowledge settings, after company overrides. */
+export interface KnowledgeSettings {
+  /** Minutes an open question waits for an answer before it is passed on, and between passes. */
+  readonly answerMinutes: number;
+}
+
+export const DEFAULT_KNOWLEDGE_SETTINGS: KnowledgeSettings = { answerMinutes: 60 };
+
+export function knowledgeSettings(config: CompanyDefaults): KnowledgeSettings {
+  const k = config.knowledge ?? {};
+  return { answerMinutes: k.answer_minutes ?? DEFAULT_KNOWLEDGE_SETTINGS.answerMinutes };
+}
 
 /** The agent runtime's loop guards, after company overrides. */
 export interface RuntimeLimits {

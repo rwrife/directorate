@@ -624,6 +624,96 @@ describe('wiki commands', () => {
   });
 });
 
+describe('question commands', () => {
+  beforeEach(async () => {
+    await startInProcess();
+    await cli(['company', 'create', 'Acme']);
+  });
+
+  /** Asks a question as an agent would, routed to `routedTo`. */
+  async function ask(
+    handle: string,
+    body: string,
+    routedTo: (handles: Record<string, string>) => string,
+  ) {
+    const company = (daemon as RunningDaemon).companies.require('acme');
+    await company.runner.idle();
+    const question = newId('qst');
+    await company.ledger.append({
+      type: EVENT_TYPES.questionAsked,
+      actor: company.runner.state.org.handles[handle] as `agt_${string}`,
+      payload: {
+        question,
+        body,
+        to: { kind: 'experts' },
+        kbHits: [],
+        depth: 1,
+        inReplyTo: null,
+        routedTo: [routedTo(company.runner.state.org.handles)],
+      },
+    });
+    await company.runner.idle();
+    expect(company.runner.state.rejected).toEqual([]);
+    return question;
+  }
+
+  it("lists questions, shows one, and answers those in the Board's queue", async () => {
+    expect((await cli(['question', 'list', 'acme'])).stdout).toBe('No open questions\n');
+    const held = await ask(
+      'software-engineer',
+      'Who owns the sign-up API?',
+      (h) => h['eng-head'] as string,
+    );
+    const queued = await ask('ceo', 'What does a hotfix cost us?', () => 'board');
+
+    const listed = await cli(['question', 'list', 'acme']);
+    expect(listed.code).toBe(0);
+    expect(listed.stdout).toMatch(
+      new RegExp(`^${held}\\s+open\\s+@software-engineer\\s+experts\\s+@eng-head\\s+Who owns`, 'm'),
+    );
+    expect(listed.stdout).toMatch(
+      new RegExp(`^${queued}\\s+open\\s+@ceo\\s+experts\\s+board\\s`, 'm'),
+    );
+    const board = await cli(['question', 'list', 'acme', '--board']);
+    expect(board.stdout).toContain(queued);
+    expect(board.stdout).not.toContain(held);
+
+    const shown = await cli(['question', 'show', 'acme', queued]);
+    expect(shown.stdout).toMatch(new RegExp(`^Question ${queued}\n`));
+    expect(shown.stdout).toMatch(/waiting on\s+board/);
+    expect(shown.stdout).toContain('\nWhat does a hotfix cost us?\n');
+
+    const answered = await cli(['question', 'answer', 'acme', queued, 'About a day.']);
+    expect(answered.stdout).toBe(`Answered ${queued}; @ceo will be told\n`);
+    expect((await cli(['question', 'show', 'acme', queued])).stdout).toMatch(
+      /\nAnswered by board at [^\n]+\n\nAbout a day\.\n$/,
+    );
+    expect((await cli(['question', 'list', 'acme', '--board'])).stdout).toBe(
+      'No questions are waiting for the Board\n',
+    );
+    expect((await cli(['question', 'list', 'acme', '--status', 'answered'])).stdout).toMatch(
+      new RegExp(`^${queued}\\s+answered\\s+@ceo\\s+experts\\s+-\\s`, 'm'),
+    );
+    expect(
+      JSON.parse((await cli(['question', 'list', 'acme', '--status', 'all', '--json'])).stdout),
+    ).toHaveLength(2);
+  });
+
+  it('reports questions it cannot find or answer', async () => {
+    const queued = await ask('ceo', 'What does a hotfix cost us?', () => 'board');
+    const cited = await cli(['question', 'answer', 'acme', queued, 'A day.', '--cite', 'tsk_none']);
+    expect(cited.code).toBe(1);
+    expect(cited.stderr).toMatch(/^error: /);
+    await cli(['question', 'answer', 'acme', queued, 'A day.']);
+    expect((await cli(['question', 'answer', 'acme', queued, 'Again.'])).stderr).toBe(
+      'error: The question is already answered\n',
+    );
+    expect((await cli(['question', 'show', 'acme', 'qst_nothing'])).code).toBe(1);
+    expect((await cli(['question', 'list', 'acme', '--status', 'bogus'])).code).toBe(1);
+    expect((await cli(['question', 'answer', 'acme', queued])).code).toBe(2);
+  });
+});
+
 describe('search', () => {
   beforeEach(async () => {
     await startInProcess();

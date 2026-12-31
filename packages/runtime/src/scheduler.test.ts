@@ -99,11 +99,15 @@ async function setup(
     limits?: Partial<RuntimeLimits>;
     automatic?: boolean;
     tools?: string[];
+    answerMinutes?: number;
   } = {},
 ) {
-  const test = await foundTestCompany({
-    files: withTools(miniTemplateFiles(), options.tools ?? ['message.send']),
-  });
+  const files = withTools(miniTemplateFiles(), options.tools ?? ['message.send']);
+  if (options.answerMinutes !== undefined) {
+    const yaml = files.get('company.yaml') as string;
+    files.set('company.yaml', `${yaml}knowledge:\n  answer_minutes: ${options.answerMinutes}\n`);
+  }
+  const test = await foundTestCompany({ files });
   const { handles } = (await test.model()).org;
   const ids = {
     ceo: handles.ceo as string,
@@ -454,6 +458,40 @@ describe('the scheduler', () => {
       status: 'slept',
       knowledge: [question],
     });
+  });
+
+  it('passes on questions nobody answers in time, waking whoever gets them', async () => {
+    const { test, ids, provider, scheduler } = await setup({
+      answerMinutes: 30,
+      tools: ['message.send', 'knowledge.answer'],
+    });
+    await scheduler.start();
+    const question = await askQuestion(test, ids.dev, ids.head);
+    // The head wakes but does not answer.
+    await scheduler.idle();
+    test.clock.advance(29 * 60_000);
+    expect(await scheduler.checkWork()).toEqual([]);
+
+    test.clock.advance(60_000);
+    // The head was asked already, so it goes to the curator: the CEO, as there is no CKO.
+    expect((await scheduler.checkWork()).map((e) => e.payload)).toEqual([
+      { question, to: ids.ceo, level: 1 },
+    ]);
+    await scheduler.idle();
+    expect(await wokeFor(test, ids.ceo)).toEqual([
+      { kind: 'knowledge', message: null, item: question },
+    ]);
+    expect(provider.requests.at(-1)?.messages[1]?.content).toMatch(
+      /^You were woken because nobody answered a question @dev asked, so it was passed on to you/,
+    );
+
+    test.clock.advance(30 * 60_000);
+    expect((await scheduler.checkWork()).map((e) => e.payload)).toEqual([
+      { question, to: 'board', level: 2 },
+    ]);
+    test.clock.advance(300 * 60_000);
+    expect(await scheduler.checkWork()).toEqual([]);
+    expect((await test.model()).rejected).toEqual([]);
   });
 
   it('carries a goal from the Board to closed as each agent does its work', async () => {
