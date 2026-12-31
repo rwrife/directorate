@@ -40,7 +40,7 @@ import {
   type TaskSummary,
   type WakeSummary,
 } from '@directorate/shared';
-import { SqliteEventStore } from '@directorate/storage-sqlite';
+import { SqliteEventStore, SqliteVectorStore } from '@directorate/storage-sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { writeCompanyRepo } from './companies.js';
@@ -1022,6 +1022,54 @@ describe('knowledge', () => {
     expect((await search(`q=${'x'.repeat(501)}`)).status).toBe(400);
     expect((await search('q=hotfix&limit=51')).status).toBe(400);
     expect((await search('q=hotfix&as=ghost')).status).toBe(404);
+  });
+
+  it('adds semantic search once the company names an embedding model', async () => {
+    const first = await start();
+    await createCompany(first, { name: 'Acme' });
+    await stop(first);
+    const file = join(home, 'companies', 'acme', 'company.yaml');
+    await writeFile(
+      file,
+      `${await readFile(file, 'utf8')}\nknowledge:\n  embedding_model: mock/hash\n`,
+    );
+    const daemon = await start();
+    const write = async (body: unknown) =>
+      (
+        await api<MutationResponse<PageDetail>>(daemon, '/v1/companies/acme/wiki', {
+          method: 'POST',
+          body,
+        })
+      ).body.data;
+    const open = await write({
+      title: 'Deploying',
+      kind: 'playbook',
+      body: 'Deploying happens on Fridays with the release script.',
+    });
+    await write({
+      title: 'Redeploy checklist',
+      kind: 'playbook',
+      body: 'Only QA may redeploy a release.',
+      department: 'qa',
+      acl: { read: ['#qa'] },
+    });
+    await daemon.companies.require('acme').embedder.flush();
+
+    // "redeploy" is not a word the open page uses: only its embedding is close. The restricted
+    // page does use it, so it is found by keyword, but it is never sent to the embedding model.
+    const hits = (
+      await api<DataResponse<SearchResults>>(
+        daemon,
+        '/v1/companies/acme/knowledge/search?q=redeploy&as=eng-head',
+      )
+    ).body.data.hits;
+    expect(hits.map((h) => h.ref)).toEqual([open.id]);
+    await stop(daemon);
+    const store = new SqliteVectorStore(
+      join(companyPaths(homePaths(home).companiesDir, 'acme').stateDir, 'embeddings.db'),
+    );
+    expect(store.load('mock/hash').size).toBe(1);
+    store.close();
   });
 
   it('lets the Board publish, revise and archive pages, and lists candidates', async () => {

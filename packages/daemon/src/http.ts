@@ -381,7 +381,7 @@ export function createApiHandler(
         const company = companies.require(params.slug as string);
         const limit = integerParam(query, 'limit', SEARCH_RESULTS_DEFAULT, 1, SEARCH_RESULTS_MAX);
         await company.runner.idle();
-        const results = searchKnowledge(company, {
+        const results = await searchKnowledge(company, {
           query: query.get('q') ?? '',
           limit,
           as: query.get('as') ?? undefined,

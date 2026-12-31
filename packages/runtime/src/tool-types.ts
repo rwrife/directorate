@@ -49,6 +49,11 @@ export type ToolPlan =
 export interface Tool {
   readonly spec: ToolSpec;
   readonly plan: (args: unknown, run: ToolRun) => ToolPlan;
+  /**
+   * What a call searches the knowledge base for, if anything, so the runtime can embed it for
+   * semantic search before planning (ADR-0026).
+   */
+  readonly searches?: (args: unknown) => string | null;
 }
 
 /** A tool's refusal of arguments that fail their schema, from `parsePayload`'s reason. */

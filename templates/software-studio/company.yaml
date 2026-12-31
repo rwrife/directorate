@@ -35,9 +35,14 @@ concurrency:
 # answer_minutes is passed on: to the head of the department it went to, then the CKO, then the
 # Board. The CKO is asked to review proposed pages and answers once review_batch of them are
 # waiting, or the oldest has waited review_hours, and is told about pages nobody has reviewed or
-# revised in stale_days.
+# revised in stale_days. Search covers the last message_days of messages. Setting an
+# embedding_model, such as ollama/nomic-embed-text, adds semantic search over what everyone may
+# read; embed_restricted: true sends restricted pages, questions and messages to it too.
 # knowledge:
 #   answer_minutes: 60
 #   review_batch: 5
 #   review_hours: 24
 #   stale_days: 90
+#   message_days: 90
+#   embedding_model: ollama/nomic-embed-text
+#   embed_restricted: false

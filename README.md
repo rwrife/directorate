@@ -144,7 +144,7 @@ providers:
     api_key_env: OPENAI_API_KEY
 ```
 
-Then point the company at a model as `<provider>/<model>`: edit `models` in `companies/<slug>/company.yaml` (for example `default: ollama/llama3.1`), or set `model:` in an agent's file, and restart the daemon. The daemon logs the providers it loaded. An agent whose model cannot be reached ends its wake as `failed`, with the reason in the daemon log and in the output of `agent wake`. Only the `message.send` tool works so far, so agents can talk but not yet act.
+Then point the company at a model as `<provider>/<model>`: edit `models` in `companies/<slug>/company.yaml` (for example `default: ollama/llama3.1`), or set `model:` in an agent's file, and restart the daemon. The daemon logs the providers it loaded. To search by meaning as well as by keyword, set an embedding model in `company.yaml`, such as `knowledge: { embedding_model: ollama/nomic-embed-text }`; only what everyone in the company may read is sent to it unless you also set `embed_restricted: true`. An agent whose model cannot be reached ends its wake as `failed`, with the reason in the daemon log and in the output of `agent wake`. Only the `message.send` tool works so far, so agents can talk but not yet act.
 
 ## What it might look like
 
@@ -165,7 +165,7 @@ $ directorate placement why <task> # which office runs a task, and why
 - **TypeScript** on Node.js (current LTS), in a **pnpm monorepo**.
 - A headless **daemon** with an HTTP + WebSocket API. Every client is a thin client of that API.
 - **Clients**, in delivery order: CLI, TUI, web UI, Electron desktop app, then chat gateways (Slack, Discord, Telegram).
-- **SQLite** via `better-sqlite3` behind storage ports, with `sqlite-vec` for vector search.
+- **SQLite** via `better-sqlite3` behind storage ports, with an exact-scan vector store for semantic search (`sqlite-vec` once it supports every platform).
 - A **mesh** for roaming: per-office signed event logs merged as a DAG, fenced leases, quorum checkpoints, and sync over LAN, overlay networks or a git remote, end-to-end encrypted.
 - **Markdown** company repo (wiki, agent definitions, standards), automatically versioned with git.
 - **MCP** client/server support, sandboxed tool execution, and a hybrid agent runtime (a native agent loop plus pluggable external workers such as Claude Code, Codex or Copilot CLI).

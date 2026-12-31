@@ -45,7 +45,7 @@ describe('runtimeLimits', () => {
     expect(validate(companyDefaultsSchema, { ...base, runtime: { typo: 1 } }).ok).toBe(false);
   });
 
-  it('reads how long questions wait, and when the curator reviews candidates and pages', () => {
+  it('reads how long questions wait, when the curator reviews, and how search works', () => {
     const settings = (knowledge?: unknown) => {
       const config = validate(companyDefaultsSchema, { ...base, knowledge });
       return config.ok ? knowledgeSettings(config.value) : config.reason;
@@ -55,10 +55,30 @@ describe('runtimeLimits', () => {
       reviewBatch: 5,
       reviewHours: 24,
       staleDays: 90,
+      messageDays: 90,
+      embeddingModel: null,
+      embedRestricted: false,
     });
     expect(
-      settings({ answer_minutes: 15, review_batch: 2, review_hours: 6, stale_days: 30 }),
-    ).toEqual({ answerMinutes: 15, reviewBatch: 2, reviewHours: 6, staleDays: 30 });
+      settings({
+        answer_minutes: 15,
+        review_batch: 2,
+        review_hours: 6,
+        stale_days: 30,
+        message_days: 7,
+        embedding_model: 'ollama/nomic-embed-text',
+        embed_restricted: true,
+      }),
+    ).toEqual({
+      answerMinutes: 15,
+      reviewBatch: 2,
+      reviewHours: 6,
+      staleDays: 30,
+      messageDays: 7,
+      embeddingModel: 'ollama/nomic-embed-text',
+      embedRestricted: true,
+    });
+    expect(settings({ embedding_model: 'nomic' })).toMatch(/knowledge\.embedding_model/);
     expect(settings({ review_batch: 11 })).toMatch(/knowledge\.review_batch/);
     expect(settings({ answer_minutes: 0 })).toMatch(/knowledge\.answer_minutes/);
     expect(settings({ answer_minutes: 1.5 })).toMatch(/knowledge\.answer_minutes/);

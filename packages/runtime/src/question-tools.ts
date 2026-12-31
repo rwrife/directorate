@@ -81,6 +81,10 @@ export const KNOWLEDGE_ANSWER: ToolSpec = {
 
 export const knowledgeAsk: Tool = {
   spec: KNOWLEDGE_ASK,
+  searches(raw) {
+    const args = parsePayload(knowledgeAskArgumentsSchema, raw);
+    return args.ok ? args.value.question.slice(0, SEARCH_QUERY_MAX) : null;
+  },
   plan(raw, run) {
     const args = parsePayload(knowledgeAskArgumentsSchema, raw);
     if (!args.ok) return argumentsError(args.reason);

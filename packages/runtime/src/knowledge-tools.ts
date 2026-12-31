@@ -134,6 +134,10 @@ export const WIKI_WRITE: ToolSpec = {
 
 export const knowledgeSearch: Tool = {
   spec: KNOWLEDGE_SEARCH,
+  searches(raw) {
+    const args = parsePayload(knowledgeSearchArgumentsSchema, raw);
+    return args.ok ? args.value.query : null;
+  },
   plan(raw, run) {
     const args = parsePayload(knowledgeSearchArgumentsSchema, raw);
     if (!args.ok) return argumentsError(args.reason);

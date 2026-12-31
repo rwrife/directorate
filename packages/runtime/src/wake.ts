@@ -238,7 +238,7 @@ class Wake {
     const inbox = inboxOf(model.org, model.messaging, this.#agent.id);
     let excerpts: KnowledgeExcerpt[] = [];
     try {
-      excerpts = wakeKnowledge(this.#search, model, {
+      excerpts = await wakeKnowledge(this.#search, model, {
         viewer: this.#actor,
         trigger: this.#trigger,
         notice,
@@ -406,6 +406,8 @@ class Wake {
       });
       return `Error: ${reason}`;
     };
+    const query = tool.searches?.(call.arguments);
+    if (query) await this.#search.prepare(query);
     const plan = tool.plan(call.arguments, {
       model: await this.#options.state(),
       definition: this.#options.definition,

@@ -13,6 +13,7 @@ import {
   type Ledger,
   loadCompany,
   type ModelProvider,
+  ModelProviderError,
   type OrgIndex,
   type OrgIndexEntry,
   openCompany,
@@ -29,17 +30,19 @@ import {
   type CompanySummary,
   EVENT_TYPES,
   insertYamlKeys,
+  knowledgeSettings,
   runtimeLimits,
   type SignedEvent,
   SLUG_REGEX,
   slugify,
 } from '@directorate/shared';
-import { SqliteEventStore, SqliteTextIndex } from '@directorate/storage-sqlite';
+import { SqliteEventStore, SqliteTextIndex, SqliteVectorStore } from '@directorate/storage-sqlite';
 import { ApiError } from './errors.js';
 import { BOARD_IDENTITY, type GitIdentity, type GitVersioning } from './git.js';
 import type { Logger } from './logger.js';
 import type { Office } from './office.js';
 import { companyPaths } from './paths.js';
+import { SearchEmbedder } from './search-embedder.js';
 import { readTree, type TemplateLibrary } from './templates.js';
 import { WikiMirror } from './wiki-mirror.js';
 
@@ -57,6 +60,8 @@ export interface HostedCompany {
   readonly scheduler: Scheduler;
   /** Searches the company's knowledge (ADR-0026); derived, in memory, rebuilt on open. */
   readonly search: KnowledgeSearch;
+  /** Embeds the company's knowledge for semantic search, when it has an embedding model. */
+  readonly embedder: SearchEmbedder;
   /** Mirrors pages into the repo's `wiki/` folder and records edits made there (ADR-0026). */
   readonly wiki: WikiMirror;
   definition: CompanyDefinition;
@@ -193,6 +198,7 @@ export class CompanyService {
           template: request.template,
         });
         await company.scheduler.start();
+        company.embedder.start();
         return { company, events: [founded.genesis, ...seed] };
       } catch (error) {
         const hosted = this.#companies.get(slug);
@@ -200,6 +206,7 @@ export class CompanyService {
           await hosted.scheduler.stop();
           await hosted.wiki.close();
           hosted.unfollow();
+          await hosted.embedder.stop();
           hosted.search.close();
           this.#companies.delete(slug);
         }
@@ -276,6 +283,7 @@ export class CompanyService {
       await company.wiki.close();
       company.unfollow();
       await company.runner.idle();
+      await company.embedder.stop();
       company.search.close();
       await company.store.close();
     }
@@ -304,12 +312,14 @@ export class CompanyService {
       company.wiki.start();
       await company.wiki.reconcile();
       await company.scheduler.start();
+      company.embedder.start();
     } catch (error) {
       if (company) {
         await company.scheduler.stop();
         await company.wiki.close();
         company.unfollow();
         await company.runner.idle();
+        await company.embedder.stop();
         company.search.close();
         this.#companies.delete(slug);
       }
@@ -367,7 +377,29 @@ export class CompanyService {
     await runner.idle();
     const { logger, office, clock, provider, agents } = this.#options;
     const handle = (agent: string) => runner.state.org.agents[agent]?.handle ?? agent;
-    const search = new KnowledgeSearch(new SqliteTextIndex(), { now: () => clock.now() });
+    const settings = knowledgeSettings(definition.config);
+    const embeddingModel = settings.embeddingModel;
+    const search = new KnowledgeSearch(new SqliteTextIndex(), {
+      now: () => clock.now(),
+      messageDays: settings.messageDays,
+      ...(embeddingModel
+        ? {
+            semantic: {
+              model: embeddingModel,
+              embed: (request) =>
+                provider.embed
+                  ? provider.embed(request)
+                  : Promise.reject(
+                      new ModelProviderError('invalid_request', 'The provider cannot embed text'),
+                    ),
+              store: new SqliteVectorStore(
+                join(companyPaths(this.#options.companiesDir, slug).stateDir, 'embeddings.db'),
+              ),
+              restricted: settings.embedRestricted,
+            },
+          }
+        : {}),
+    });
     const scheduler = new Scheduler({
       ledger: opened.ledger,
       search,
@@ -425,6 +457,7 @@ export class CompanyService {
       unfollow,
       scheduler,
       search,
+      embedder: new SearchEmbedder({ slug, search, runner, ledger: opened.ledger, logger }),
       wiki,
       definition,
       head: (await git?.head(dir)) ?? null,

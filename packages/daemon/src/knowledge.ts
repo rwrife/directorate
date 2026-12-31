@@ -11,13 +11,14 @@ import { ApiError } from './errors.js';
 /** The company's knowledge as the Board sees it (ADR-0026). */
 
 /**
- * Searches the wiki, answered questions, work and recent messages. The Board sees everything;
- * `as` searches what one agent may see instead.
+ * Searches the wiki, answered questions, work and recent messages, semantically too when the
+ * company has an embedding model. The Board sees everything; `as` searches what one agent may see
+ * instead.
  */
-export function searchKnowledge(
+export async function searchKnowledge(
   company: HostedCompany,
   request: { query: string; limit?: number; as?: string | undefined },
-): SearchResults {
+): Promise<SearchResults> {
   const query = request.query.trim();
   if (!query) throw new ApiError('bad_request', 'Give something to search for (q)');
   if (query.length > SEARCH_QUERY_MAX) {
@@ -30,6 +31,8 @@ export function searchKnowledge(
     actor = agent.id as Actor;
     viewer = { id: agent.id, name: `@${agent.handle}` };
   }
+  await company.search.prepare(query);
+  await company.runner.idle();
   const hits = company.search.search(company.runner.state, {
     viewer: actor,
     query,
