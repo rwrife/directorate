@@ -20,6 +20,7 @@ export * from './lifecycle.js';
 export * from './llm.js';
 export * from './memory-event-store.js';
 export * from './merge.js';
+export * from './mesh-message.js';
 export * from './messaging.js';
 export * from './org.js';
 export * from './policy.js';

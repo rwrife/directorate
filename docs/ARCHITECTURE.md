@@ -125,6 +125,8 @@ Each company is a directory. Human-readable artifacts are git-versioned; runtime
 ```text
 ~/.directorate/
   config.yaml                 install-level: model providers (ADR-0024), later defaults and daemon settings
+  office/                     this machine's office: its signing key and name, readable only by the user
+    companies/<id>.key        the key that seals messages to each company's other offices (ADR-0029)
   companies/
     acme/                     ← company repo (git)
       company.yaml            name, template, autonomy dial, budgets, model defaults

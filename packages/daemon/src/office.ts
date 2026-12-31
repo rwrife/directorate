@@ -1,8 +1,12 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
+import { join } from 'node:path';
 import {
   type Clock,
+  COMPANY_KEY_BYTES,
+  type CompanyKey,
   exportPrivateKey,
+  generateCompanyKey,
   generateOfficeKeys,
   importPrivateKey,
   type OfficeKeys,
@@ -14,6 +18,8 @@ export interface Office {
   readonly keys: OfficeKeys;
   readonly name: string;
   readonly createdAt: string;
+  /** Where the key of each company this office belongs to is kept (ADR-0029). */
+  readonly companyKeysDir: string;
 }
 
 export function officeInfo(office: Office): OfficeInfo {
@@ -43,6 +49,7 @@ export async function loadOrCreateOffice(
       keys,
       name: info.name ?? defaultName(),
       createdAt: info.createdAt ?? new Date(0).toISOString(),
+      companyKeysDir: paths.companyKeysDir,
     };
   }
 
@@ -52,6 +59,7 @@ export async function loadOrCreateOffice(
     keys,
     name: (options.name ?? defaultName()).trim().slice(0, 120) || 'office',
     createdAt: new Date(options.clock.now()).toISOString(),
+    companyKeysDir: paths.companyKeysDir,
   };
   // `wx` fails if another process created the key first, rather than overwriting it.
   await writeFile(paths.officeKey, `${exportPrivateKey(keys)}\n`, { mode: 0o600, flag: 'wx' });
@@ -61,6 +69,56 @@ export async function loadOrCreateOffice(
     { mode: 0o600 },
   );
   return office;
+}
+
+/** A company's key as this office keeps it, or undefined if it has none (ADR-0029). */
+export async function readCompanyKey(
+  office: Office,
+  company: string,
+): Promise<CompanyKey | undefined> {
+  const path = companyKeyPath(office, company);
+  const text = await readIfExists(path);
+  return text === undefined ? undefined : parseCompanyKey(text, path);
+}
+
+/**
+ * Makes the key of a company this office founded, readable only by the user, unless it has one.
+ * An office that joins a company is given its key instead.
+ */
+export async function createCompanyKey(office: Office, company: string): Promise<CompanyKey> {
+  const existing = await readCompanyKey(office, company);
+  if (existing) return existing;
+  await mkdir(office.companyKeysDir, { recursive: true, mode: 0o700 });
+  const key = generateCompanyKey();
+  const text = `${JSON.stringify({ epoch: key.epoch, secret: Buffer.from(key.secret).toString('base64url') })}\n`;
+  try {
+    await writeFile(companyKeyPath(office, company), text, { mode: 0o600, flag: 'wx' });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    return (await readCompanyKey(office, company)) as CompanyKey;
+  }
+  return key;
+}
+
+function companyKeyPath(office: Office, company: string): string {
+  if (!/^[A-Za-z0-9_]+$/.test(company)) throw new Error(`"${company}" is not a company id`);
+  return join(office.companyKeysDir, `${company}.key`);
+}
+
+function parseCompanyKey(text: string, path: string): CompanyKey {
+  try {
+    const value = JSON.parse(text) as { epoch?: unknown; secret?: unknown };
+    const secret = typeof value.secret === 'string' ? Buffer.from(value.secret, 'base64url') : null;
+    if (
+      typeof value.epoch === 'number' &&
+      Number.isInteger(value.epoch) &&
+      value.epoch >= 1 &&
+      secret?.length === COMPANY_KEY_BYTES
+    ) {
+      return { epoch: value.epoch, secret: new Uint8Array(secret) };
+    }
+  } catch {}
+  throw new Error(`${path} is not a company key`);
 }
 
 function defaultName(): string {

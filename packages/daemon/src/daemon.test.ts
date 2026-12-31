@@ -202,6 +202,39 @@ describe('office identity', () => {
   });
 });
 
+describe('company keys', () => {
+  it('are made when a company is founded, kept across restarts, and made for older companies', async () => {
+    let daemon = await start();
+    await createCompany(daemon, { name: 'Acme' });
+    const id = daemon.companies.require('acme').id;
+    const path = join(homePaths(home).companyKeysDir, `${id}.key`);
+    const made = daemon.companies.require('acme').companyKey;
+    expect(made?.secret).toHaveLength(32);
+    if (process.platform !== 'win32') expect((await stat(path)).mode & 0o777).toBe(0o600);
+
+    await stop(daemon);
+    daemon = await start();
+    expect(daemon.companies.require('acme').companyKey).toEqual(made);
+
+    // A company founded before keys existed gets one from its founding office when it opens.
+    await stop(daemon);
+    await rm(path);
+    daemon = await start();
+    const remade = daemon.companies.require('acme').companyKey;
+    expect(remade?.secret).toHaveLength(32);
+    expect(remade).not.toEqual(made);
+    // A key that cannot be read stops this office syncing the company, not working on it.
+    await writeFile(path, '{"epoch":1,"secret":"short"}');
+    await stop(daemon);
+    const logged: string[] = [];
+    daemon = await start({ logger: { ...silentLogger, error: (message) => logged.push(message) } });
+    expect(daemon.companies.require('acme').companyKey).toBeNull();
+    expect(logged).toEqual([
+      'The company key cannot be read, so this office cannot sync the company',
+    ]);
+  });
+});
+
 describe('daemon lifecycle', () => {
   it('advertises itself in daemon.json while running and refuses a second daemon', async () => {
     const daemon = await start();

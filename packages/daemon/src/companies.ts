@@ -5,6 +5,7 @@ import {
   buildOrgIndex,
   type Clock,
   type CompanyDefinition,
+  type CompanyKey,
   type CompanyModel,
   companyBudgetDraft,
   companyModelProjection,
@@ -63,7 +64,7 @@ import { ApiError } from './errors.js';
 import { FilesMirror } from './files-mirror.js';
 import { actorIdentity, BOARD_IDENTITY, type GitIdentity, type GitVersioning } from './git.js';
 import type { Logger } from './logger.js';
-import type { Office } from './office.js';
+import { createCompanyKey, type Office, readCompanyKey } from './office.js';
 import { companyPaths } from './paths.js';
 import { SearchEmbedder } from './search-embedder.js';
 import { readTree, type TemplateLibrary } from './templates.js';
@@ -100,6 +101,8 @@ export interface HostedCompany {
    * which offices are up to date, not a decision.
    */
   readonly lastSynced: Map<string, number>;
+  /** The key that seals messages to the company's other offices; null if this office has none. */
+  companyKey: CompanyKey | null;
 }
 
 export interface CompanyServiceOptions {
@@ -244,6 +247,7 @@ export class CompanyService {
           ...(budget ? [budget] : []),
         ]);
         const company = await this.#host(slug, paths.dir, store, founded, instance.value.company);
+        company.companyKey = await createCompanyKey(office, founded.company);
         await saveDefinition(paths.stateDir, instance.value.files);
         await this.#commit(
           company,
@@ -768,6 +772,7 @@ export class CompanyService {
       company = await this.#host(slug, paths.dir, store, opened, definition.value);
       company.definitionProblem = problem;
       await this.#seedOrg(company);
+      company.companyKey = await this.#companyKey(company);
       const hosted = company;
       // Record edits made while the daemon was down, including to the budget and autonomy, and
       // write what other offices changed (ADR-0029).
@@ -806,6 +811,33 @@ export class CompanyService {
       );
     }
     return company;
+  }
+
+  /**
+   * This office's copy of the company's key, or a new one if it founded the company before keys
+   * existed (ADR-0029). An office that joined without keeping its key cannot sync the company.
+   */
+  async #companyKey(company: HostedCompany): Promise<CompanyKey | null> {
+    const { office, logger } = this.#options;
+    let key: CompanyKey | undefined;
+    try {
+      key = await readCompanyKey(office, company.id);
+    } catch (error) {
+      logger.error('The company key cannot be read, so this office cannot sync the company', {
+        slug: company.slug,
+        error: (error as Error).message,
+      });
+      return null;
+    }
+    if (key) return key;
+    if (company.runner.state.company?.foundingOffice !== office.keys.officeId) {
+      logger.warn('This office has no key for the company, so it cannot sync it', {
+        slug: company.slug,
+      });
+      return null;
+    }
+    logger.info('Made a key for the company', { slug: company.slug });
+    return createCompanyKey(office, company.id);
   }
 
   /**
@@ -1021,6 +1053,7 @@ export class CompanyService {
       definitionProblem: null,
       head: (await git?.head(dir)) ?? null,
       lastSynced: new Map(),
+      companyKey: null,
     };
     this.#companies.set(slug, company);
     return company;
