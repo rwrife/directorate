@@ -120,6 +120,10 @@ The two new entries, and `baseHash` on page revisions, change how entries fold, 
   - the curator at the desk and the Board at the laptop edit one page apart, the edits merge, and edits to the same lines become a conflict that the CKO, on the demo model, resolves;
   - a conflict on an agent's file goes to the director who hired the agent, and one on `company.yaml` to the Board, who resolves it from the CLI;
   - a conflict nobody resolves waits for the Board.
+- **As built** (#145):
+  - The simulator's three offices edit the charter and an agent's file, owned by the Board and by the CEO, and revise a page that the CKO owns, the CKO from the office it works from and the Board from any. Owners wake and are shown the conflicts that wait for them, and resolve or escalate them; the Board resolves any, keeping either side or writing the two together. Agents move meanwhile, so an owner's resolution from an office it no longer works from is rejected, as is one made against what has changed since. Besides identical projections, offices holding the same entries give each agent the same notices, and invariant 11 holds: a conflict is resolved at most once, and never before the entry that lost, in fold order.
+  - In the daemon tests the Board edits the page by hand at both offices, standing in for the curator at the desk. Edits to different paragraphs merge, and edits to the same paragraph become a conflict that the CKO, at the desk on the demo model, resolves by keeping what is there. In the second scenario no agents run: the CTO, who hired the writer, owns the writer's file, the CKO the page, and the Board `company.yaml`, which the Board resolves at the laptop, writing the page's two edits together too; the desk writes both as soon as the resolutions reach it. A day on, the writer's file waits for the Board at both offices.
+  - The tests found that a hand edit to a page file made against its current revision named no snapshot, so when another office had revised the page meanwhile it was refused as stale rather than merged. The wiki mirror now names the snapshot of the revision a file was exported from, current or not.
 
 ### Phase 7, part 4 plan
 

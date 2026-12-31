@@ -513,9 +513,10 @@ export function parsePageFile(text: string): ParsedPageFile {
 
 /**
  * The Board's entry for a file a person changed: a new revision of the page, made against the
- * revision the file was exported from. When the page has changed since, the revision names the
- * snapshot it was exported from, so the two merge or become a conflict for the curator (ADR-0032);
- * if that snapshot is unknown, the edit becomes a candidate. Null if nothing that matters changed.
+ * revision the file was exported from. The revision names the snapshot it was exported from, so
+ * changes made meanwhile, here or at another office, merge with it or make it a conflict for the
+ * curator (ADR-0032); if the page has changed since and that snapshot is unknown, the edit becomes
+ * a candidate. Null if nothing that matters changed.
  */
 function outsideEdit(
   page: PageRecord,
@@ -528,7 +529,7 @@ function outsideEdit(
   const body = parsed.ok ? parsed.body : text.replace(/\r\n?/g, '\n').trim();
   if (!body) return null;
   const baseHash =
-    base === page.revision ? undefined : page.revisions.find((r) => r.entry === base)?.snapshot;
+    base === page.revision ? page.snapshot : page.revisions.find((r) => r.entry === base)?.snapshot;
   const exported = baseHash === undefined ? undefined : snapshots[baseHash];
   const from = exported ?? page;
   const content = {

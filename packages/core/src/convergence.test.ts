@@ -1,11 +1,20 @@
 import {
+  type Actor,
   AUTONOMY_LEVELS,
   EVENT_TYPES,
   type EventDraft,
+  type JsonValue,
   type SignedEvent,
 } from '@directorate/shared';
 import { describe, expect, it } from 'vitest';
-import { companyModelRunner } from './company-model.js';
+import { type CompanyModel, companyModelRunner } from './company-model.js';
+import {
+  conflictNoticesFor,
+  conflictOwner,
+  conflictPresent,
+  type OpenConflict,
+  openConflicts,
+} from './conflicts.js';
 import { contentHash, fileContent } from './files.js';
 import { meshViolations, SimulatedNetwork, type SimulatedOffice } from './testing/index.js';
 
@@ -18,6 +27,14 @@ const AGENTS = [
   'agt_01ARYZ6S41TSV4RRFFQ69G5FA2',
   'agt_01ARYZ6S41TSV4RRFFQ69G5FA3',
 ];
+/** Director 1 sorts first, so it is the CEO, and owns the files of agents the Board hired. */
+const CEO = AGENTS[0] as string;
+/** Director 3 is the CKO, so conflicts on pages fall to it. */
+const CKO = AGENTS[2] as string;
+/** Company files edited apart: the Board's charter, and an agent's file the CEO owns. */
+const FILES = ['charter.md', 'agents/director-2.md'];
+const PAGE = 'pag_01ARYZ6S41TSV4RRFFQ69G5FP1';
+const PARAGRAPHS = 4;
 
 /** Directors, one homed at each office. */
 function hires(network: SimulatedNetwork): EventDraft[] {
@@ -29,7 +46,7 @@ function hires(network: SimulatedNetwork): EventDraft[] {
       agent,
       handle: `director-${i + 1}`,
       name: `Director ${i + 1}`,
-      role: 'director',
+      role: agent === CKO ? 'cko' : 'director',
       tier: 1,
       department: null,
       reportsTo: 'board',
@@ -75,32 +92,27 @@ async function moveAgent(network: SimulatedNetwork, index: number): Promise<void
 }
 
 /**
- * The Board at one office edits a line of the charter, as that office sees it, so offices that
+ * The Board at one office edits a line of a company file, as that office sees it, so offices that
  * have not synced make concurrent changes that merge or conflict. Sometimes it settles the
- * conflicts it can see, and sometimes it removes the charter.
+ * conflicts it can see, and sometimes it removes the file.
  */
-function charterEdit(office: SimulatedOffice, random: () => number, step: number): EventDraft {
+function fileEdit(office: SimulatedOffice, random: () => number, step: number): EventDraft {
   const files = office.runner.state.files;
-  const current = fileContent(files, 'charter.md');
+  const path = FILES[Math.floor(random() * FILES.length)] as string;
+  const current = fileContent(files, path);
   const resolves =
-    random() < 0.5
-      ? files.conflicts.filter((c) => c.path === 'charter.md').map((c) => c.change)
-      : [];
+    random() < 0.5 ? files.conflicts.filter((c) => c.path === path).map((c) => c.change) : [];
   if (current === undefined) {
     const content = Array.from({ length: CHARTER_LINES }, (_, i) => `line ${i}\n`).join('');
     return {
       type: EVENT_TYPES.fileWritten,
       actor: 'board',
-      payload: { path: 'charter.md', content, base: null, resolves },
+      payload: { path, content, base: null, resolves },
     };
   }
   const base = contentHash(current);
   if (random() < 0.05) {
-    return {
-      type: EVENT_TYPES.fileRemoved,
-      actor: 'board',
-      payload: { path: 'charter.md', base, resolves },
-    };
+    return { type: EVENT_TYPES.fileRemoved, actor: 'board', payload: { path, base, resolves } };
   }
   const lines = current.split('\n');
   const line = Math.floor(random() * CHARTER_LINES);
@@ -108,9 +120,163 @@ function charterEdit(office: SimulatedOffice, random: () => number, step: number
   return {
     type: EVENT_TYPES.fileWritten,
     actor: 'board',
-    payload: { path: 'charter.md', content: lines.join('\n'), base, resolves },
+    payload: { path, content: lines.join('\n'), base, resolves },
   };
 }
+
+function pageDraft(fields: Record<string, JsonValue>, actor: Actor = 'board'): EventDraft {
+  return {
+    type: EVENT_TYPES.wikiPageWritten,
+    actor,
+    payload: {
+      page: PAGE,
+      base: null,
+      path: 'wiki/faq/releases.md',
+      title: 'Releases',
+      kind: 'faq',
+      department: null,
+      acl: null,
+      body: Array.from({ length: PARAGRAPHS }, (_, i) => `Paragraph ${i}.`).join('\n\n'),
+      sources: [],
+      resolves: [],
+      ...fields,
+    },
+  };
+}
+
+/**
+ * The page as one office sees it is revised there, by the CKO if it works from that office, and
+ * otherwise by the Board: a paragraph changes, and sometimes the title, so revisions made apart
+ * merge or conflict (ADR-0032).
+ */
+function pageEdit(office: SimulatedOffice, random: () => number, step: number): EventDraft | null {
+  const { knowledge, org } = office.runner.state;
+  const page = knowledge.pages[PAGE];
+  if (!page || page.status === 'archived') return null;
+  const here = org.agents[CKO]?.homeOffice === office.keys.officeId;
+  const paragraphs = page.body.split('\n\n');
+  const n = Math.floor(random() * paragraphs.length);
+  paragraphs[n] = `Paragraph ${n} by ${office.name} at ${step}.`;
+  const retitle = random() < 0.08;
+  return pageDraft(
+    {
+      base: page.revision,
+      baseHash: page.snapshot,
+      path: page.path,
+      title: retitle ? `Releases, as ${office.name} has it` : page.title,
+      body: paragraphs.join('\n\n'),
+    },
+    here && random() < 0.5 ? (CKO as Actor) : 'board',
+  );
+}
+
+/**
+ * One office settles an open conflict it can see: its owner, in a wake that shows it what waits
+ * for it, if the owner works from there, or the Board resolves it against what the office has as
+ * present, keeping either side or writing the two together; or the owner hands it to the Board.
+ * Owners that moved meanwhile, and resolutions that went stale, are rejected the same way
+ * everywhere.
+ */
+function settle(office: SimulatedOffice, random: () => number, step: number): EventDraft[] {
+  const draft = settlement(office, random, step);
+  if (!draft || draft.actor === 'board') return draft ? [draft] : [];
+  const item = (draft.payload as { conflict: string }).conflict;
+  return inWake(office, draft.actor, item, [draft]);
+}
+
+function settlement(
+  office: SimulatedOffice,
+  random: () => number,
+  step: number,
+): EventDraft | null {
+  const state = office.runner.state;
+  const ownerHere = (found: OpenConflict) => {
+    const owner = conflictOwner(state.org, found);
+    return owner !== null && state.org.agents[owner]?.homeOffice === office.keys.officeId
+      ? (owner as Actor)
+      : null;
+  };
+  const open = openConflicts(state);
+  const mine = open.filter((found) => ownerHere(found) !== null);
+  const byOwner = mine.length > 0 && random() < 0.85;
+  const pool = byOwner ? mine : open;
+  const found = pool[Math.floor(random() * pool.length)];
+  if (!found) return null;
+  const actor: Actor = (byOwner && ownerHere(found)) || 'board';
+  const conflict = found.conflict.change;
+  if (actor !== 'board' && found.conflict.escalated === null && random() < 0.35) {
+    return {
+      type: EVENT_TYPES.conflictEscalated,
+      actor,
+      payload: { conflict, reason: 'The Board should decide' },
+    };
+  }
+  const keeps = actor === 'board' || found.kind === 'page' ? 3 : 2;
+  const keep = (['current', 'proposed', 'merged'] as const)[Math.floor(random() * keeps)];
+  const merged =
+    found.kind === 'page'
+      ? `Put together at ${office.name} at ${step}.`
+      : `merged at ${office.name} at ${step}\n`;
+  return {
+    type: EVENT_TYPES.conflictResolved,
+    actor,
+    payload: {
+      conflict,
+      against: conflictPresent(state, found),
+      keep: keep ?? 'current',
+      ...(keep === 'merged' ? { content: merged } : {}),
+      reason: `Settled at ${office.name}`,
+    },
+  };
+}
+
+let wakes = 0;
+
+/** A wake of `agent` for a conflict that shows it what waits for it, around what it does. */
+function inWake(
+  office: SimulatedOffice,
+  agent: Actor,
+  item: string,
+  drafts: EventDraft[],
+): EventDraft[] {
+  const notices = conflictNoticesFor(office.runner.state, agent);
+  const wake = `wak_${String(wakes++).padStart(26, '0')}`;
+  return [
+    {
+      type: EVENT_TYPES.agentWoke,
+      actor: agent,
+      payload: { wake, trigger: { kind: 'conflict', message: null, item } },
+    },
+    ...drafts,
+    {
+      type: EVENT_TYPES.agentSlept,
+      actor: agent,
+      payload: {
+        wake,
+        outcome: 'completed',
+        modelCalls: 1,
+        inputTokens: 10,
+        outputTokens: 1,
+        read: [],
+        error: null,
+        conflicts: notices.map((n) => ({ conflict: n.conflict, present: n.present })),
+      },
+    },
+  ];
+}
+
+/** An owner that works from this office is woken and shown the conflicts that wait for it. */
+function show(office: SimulatedOffice): EventDraft[] | null {
+  for (const agent of [CEO, CKO]) {
+    if (office.runner.state.org.agents[agent]?.homeOffice !== office.keys.officeId) continue;
+    const [first] = conflictNoticesFor(office.runner.state, agent);
+    if (first) return inWake(office, agent as Actor, first.conflict, []);
+  }
+  return null;
+}
+
+/** What each owner waits to be shown, which offices holding the same entries agree on. */
+const notices = (state: CompanyModel) => AGENTS.map((agent) => conflictNoticesFor(state, agent));
 
 async function expectConverged(network: SimulatedNetwork): Promise<void> {
   const orders = await Promise.all(
@@ -120,6 +286,7 @@ async function expectConverged(network: SimulatedNetwork): Promise<void> {
   for (const office of network.offices) {
     expect(orders[office.index]).toEqual(orders[0]);
     expect(states[office.index]).toEqual(states[0]);
+    expect(notices(office.runner.state)).toEqual(notices(network.office(0).runner.state));
     expect(office.ledger.pendingCount).toBe(0);
   }
   // Incremental updates with rewinds must match a fold from scratch.
@@ -142,39 +309,59 @@ describe('mesh convergence (simulated)', () => {
   let voidedByBoards = 0;
   let failovers = 0;
   let staleMoves = 0;
+  let pageMerges = 0;
+  let pageConflicts = 0;
+  let resolutions = 0;
+  let byOwners = 0;
+  let staleResolutions = 0;
+  let escalations = 0;
+  let shown = 0;
 
   it.each(Array.from({ length: 24 }, (_, i) => i + 1))(
     'seed %i: any delivery order, loss, duplication, interruption, partition, skew, revocation, Board key, fork and move converges',
     async (seed) => {
       const network = await SimulatedNetwork.create({ offices: 3, seed, skewMs: [0, 1500, -2000] });
       await network.append(0, hires(network));
+      await network.append(0, pageDraft({}));
       await network.syncAll();
       const random = network.random;
       const backups = new Map<number, SignedEvent[]>();
-      for (let step = 0; step < 80; step++) {
+      for (let step = 0; step < 100; step++) {
         const roll = random();
         const index = Math.floor(random() * network.offices.length);
-        if (roll < 0.35) {
-          network.office(index).clock.advance(Math.floor(random() * 40));
+        const at = network.office(index);
+        if (roll < 0.18) {
+          at.clock.advance(Math.floor(random() * 40));
           const count = 1 + Math.floor(random() * 3);
           await network.append(
             index,
             Array.from({ length: count }, (_, n) => noted(n)),
           );
+        } else if (roll < 0.31) {
+          at.clock.advance(Math.floor(random() * 40));
+          await network.append(index, fileEdit(at, random, step));
+        } else if (roll < 0.41) {
+          at.clock.advance(Math.floor(random() * 40));
+          const edit = pageEdit(at, random, step);
+          if (edit) await network.append(index, edit);
         } else if (roll < 0.5) {
-          network.office(index).clock.advance(Math.floor(random() * 40));
-          await network.append(index, charterEdit(network.office(index), random, step));
+          at.clock.advance(Math.floor(random() * 40));
+          const settled = settle(at, random, step);
+          if (settled.length > 0) await network.append(index, settled);
         } else if (roll < 0.53) {
+          const wake = show(at);
+          if (wake) await network.append(index, wake);
+        } else if (roll < 0.56) {
           const autonomy = AUTONOMY_LEVELS[Math.floor(random() * AUTONOMY_LEVELS.length)];
           await network.append(index, {
             type: EVENT_TYPES.autonomyChanged,
             actor: 'board',
             payload: { autonomy: autonomy ?? 'balanced' },
           });
-        } else if (roll < 0.56) {
+        } else if (roll < 0.59) {
           if (random() < 0.5) network.partition([0], [1, 2]);
           else network.heal();
-        } else if (roll < 0.575) {
+        } else if (roll < 0.605) {
           // Any Board device may revoke another office or its Board key, so revocations race,
           // backdate and void each other.
           const target = network.office((index + 1 + Math.floor(random() * 2)) % 3);
@@ -197,7 +384,7 @@ describe('mesh convergence (simulated)', () => {
             });
             revocations++;
           }
-        } else if (roll < 0.6) {
+        } else if (roll < 0.63) {
           // A device restored from an older backup writes on beside the original: a fork.
           const [saved] = backups;
           if (saved && random() < 0.6 && network.offices.length < 6) {
@@ -206,7 +393,7 @@ describe('mesh convergence (simulated)', () => {
           } else {
             backups.set(index % 3, await network.backup(index % 3));
           }
-        } else if (roll < 0.64) {
+        } else if (roll < 0.69) {
           await moveAgent(network, index);
         } else {
           const report = await network.gossip({
@@ -251,6 +438,25 @@ describe('mesh convergence (simulated)', () => {
           !rejected.some((r) => r.id === e.id),
       ).length;
       staleMoves += rejected.filter((r) => r.reason.includes('no longer works from')).length;
+      const { knowledge, conflictsShown } = network.office(0).runner.state;
+      const written = new Map(events.map((e) => [e.id, e]));
+      pageMerges += (knowledge.pages[PAGE]?.revisions ?? []).filter((r) => {
+        const event = written.get(r.entry);
+        const body = (event?.payload as { body?: unknown } | undefined)?.body;
+        return (
+          event?.type === EVENT_TYPES.wikiPageWritten &&
+          knowledge.snapshots[r.snapshot]?.body !== body
+        );
+      }).length;
+      pageConflicts += knowledge.conflicts.length + knowledge.resolved.length;
+      const settled = [...files.resolved, ...knowledge.resolved];
+      resolutions += settled.length;
+      byOwners += settled.filter((r) => r.by !== 'board').length;
+      staleResolutions += rejected.filter((r) => r.reason.includes('changed since')).length;
+      escalations += events.filter(
+        (e) => e.type === EVENT_TYPES.conflictEscalated && !rejected.some((r) => r.id === e.id),
+      ).length;
+      shown += Object.keys(conflictsShown).length;
     },
   );
 
@@ -271,6 +477,16 @@ describe('mesh convergence (simulated)', () => {
   it('exercised concurrent file changes that merged and that conflicted', () => {
     expect(merges).toBeGreaterThan(0);
     expect(conflicts).toBeGreaterThan(0);
+  });
+
+  it('exercised page revisions that merged and conflicted, and conflicts settled every way', () => {
+    expect(pageMerges).toBeGreaterThan(0);
+    expect(pageConflicts).toBeGreaterThan(0);
+    expect(resolutions).toBeGreaterThan(0);
+    expect(byOwners).toBeGreaterThan(0);
+    expect(staleResolutions).toBeGreaterThan(0);
+    expect(escalations).toBeGreaterThan(0);
+    expect(shown).toBeGreaterThan(0);
   });
 
   it('keeps working while partitioned and merges on reconnect', async () => {
@@ -298,6 +514,66 @@ describe('mesh convergence (simulated)', () => {
     await expectConverged(network);
     // Concurrent changes resolve the same way everywhere: the later one in global order wins.
     expect(network.office(0).runner.state.company?.autonomy).toBe('autonomous');
+  });
+
+  it('resolves a conflict once, the same way at every office', async () => {
+    const network = await SimulatedNetwork.create({ offices: 3, seed: 5 });
+    await network.append(0, pageDraft({}));
+    await network.syncAll();
+    // Two offices apart change the same paragraph, so one revision is kept as a conflict.
+    network.partition([0], [1, 2]);
+    for (const index of [0, 1]) {
+      const page = network.office(index).runner.state.knowledge.pages[PAGE];
+      network.office(index).clock.advance(10 * (index + 1));
+      await network.append(
+        index,
+        pageDraft({
+          base: page?.revision ?? null,
+          baseHash: page?.snapshot ?? null,
+          body: (page?.body ?? '').replace('Paragraph 0.', `Paragraph 0, by ${index}.`),
+        }),
+      );
+    }
+    network.heal();
+    await network.syncAll();
+    const [found] = network.office(0).runner.state.knowledge.conflicts;
+    if (!found) throw new Error('No conflict');
+
+    // Apart again, two offices resolve it, and a third names a conflict nobody found.
+    network.partition([0], [1, 2]);
+    const resolve = (conflict: string, keep: 'current' | 'proposed'): EventDraft => ({
+      type: EVENT_TYPES.conflictResolved,
+      actor: 'board',
+      payload: { conflict, against: found.current, keep, reason: 'Settled' },
+    });
+    network.office(0).clock.advance(10);
+    const [first] = await network.append(0, resolve(found.change, 'current'));
+    network.office(1).clock.advance(20);
+    const [second] = await network.append(1, resolve(found.change, 'proposed'));
+    const [unknown] = await network.append(2, resolve('d'.repeat(64), 'current'));
+    network.heal();
+    await network.syncAll();
+    await expectConverged(network);
+    const state = network.office(0).runner.state;
+    expect(state.knowledge.resolved).toEqual([
+      expect.objectContaining({ entry: first?.id, keep: 'current' }),
+    ]);
+    expect(state.rejected.map((r) => [r.id, r.reason])).toEqual([
+      [unknown?.id, 'There is no open conflict dddddddddddd'],
+      [second?.id, `Conflict ${found.change.slice(0, 12)} was resolved already`],
+    ]);
+
+    // Had the others taken effect, the invariant check would say so.
+    const office = network.office(0);
+    const broken = {
+      offices: [{ ...office, runner: { state: { ...state, rejected: [] } } }],
+    } as unknown as SimulatedNetwork;
+    const where = (event: SignedEvent | undefined) =>
+      `office-1: conflict.resolved ${event?.id.slice(0, 12)} from ${event?.office.slice(0, 12)}`;
+    expect(await meshViolations(broken)).toEqual([
+      `${where(unknown)} resolved a conflict before the entry that lost`,
+      `${where(second)} resolved a conflict that was resolved already`,
+    ]);
   });
 
   it('rejects a revoked office’s later writes identically everywhere', async () => {

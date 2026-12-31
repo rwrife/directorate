@@ -509,6 +509,7 @@ A mesh is only trustworthy if its failure modes are testable offline, so the tes
   8. In a company with Board keys, the Board's entries are applied only with a valid signature by a Board key enrolled for their office, and never beyond that key's revocation frontier. In a company that adopted Board keys, an unsigned one may be applied if it is in the adoption's causal past and not excluded.
   9. No entry is applied with a floor raise in its causal past above the protocol its author last advertised before it, except `office.advertised`.
   10. Every move by the Overseer takes an agent from the office it worked from at that point in fold order, and that office was reported away (`office.away`) before it, or was revoked or retired.
+  11. A conflict is resolved at most once, and never before the entry that lost, in fold order.
 - **Record/replay** of real model calls still applies, so mesh scenarios run offline in CI.
 
 ## 17. Open questions
