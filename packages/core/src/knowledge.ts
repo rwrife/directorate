@@ -68,6 +68,14 @@ export interface PageRecord {
   readonly updatedAt: number;
   /** When it was last written or confirmed current, for staleness. */
   readonly reviewedAt: number;
+  /** The entry that last changed it (a write, review, archive or stale mark), and who wrote it. */
+  readonly lastChange: PageChange;
+}
+
+export interface PageChange {
+  readonly entry: string;
+  readonly by: Actor;
+  readonly at: number;
 }
 
 export type CandidateStatus = 'pending' | 'promoted' | 'rejected';
@@ -543,6 +551,12 @@ const append = (list: readonly string[], items: readonly string[]) => [
   ...items.filter((i) => !list.includes(i)),
 ];
 
+const changeOf = (event: SignedEvent): PageChange => ({
+  entry: event.id,
+  by: event.actor,
+  at: event.ts,
+});
+
 function writePage(view: KnowledgeView, event: SignedEvent): KnowledgeResult {
   const { org, knowledge: state } = view;
   const parsed = parsePayload(wikiPageWrittenPayloadSchema, event.payload);
@@ -610,6 +624,7 @@ function writePage(view: KnowledgeView, event: SignedEvent): KnowledgeResult {
     createdAt: existing?.createdAt ?? event.ts,
     updatedAt: event.ts,
     reviewedAt: event.ts,
+    lastChange: changeOf(event),
   };
   const candidates = { ...state.candidates };
   for (const id of p.resolves) {
@@ -658,12 +673,19 @@ function reviewPage(view: KnowledgeView, event: SignedEvent): KnowledgeResult {
       supersededBy: null,
       reviewedAt: event.ts,
       updatedAt: event.ts,
+      lastChange: changeOf(event),
     };
   } else {
     const by = state.pages[p.supersededBy as string];
     if (!by || by.status === 'archived') return { reject: `There is no page ${p.supersededBy}` };
     if (by.id === page.id) return { reject: 'A page cannot supersede itself' };
-    next = { ...page, status: 'superseded', supersededBy: by.id, updatedAt: event.ts };
+    next = {
+      ...page,
+      status: 'superseded',
+      supersededBy: by.id,
+      updatedAt: event.ts,
+      lastChange: changeOf(event),
+    };
   }
   return forget(
     { ...state, pages: { ...state.pages, [page.id]: next } },
@@ -679,7 +701,12 @@ function archivePage(view: KnowledgeView, event: SignedEvent): KnowledgeResult {
   const page = curatedPage(view, event, parsed.value.page);
   if ('reject' in page) return page;
   if (parsed.value.revision !== page.revision) return state;
-  const next: PageRecord = { ...page, status: 'archived', updatedAt: event.ts };
+  const next: PageRecord = {
+    ...page,
+    status: 'archived',
+    updatedAt: event.ts,
+    lastChange: changeOf(event),
+  };
   return forget(
     { ...state, pages: { ...state.pages, [page.id]: next } },
     [page.id],
@@ -822,7 +849,10 @@ function markStale(view: KnowledgeView, event: SignedEvent): KnowledgeResult {
     if (page.status !== 'published' || page.revision !== revision) continue;
     next = {
       ...next,
-      pages: { ...next.pages, [id]: { ...page, status: 'stale', updatedAt: event.ts } },
+      pages: {
+        ...next.pages,
+        [id]: { ...page, status: 'stale', updatedAt: event.ts, lastChange: changeOf(event) },
+      },
     };
     next = notifyCurator(next, event, id, 'page_stale');
   }

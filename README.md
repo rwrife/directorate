@@ -123,7 +123,7 @@ node apps/cli/dist/main.js events acme-studio --follow     # Ctrl+C to stop
 node apps/cli/dist/main.js daemon stop
 ```
 
-State lives in `~/.directorate` (or `$DIRECTORATE_HOME`); add `--home <dir>` to any command to use a throwaway folder instead. Each company is a folder of plain files under `companies/<slug>/`, with its ledger in `.directorate/state.db`. Run `node apps/cli/dist/main.js --help` for every command, and add `--json` for machine-readable output. To post to a channel, quote it (`"#engineering"`): an unquoted `#` starts a comment in bash, and `@` splats variables in PowerShell, which is why the examples use bare handles.
+State lives in `~/.directorate` (or `$DIRECTORATE_HOME`); add `--home <dir>` to any command to use a throwaway folder instead. Each company is a folder of plain files under `companies/<slug>/`, with its ledger in `.directorate/state.db`. Its wiki pages are Markdown files in `wiki/`: edit one in your editor and the change is recorded as the Board's the next time the daemon starts. Run `node apps/cli/dist/main.js --help` for every command, and add `--json` for machine-readable output. To post to a channel, quote it (`"#engineering"`): an unquoted `#` starts a comment in bash, and `@` splats variables in PowerShell, which is why the examples use bare handles.
 
 The daemon listens only on `127.0.0.1` (port 7357 by default) and requires a bearer token, which it writes to `daemon.json` in the home folder for the CLI to find.
 

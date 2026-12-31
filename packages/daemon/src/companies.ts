@@ -41,6 +41,7 @@ import type { Logger } from './logger.js';
 import type { Office } from './office.js';
 import { companyPaths } from './paths.js';
 import { readTree, type TemplateLibrary } from './templates.js';
+import { WikiMirror } from './wiki-mirror.js';
 
 /** A company this daemon serves: its repo, its ledger replica and its projections. */
 export interface HostedCompany {
@@ -56,6 +57,8 @@ export interface HostedCompany {
   readonly scheduler: Scheduler;
   /** Searches the company's knowledge (ADR-0026); derived, in memory, rebuilt on open. */
   readonly search: KnowledgeSearch;
+  /** Mirrors pages into the repo's `wiki/` folder and records edits made there (ADR-0026). */
+  readonly wiki: WikiMirror;
   definition: CompanyDefinition;
   /** The company repo's current commit; null if it is not versioned or has no commits. */
   head: string | null;
@@ -182,6 +185,8 @@ export class CompanyService {
           `Create ${request.name} from the ${instance.value.template.id} template`,
           founded.genesis.id,
         );
+        company.wiki.start();
+        await company.wiki.reconcile();
         this.#options.logger.info('Company created', {
           slug,
           company: company.id,
@@ -193,6 +198,7 @@ export class CompanyService {
         const hosted = this.#companies.get(slug);
         if (hosted) {
           await hosted.scheduler.stop();
+          await hosted.wiki.close();
           hosted.unfollow();
           hosted.search.close();
           this.#companies.delete(slug);
@@ -231,12 +237,16 @@ export class CompanyService {
     return { company, events };
   }
 
-  /** Commits the company repo's pending changes, if it is versioned. Failures are logged, not thrown. */
+  /**
+   * Commits the company repo's pending changes, or only `paths`, if it is versioned. Failures are
+   * logged, not thrown.
+   */
   async #commit(
     company: HostedCompany,
     message: string,
     event?: string,
     author: GitIdentity = BOARD_IDENTITY,
+    paths?: readonly string[],
   ): Promise<void> {
     const git = this.#options.git;
     if (!git) return;
@@ -245,6 +255,7 @@ export class CompanyService {
       const head = await git.commitAll(company.dir, {
         message,
         author,
+        ...(paths ? { paths } : {}),
         trailers: {
           ...(event ? { 'Directorate-Event': event } : {}),
           'Directorate-Office': this.#options.office.keys.officeId,
@@ -262,6 +273,7 @@ export class CompanyService {
   async close(): Promise<void> {
     for (const company of this.#companies.values()) {
       await company.scheduler.stop();
+      await company.wiki.close();
       company.unfollow();
       await company.runner.idle();
       company.search.close();
@@ -289,10 +301,13 @@ export class CompanyService {
       });
       company = await this.#host(slug, paths.dir, store, opened, definition.value);
       await this.#seedOrg(company);
+      company.wiki.start();
+      await company.wiki.reconcile();
       await company.scheduler.start();
     } catch (error) {
       if (company) {
         await company.scheduler.stop();
+        await company.wiki.close();
         company.unfollow();
         await company.runner.idle();
         company.search.close();
@@ -382,6 +397,21 @@ export class CompanyService {
       onError: (error) =>
         logger.error('Scheduling agents failed', { slug, error: (error as Error).message }),
     });
+    const git = this.#options.git;
+    const wiki = new WikiMirror({
+      slug,
+      dir,
+      stateDir: companyPaths(this.#options.companiesDir, slug).stateDir,
+      ledger: opened.ledger,
+      runner,
+      logger,
+      ...(git
+        ? {
+            commit: (paths, message, author, event) =>
+              this.#commit(company, message, event, author, paths),
+          }
+        : {}),
+    });
     const company: HostedCompany = {
       id: opened.company,
       slug,
@@ -393,8 +423,9 @@ export class CompanyService {
       unfollow,
       scheduler,
       search: new KnowledgeSearch(new SqliteTextIndex(), { now: () => clock.now() }),
+      wiki,
       definition,
-      head: (await this.#options.git?.head(dir)) ?? null,
+      head: (await git?.head(dir)) ?? null,
     };
     this.#companies.set(slug, company);
     return company;

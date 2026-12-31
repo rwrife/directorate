@@ -125,6 +125,7 @@ describe('wiki pages', () => {
     expect(await write(agents.cko, EVENT_TYPES.wikiPageWritten, second)).toBeUndefined();
     const updated = (await knowledge()).pages[first.id];
     expect(updated).toMatchObject({ version: 2, body: 'Fridays at noon.' });
+    expect(updated?.lastChange).toMatchObject({ entry: updated?.revision, by: agents.cko });
     expect(updated?.revisions.map((r) => r.version)).toEqual([1, 2]);
 
     // A write on the old revision is refused, as are changes to the path or kind.
