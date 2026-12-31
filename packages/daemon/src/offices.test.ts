@@ -2,7 +2,13 @@ import { cp, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { type AddressInfo, connect, createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { type BoxKeys, conflictNoticesFor, draftHire, openMeshMessage } from '@directorate/core';
+import {
+  type BoxKeys,
+  conflictNoticesFor,
+  draftHire,
+  draftMessage,
+  openMeshMessage,
+} from '@directorate/core';
 import {
   type Actor,
   type BudgetView,
@@ -1280,5 +1286,108 @@ describe('budgets between offices', () => {
 
     await sync(desk);
     expect((await budget(desk)).scopes[0]?.apart).toBeNull();
+  });
+
+  /** Waits until an office has nothing running or queued and writes nothing more. */
+  async function settle(office: Office): Promise<void> {
+    let held = -1;
+    for (;;) {
+      await company(office).scheduler.idle();
+      await company(office).runner.idle();
+      const now = (await company(office).store.readSince(0, 100_000)).length;
+      if (now === held) return;
+      held = now;
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+  }
+
+  /** An agent messages another, as from a wake, which wakes the other on its budgets. */
+  async function say(office: Office, from: string, to: string, body: string, hops: number) {
+    const { org, messaging } = company(office).runner.state;
+    const author = org.handles[from] as Actor;
+    const drafted = draftMessage(org, messaging, { author, to, body, hops });
+    if (!drafted.ok) throw new Error(drafted.reason);
+    await company(office).ledger.append(drafted.draft);
+  }
+
+  /** The wakes an office ran for its agents. */
+  async function wokeAt(office: Office): Promise<string[]> {
+    await company(office).runner.idle();
+    const { org } = company(office).runner.state;
+    return (await company(office).store.readSince(0, 100_000))
+      .map((s) => s.event)
+      .filter(
+        (e) => e.type === EVENT_TYPES.agentWoke && e.office === office.daemon.office.keys.officeId,
+      )
+      .map((e) => org.agents[e.actor]?.handle ?? e.actor);
+  }
+
+  it('stop each office at its share of a small budget while apart, and let the one with work left go on once back', {
+    timeout: 120_000,
+  }, async () => {
+    const desk = await open('Desk', { agents: true });
+    const laptop = await open('Laptop', { agents: true });
+    await api(desk, '/companies', { name: 'Acme' });
+    await pair(desk, laptop);
+    // The CFO would be woken, whatever the budgets say, when spend crosses a threshold.
+    await api(desk, '/companies/acme/agents/cfo/pause', { reason: 'Not needed here' });
+    for (const agent of ['cto', 'eng-head', 'qa-head', 'docs-head', 'research-head']) {
+      await api(desk, `/companies/acme/agents/${agent}/move`, { office: 'Laptop' });
+    }
+    const cap = 110_000;
+    await api(desk, '/companies/acme/budget', { scope: 'company', tokens: cap, pauseAt: 0.9 });
+    await converge([desk, laptop]);
+    const pausesAt = Math.floor(cap * 0.9);
+    const { agents } = company(desk).runner.state.org;
+    const active = Object.values(agents).filter((a) => a.status === 'active');
+    const laptopId = laptop.daemon.office.keys.officeId;
+    expect(active.filter((a) => a.homeOffice === laptopId)).toHaveLength(5);
+    expect(active).toHaveLength(11);
+
+    // Apart for ten minutes, the desk's CEO and CISO talk until the desk has spent its six
+    // elevenths; at the laptop, the CTO's thanks to the head of engineering, at the hop limit,
+    // wakes it once.
+    desk.link.cut();
+    laptop.link.cut();
+    ahead += 10 * 60_000;
+    await say(desk, 'ceo', '@ciso', 'Can you review the access rules for the release?', 1);
+    await say(laptop, 'cto', '@eng-head', 'Thanks for fixing the build.', 5);
+    await Promise.all([settle(desk), settle(laptop)]);
+
+    const atDesk = (await budget(desk)).scopes[0]?.apart;
+    const atLaptop = (await budget(laptop)).scopes[0]?.apart;
+    expect(atDesk).toMatchObject({ from: ['Laptop'], share: Math.floor((6 * pausesAt) / 11) });
+    expect(atLaptop).toMatchObject({ from: ['Desk'], share: Math.floor((5 * pausesAt) / 11) });
+    // A wake starts only with context_tokens of the share left, and stops before a call that
+    // would go past it; only the last reply can.
+    const contextTokens = 12_000;
+    expect(atDesk?.left).toBeLessThan(contextTokens);
+    expect(atDesk?.spent).toBeLessThanOrEqual((atDesk?.share ?? 0) + 500);
+    expect(await wokeAt(laptop)).toEqual(['eng-head']);
+    expect(atLaptop?.left).toBeGreaterThanOrEqual(contextTokens);
+    const apart = await wokeAt(desk);
+    expect(apart.length).toBeGreaterThan(0);
+    expect(apart.length).toBeLessThan(5);
+
+    // Back in touch, the desk spends what the laptop left, as far as the company's budget goes.
+    desk.link.heal();
+    laptop.link.heal();
+    await converge([desk, laptop]);
+    await vi.waitFor(
+      async () => expect((await wokeAt(desk)).length).toBeGreaterThan(apart.length),
+      {
+        timeout: 30_000,
+        interval: 250,
+      },
+    );
+    await settle(desk);
+    await converge([desk, laptop]);
+    const together = (await budget(desk)).scopes[0];
+    expect(together?.apart).toBeNull();
+    expect(together?.spent).toBeLessThanOrEqual(pausesAt + 500);
+    expect(together?.spent).toBeLessThan(cap);
+    for (const office of [desk, laptop]) {
+      expect(company(office).runner.state.rejected).toEqual([]);
+    }
   });
 });
