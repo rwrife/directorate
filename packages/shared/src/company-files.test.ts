@@ -45,13 +45,21 @@ describe('runtimeLimits', () => {
     expect(validate(companyDefaultsSchema, { ...base, runtime: { typo: 1 } }).ok).toBe(false);
   });
 
-  it('reads how long questions wait before they are passed on', () => {
+  it('reads how long questions wait, and when the curator reviews candidates and pages', () => {
     const settings = (knowledge?: unknown) => {
       const config = validate(companyDefaultsSchema, { ...base, knowledge });
       return config.ok ? knowledgeSettings(config.value) : config.reason;
     };
-    expect(settings()).toEqual({ answerMinutes: 60 });
-    expect(settings({ answer_minutes: 15 })).toEqual({ answerMinutes: 15 });
+    expect(settings()).toEqual({
+      answerMinutes: 60,
+      reviewBatch: 5,
+      reviewHours: 24,
+      staleDays: 90,
+    });
+    expect(
+      settings({ answer_minutes: 15, review_batch: 2, review_hours: 6, stale_days: 30 }),
+    ).toEqual({ answerMinutes: 15, reviewBatch: 2, reviewHours: 6, staleDays: 30 });
+    expect(settings({ review_batch: 11 })).toMatch(/knowledge\.review_batch/);
     expect(settings({ answer_minutes: 0 })).toMatch(/knowledge\.answer_minutes/);
     expect(settings({ answer_minutes: 1.5 })).toMatch(/knowledge\.answer_minutes/);
     expect(settings({ typo: 1 })).toMatch(/knowledge/);

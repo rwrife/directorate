@@ -14,6 +14,7 @@ import {
   type Actor,
   DEFAULT_RUNTIME_LIMITS,
   EVENT_TYPES,
+  type EventDraft,
   type JsonValue,
   newId,
   type RuntimeLimits,
@@ -99,13 +100,16 @@ async function setup(
     limits?: Partial<RuntimeLimits>;
     automatic?: boolean;
     tools?: string[];
-    answerMinutes?: number;
+    /** Settings for company.yaml's knowledge block. */
+    knowledge?: Record<string, number>;
   } = {},
 ) {
   const files = withTools(miniTemplateFiles(), options.tools ?? ['message.send']);
-  if (options.answerMinutes !== undefined) {
-    const yaml = files.get('company.yaml') as string;
-    files.set('company.yaml', `${yaml}knowledge:\n  answer_minutes: ${options.answerMinutes}\n`);
+  if (options.knowledge) {
+    const settings = Object.entries(options.knowledge).map(
+      ([key, value]) => `  ${key}: ${value}\n`,
+    );
+    files.set('company.yaml', `${files.get('company.yaml')}knowledge:\n${settings.join('')}`);
   }
   const test = await foundTestCompany({ files });
   const { handles } = (await test.model()).org;
@@ -462,7 +466,7 @@ describe('the scheduler', () => {
 
   it('passes on questions nobody answers in time, waking whoever gets them', async () => {
     const { test, ids, provider, scheduler } = await setup({
-      answerMinutes: 30,
+      knowledge: { answer_minutes: 30 },
       tools: ['message.send', 'knowledge.answer'],
     });
     await scheduler.start();
@@ -494,12 +498,97 @@ describe('the scheduler', () => {
     expect((await test.model()).rejected).toEqual([]);
   });
 
+  it('asks the curator to review candidates and marks stale pages when due, waking it', async () => {
+    const { test, ids, provider, scheduler } = await setup({
+      knowledge: { review_batch: 2, stale_days: 30 },
+      tools: ['message.send', 'wiki.read', 'wiki.write', 'knowledge.reject', 'wiki.review'],
+    });
+    await scheduler.start();
+    const write = async (draft: EventDraft) => {
+      const rejected = await appendChecked(test, draft);
+      if (rejected) throw new Error(`${draft.type} was rejected: ${rejected}`);
+    };
+    const page = newId('pag', seededIds(51));
+    await write({
+      type: EVENT_TYPES.wikiPageWritten,
+      actor: 'board',
+      payload: {
+        page,
+        base: null,
+        path: 'wiki/faq/release-days.md',
+        title: 'Release days',
+        kind: 'faq',
+        department: null,
+        acl: null,
+        body: 'Fridays.',
+        sources: [],
+        resolves: [],
+      },
+    });
+    const candidates: string[] = [];
+    for (const seed of [52, 53]) {
+      test.clock.advance(1000);
+      const candidate = newId('kcd', seededIds(seed));
+      candidates.push(candidate);
+      await write({
+        type: EVENT_TYPES.knowledgeCandidateProposed,
+        actor: ids.dev as Actor,
+        payload: {
+          candidate,
+          page: null,
+          base: null,
+          title: 'Release timing',
+          kind: 'faq',
+          department: null,
+          acl: null,
+          body: 'Fridays at noon.',
+          sources: [],
+        },
+      });
+    }
+    await scheduler.idle();
+    expect(await wokeFor(test, ids.ceo)).toEqual([]);
+
+    // Two candidates make a batch for the curator: the CEO, as there is no CKO.
+    const [requested] = await scheduler.checkWork();
+    expect(requested).toMatchObject({
+      type: EVENT_TYPES.knowledgeReviewRequested,
+      payload: { curator: ids.ceo, candidates },
+    });
+    await scheduler.idle();
+    expect(await wokeFor(test, ids.ceo)).toEqual([
+      { kind: 'knowledge', message: null, item: candidates[0] },
+    ]);
+    expect(provider.requests.at(-1)?.messages[1]?.content).toMatch(
+      /^You were woken as the curator: 2 candidates to review \(/,
+    );
+
+    test.clock.advance(30 * 86_400_000);
+    const [marked] = await scheduler.checkWork();
+    expect(marked).toMatchObject({
+      type: EVENT_TYPES.knowledgeMarkedStale,
+      payload: { curator: ids.ceo, pages: [{ page }] },
+    });
+    await scheduler.idle();
+    expect((await wokeFor(test, ids.ceo)).at(-1)).toEqual({
+      kind: 'knowledge',
+      message: null,
+      item: page,
+    });
+    // The candidates were shown already; only the stale page is new.
+    expect(provider.requests.at(-1)?.messages[1]?.content).toMatch(
+      /^You were woken as the curator: 1 stale page \(/,
+    );
+    expect(await scheduler.checkWork()).toEqual([]);
+    expect((await test.model()).rejected).toEqual([]);
+  });
+
   it('carries a goal from the Board to closed as each agent does its work', async () => {
     const call = (name: string, args: Record<string, JsonValue>): Answer => ({
       toolCalls: [{ id: 'call_1', name, arguments: args }],
     });
     const dod = ['It is done'];
-    const { test, ids, scheduler } = await setup({
+    const { test, ids, provider, scheduler } = await setup({
       tools: [
         'message.send',
         'goal.plan',
@@ -550,9 +639,16 @@ describe('the scheduler', () => {
     expect(goal?.status).toBe('closed');
     expect(initiative).toMatchObject({ status: 'closed', createdBy: ids.ceo, owner: ids.head });
     expect(task).toMatchObject({ status: 'done', createdBy: ids.head, assignee: ids.dev });
-    // The CEO planned, audited the initiative, then audited the goal its audit had finished.
+    // The CEO planned, audited the initiative, then audited the goal its audit had finished;
+    // then, as the curator, it was woken to write the closed goal up.
     const kinds = async (agent: string) => (await wokeFor(test, agent)).map((t) => t.kind);
-    expect(await kinds(ids.ceo)).toEqual(['work', 'work', 'work']);
+    expect(await kinds(ids.ceo)).toEqual(['work', 'work', 'work', 'knowledge']);
+    const curation = provider.requests.at(-1)?.messages[1]?.content ?? '';
+    expect(curation).toMatch(/^You were woken as the curator: 1 closed goal to write up \(/);
+    expect(curation).toContain(`<goal id="${goal?.id}"`);
+    expect(curation).toContain(`Work: ${initiative?.id}, ${task?.id}`);
+    expect(curation).toContain('You do not have wiki.write; leave what needs it for the Board.');
+    expect(model.knowledge.curation).toEqual([]);
     expect(await kinds(ids.head)).toEqual(['work', 'work']);
     expect(await kinds(ids.dev)).toEqual(['work']);
     expect(model.work.notices).toEqual({});

@@ -7,7 +7,8 @@ import { MockProvider, type MockReplySpec, type MockRule } from './mock.js';
  * configured. Every agent answers whoever messaged it with a short scripted note; replies mention
  * no one, so they wake no one. Work wakes take the next step on the work with placeholder content
  * (see demo-work.ts), so a goal goes from plan to audit offline. Questions routed to an agent get a
- * placeholder answer, and answers wake their asker to no further effect.
+ * placeholder answer, and answers wake their asker to no further effect. The curator's wakes for
+ * candidates, stale pages and closed goals are left alone, so placeholders never reach the wiki.
  */
 
 /** The first line of a wake's user message (see the runtime's context assembly). */
@@ -19,6 +20,8 @@ const QUESTION_WAKE =
   /^You were woken because .+ (?:asked you a question|it was routed to you|it was passed on to you) \([^)]+\):$/m;
 const ANSWER_WAKE = /^You were woken because .+ answered your question \([^)]+\):$/m;
 const QUESTION_ID = /<question id="(qst_[0-9A-HJKMNP-TV-Z]{26})"/;
+/** The first line of the curator's wake about candidates, stale pages or closed goals. */
+const CURATION_WAKE = /^You were woken as the curator\b/m;
 
 export function demoReply(request: ModelRequest): MockReplySpec {
   const last = request.messages.at(-1);
@@ -26,6 +29,9 @@ export function demoReply(request: ModelRequest): MockReplySpec {
   if (last?.role !== 'user') return 'Done.';
   const agent = request.metadata?.agent ?? 'an agent';
   if (ANSWER_WAKE.test(last.content)) return 'Noted the answer.';
+  if (CURATION_WAKE.test(last.content)) {
+    return `${agent} leaves curation to a real model: the offline demo model does not edit the wiki.`;
+  }
   const question = QUESTION_WAKE.test(last.content) ? QUESTION_ID.exec(last.content)?.[1] : null;
   if (question) {
     if (!request.tools?.some((t) => t.name === 'knowledge.answer')) {

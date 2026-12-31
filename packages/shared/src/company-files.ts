@@ -69,6 +69,12 @@ export const companyDefaultsSchema = z.strictObject({
     .strictObject({
       /** Minutes an open question waits for an answer before it is passed on. */
       answer_minutes: z.int().min(1).max(10_080).optional(),
+      /** Candidates waiting before the curator is asked to review them, at most 10. */
+      review_batch: z.int().min(1).max(10).optional(),
+      /** Hours the oldest candidate may wait before the curator is asked anyway. */
+      review_hours: z.int().min(1).max(8760).optional(),
+      /** Days a published page may go without a review or a new revision before it is stale. */
+      stale_days: z.int().min(1).max(3650).optional(),
     })
     .optional(),
 });
@@ -78,13 +84,30 @@ export type CompanyDefaults = z.infer<typeof companyDefaultsSchema>;
 export interface KnowledgeSettings {
   /** Minutes an open question waits for an answer before it is passed on, and between passes. */
   readonly answerMinutes: number;
+  /** Candidates waiting before the curator is asked to review them. */
+  readonly reviewBatch: number;
+  /** Hours the oldest waiting candidate may wait before the curator is asked anyway. */
+  readonly reviewHours: number;
+  /** Days a published page may go without a review or a new revision before it is stale. */
+  readonly staleDays: number;
 }
 
-export const DEFAULT_KNOWLEDGE_SETTINGS: KnowledgeSettings = { answerMinutes: 60 };
+export const DEFAULT_KNOWLEDGE_SETTINGS: KnowledgeSettings = {
+  answerMinutes: 60,
+  reviewBatch: 5,
+  reviewHours: 24,
+  staleDays: 90,
+};
 
 export function knowledgeSettings(config: CompanyDefaults): KnowledgeSettings {
   const k = config.knowledge ?? {};
-  return { answerMinutes: k.answer_minutes ?? DEFAULT_KNOWLEDGE_SETTINGS.answerMinutes };
+  const d = DEFAULT_KNOWLEDGE_SETTINGS;
+  return {
+    answerMinutes: k.answer_minutes ?? d.answerMinutes,
+    reviewBatch: k.review_batch ?? d.reviewBatch,
+    reviewHours: k.review_hours ?? d.reviewHours,
+    staleDays: k.stale_days ?? d.staleDays,
+  };
 }
 
 /** The agent runtime's loop guards, after company overrides. */

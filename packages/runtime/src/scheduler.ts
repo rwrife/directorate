@@ -2,8 +2,11 @@ import {
   type Clock,
   type CompanyDefinition,
   type CompanyModel,
+  curatorOf,
+  dueCuration,
   dueQuestionEscalations,
   type KnowledgeSearch,
+  knowledgeNoticesFor,
   type Ledger,
   type MessageRecord,
   type ModelProvider,
@@ -34,7 +37,9 @@ import { runWake, type WakeResult, type WakeTrigger } from './wake.js';
  *
  * While agents wake by themselves, the scheduler also watches its agents' tasks (ADR-0025) and
  * questions (ADR-0026): once a minute, and whenever a review lands, it records the stalls and
- * escalations that are due.
+ * escalations that are due. If the curator works from this office, it also asks the curator to
+ * review candidates and marks stale pages when they are due; the curator wakes for those, and for
+ * closed goals to summarize, with the knowledge trigger.
  */
 
 /** Entries that can leave work notices. */
@@ -52,11 +57,15 @@ const WORK_TYPES: ReadonlySet<string> = new Set([
   EVENT_TYPES.taskEscalated,
 ]);
 
-/** Entries that can leave knowledge notices for agents. */
+/** Entries that can leave knowledge notices for agents or the curator. */
 const KNOWLEDGE_TYPES: ReadonlySet<string> = new Set([
   EVENT_TYPES.questionAsked,
   EVENT_TYPES.questionAnswered,
   EVENT_TYPES.questionEscalated,
+  EVENT_TYPES.knowledgeReviewRequested,
+  EVENT_TYPES.knowledgeMarkedStale,
+  EVENT_TYPES.workAudited,
+  EVENT_TYPES.goalSignedOff,
 ]);
 
 export interface SchedulerOptions {
@@ -136,8 +145,8 @@ export class Scheduler {
 
   /**
    * Records the stalls and escalations due now on this office's tasks, and on the questions its
-   * agents asked, and returns them. Runs once a minute and after reviews while agents wake by
-   * themselves.
+   * agents asked, and the curation due if the curator works from it, and returns them. Runs once a
+   * minute and after reviews while agents wake by themselves.
    */
   async checkWork(): Promise<SignedEvent[]> {
     let written: SignedEvent[] = [];
@@ -153,10 +162,15 @@ export class Scheduler {
     const { office, clock } = this.#options;
     const now = clock.now();
     const heartbeatMs = this.#options.limits().heartbeatMinutes * 60_000;
-    const answerMs = knowledgeSettings(this.#options.definition().config).answerMinutes * 60_000;
+    const knowledge = knowledgeSettings(this.#options.definition().config);
     const drafts = [
       ...dueWorkEntries(model, office, now, heartbeatMs),
-      ...dueQuestionEscalations(model, office, now, answerMs),
+      ...dueQuestionEscalations(model, office, now, knowledge.answerMinutes * 60_000),
+      ...dueCuration(model, office, now, {
+        reviewBatch: knowledge.reviewBatch,
+        reviewMs: knowledge.reviewHours * 3_600_000,
+        staleMs: knowledge.staleDays * 86_400_000,
+      }),
     ];
     return drafts.length > 0 ? this.#options.ledger.append(drafts) : [];
   }
@@ -270,6 +284,12 @@ export class Scheduler {
       if (!notice || !this.#wakeable(model, agent)) continue;
       const drop = this.#enqueue(agent, knowledgeTrigger(notice.item), model);
       if (drop) dropped.push(droppedKnowledgeDraft(agent, notice.entry, notice.item, drop));
+    }
+    const curator = curatorOf(model.org);
+    const curation = model.knowledge.curation.find((n) => knowledge.has(n.entry));
+    if (curator && curation && this.#wakeable(model, curator)) {
+      const drop = this.#enqueue(curator, knowledgeTrigger(curation.item), model);
+      if (drop) dropped.push(droppedKnowledgeDraft(curator, curation.entry, curation.item, drop));
     }
     if (dropped.length > 0) await this.#options.ledger.append(dropped);
     // A review may have pushed a task past the thrash limit.
@@ -403,7 +423,9 @@ export class Scheduler {
           return;
         }
         if (trigger.item) {
-          const notice = model.knowledge.notices[agent]?.find((n) => n.item === trigger.item);
+          const notice = knowledgeNoticesFor(model.knowledge, model.org, agent).find(
+            (n) => n.item === trigger.item,
+          );
           await this.#options.ledger.append(
             droppedKnowledgeDraft(agent, notice?.entry ?? null, trigger.item, 'rate_limit'),
           );
@@ -486,9 +508,12 @@ function workTrigger(entry: string): WakeTrigger {
   return { kind: 'work', message: null, entry };
 }
 
-/** The oldest knowledge notice an agent has not seen, as a trigger, if any. */
+/**
+ * The oldest knowledge notice an agent has not seen, as a trigger, if any: its own first, then the
+ * curator's if it is the curator.
+ */
 export function nextKnowledgeTrigger(model: CompanyModel, agent: string): WakeTrigger | null {
-  const notice = model.knowledge.notices[agent]?.[0];
+  const notice = knowledgeNoticesFor(model.knowledge, model.org, agent)[0];
   return notice ? knowledgeTrigger(notice.item) : null;
 }
 

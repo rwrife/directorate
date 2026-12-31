@@ -6,8 +6,10 @@ import {
   type CompanyModel,
   estimateRequestTokens,
   inboxOf,
+  isCurationNotice,
   type KnowledgeNotice,
   KnowledgeSearch,
+  knowledgeNoticesFor,
   type Ledger,
   MemoryTextIndex,
   type MessageRecord,
@@ -123,17 +125,20 @@ export async function runWake(options: WakeOptions): Promise<WakeResult> {
   }
   let knowledge: KnowledgeNotice | null = null;
   if (options.trigger.kind === 'knowledge') {
-    const pending = model.knowledge.notices[agent.id] ?? [];
+    const pending = knowledgeNoticesFor(model.knowledge, model.org, agent.id);
     knowledge = pending.find((n) => n.item === options.trigger.item) ?? pending[0] ?? null;
-    if (!knowledge) return skipped('The question was already seen');
+    if (!knowledge) return skipped('What woke it was already seen');
   }
-  // A work or knowledge wake is threaded with the entry that created its item.
+  // A work wake is threaded with the entry that created its item, as is a wake about a question
+  // or a closed goal; one about candidates or stale pages, with the entry that asked for it.
   const work = model.work;
   const item = notice
     ? (work.goals[notice.item] ?? work.initiatives[notice.item] ?? work.tasks[notice.item])
-    : knowledge
-      ? model.knowledge.questions[knowledge.item]
-      : undefined;
+    : knowledge?.reason === 'goal_closed'
+      ? work.goals[knowledge.item]
+      : knowledge && !isCurationNotice(knowledge)
+        ? model.knowledge.questions[knowledge.item]
+        : undefined;
 
   const ids = options.ids ?? {
     now: () => options.clock.now(),
@@ -142,7 +147,7 @@ export async function runWake(options: WakeOptions): Promise<WakeResult> {
   const wake = newId('wak', ids);
   const correlationId = triggerMessage
     ? (triggerMessage.correlationId ?? triggerMessage.id)
-    : (item?.entry ?? wake);
+    : (item?.entry ?? knowledge?.entry ?? wake);
   return new Wake(options, agent, {
     trigger: triggerMessage ?? null,
     notice,

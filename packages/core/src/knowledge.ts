@@ -203,6 +203,20 @@ const CURATION_REASONS: readonly KnowledgeNoticeReason[] = [
   'goal_closed',
 ];
 
+/** Whether a notice belongs to the curator's role: candidates to review, a stale page, a closed goal. */
+export const isCurationNotice = (notice: KnowledgeNotice): boolean =>
+  CURATION_REASONS.includes(notice.reason);
+
+/** The knowledge notices waiting for an agent, oldest first: its own, then the curator's if it is the curator. */
+export function knowledgeNoticesFor(
+  knowledge: KnowledgeState,
+  org: OrgState,
+  agent: string,
+): KnowledgeNotice[] {
+  const own = knowledge.notices[agent] ?? [];
+  return agent === curatorOf(org) ? [...own, ...knowledge.curation] : [...own];
+}
+
 const isActive = (org: OrgState, agent: string | null | undefined): agent is string =>
   !!agent && org.agents[agent]?.status === 'active';
 
