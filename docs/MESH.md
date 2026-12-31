@@ -448,7 +448,8 @@ Offices prefer a direct connection and fall back to the git remote.
 - Each office pushes **encrypted bundle files** under a ref of its own (`refs/directorate/<company-id>/<office-id>`), so offices never write to the same ref and **never conflict**.
 - Bundles are **end-to-end encrypted** and signed, so the remote and anyone with access to it see **only ciphertext**. They are sealed to the box keys of the offices they are for rather than the company key, so revoking an office needs no key rotation ([ADR-0034](adr/0034-roaming-part-6-the-git-relay.md)).
 - Offices pull everyone else's refs and ingest bundles through the normal validation path.
-- Each office names the relay in its own `config.yaml` (`mesh.relays`), and the daemon syncs with it after each round of direct syncs. The layout of a ref and of a bundle is in ADR-0034; compaction is an [open question](#17-open-questions).
+- Each office names the relay in its own `config.yaml` (`mesh.relays`), and the daemon syncs with it after each round of direct syncs. The layout of a ref and of a bundle is in ADR-0034.
+- Each office compacts its own ref, dropping bundles that every office it pushes for holds by its own state ([ADR-0035](adr/0035-roaming-part-7-compacting-the-relay.md)).
 
 ### Deferred transports
 
@@ -523,7 +524,7 @@ These continue the numbering in the [ROADMAP](ROADMAP.md#open-design-questions).
 24. **Duplicate work.** Is the "contribution reviewed by the department head" rule right, or should some work kinds be discarded automatically?
 25. **Honest events from a revoked office.** Entries a lost laptop wrote before revocation but never synced are rejected. Is there a review-and-readmit path if the laptop is found?
 26. **Secondment mechanics.** How an agent's memory and context reach the visited office, and what limits apply.
-27. **Git relay layout.** Bundle format, compaction on the remote, size and rate limits.
+27. **Git relay layout.** Bundle format and compaction are settled ([ADR-0034](adr/0034-roaming-part-6-the-git-relay.md), [ADR-0035](adr/0035-roaming-part-7-compacting-the-relay.md)); rate limits on a git host remain open.
 28. **Content-addressed store.** Garbage collection, and key management for per-document ACL encryption.
 29. **Transport selection and reach.** Preference order when several transports work, and NAT traversal beyond a LAN or overlay.
 30. **Private agent memory placement.** Which offices may hold an agent's private memory, and how it is encrypted for them.
