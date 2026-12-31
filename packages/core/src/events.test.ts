@@ -6,12 +6,14 @@ import {
   computeEventId,
   EventValidationError,
   signEvent,
+  verifyBoardSignature,
   verifyEventSignature,
 } from './events.js';
 import { officeKeysFromSeed, signBytes } from './keys.js';
 
 const keys = officeKeysFromSeed(new Uint8Array(32).fill(1));
 const other = officeKeysFromSeed(new Uint8Array(32).fill(2));
+const board = officeKeysFromSeed(new Uint8Array(32).fill(3));
 
 function draft(overrides: Partial<UnsignedEvent> = {}): UnsignedEvent {
   return {
@@ -69,6 +71,31 @@ describe('signed events', () => {
     };
     expect(checkEventIntegrity(event).ok).toBe(true);
     expect(verifyEventSignature(event, keys.publicKey)).toBe(false);
+  });
+
+  it('carries a Board signature that the office signature covers (ADR-0030)', () => {
+    const plain = signEvent(draft(), keys);
+    const event = signEvent(draft(), keys, board);
+    expect(event.board?.key).toBe(board.publicKey);
+    expect(event.id).not.toBe(plain.id);
+    expect(checkEventIntegrity(event)).toEqual({ ok: true, event });
+    expect(verifyEventSignature(event, keys.publicKey)).toBe(true);
+    expect(verifyBoardSignature(event)).toBe(true);
+    expect(verifyBoardSignature(plain)).toBe(false);
+
+    // Moving the Board signature to other content breaks it, even when the office signs anew.
+    const moved = signEvent(
+      draft({ payload: { name: 'Evil' }, ...(event.board && { board: event.board }) }),
+      keys,
+    );
+    expect(verifyEventSignature(moved, keys.publicKey)).toBe(true);
+    expect(verifyBoardSignature(moved)).toBe(false);
+    // Changing it after the office signed changes the id.
+    const swapped = { ...event, board: { key: other.publicKey, sig: event.board?.sig ?? '' } };
+    expect(checkEventIntegrity(swapped)).toEqual({
+      ok: false,
+      reason: 'Event id does not match its content',
+    });
   });
 
   it('refuses to sign for another office or a malformed envelope', () => {

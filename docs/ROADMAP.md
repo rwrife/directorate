@@ -151,7 +151,7 @@ Builds the [mesh](MESH.md) on the Phase 1 foundations, in parts, each with its o
 1. Design: ADR-0030. ✅ (#125)
 2. Causal trust: causal pasts, trust decided in two passes, frontiers from the revocation's causal past, voiding with rewinds, and Board devices revoking each other. ✅ (#126)
 3. Forks: both branches kept as evidence and exchanged in sync, the office void from the fork, and pulling an office's own entries before it writes. ✅ (#127)
-4. Board keys: a Board signature on every Board entry, offices without Board authority, `office invite --board`, and `board grant`, `board revoke`, `board list` and `board adopt`.
+4. Board keys, in three pull requests: Board signatures in the ledger, with `board.enrolled` and `board.revoked` judged like offices (✅ #128); then the daemon's Board keys, offices without Board authority, `office invite --board`, and `board grant`, `board revoke` and `board list`; then `board adopt` for companies made before Board keys.
 5. Sealing: box keys served signed from `/mesh/v1/office`, and each request sealed to the receiving office.
 6. The protocol floor: protocol 2, `protocol.raised`, entries judged by the floor in their past, and read-only offices.
 7. Tests across offices: Board authority, backdating, sealing, forks and the floor across daemons in CI.

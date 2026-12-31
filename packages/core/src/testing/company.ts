@@ -15,7 +15,7 @@ import { MemoryEventStore } from '../memory-event-store.js';
 import { draftMessage, type MessageRecord } from '../messaging.js';
 import { orgSeedDrafts } from '../org.js';
 import type { ProjectionRunner } from '../projection.js';
-import { TEST_EPOCH_MS, testOfficeKeys } from './fixtures.js';
+import { TEST_EPOCH_MS, testBoardKeys, testOfficeKeys } from './fixtures.js';
 import { seededRandom } from './network.js';
 
 /** Deterministic ids for tests. */
@@ -172,11 +172,14 @@ export async function foundTestCompany(
   options: {
     files?: Map<string, string>;
     keys?: OfficeKeys;
+    /** The founding office's Board key; null for a company made before Board keys. */
+    boardKeys?: OfficeKeys | null;
     clock?: VirtualClock;
     seed?: boolean;
   } = {},
 ): Promise<TestCompany> {
   const keys = options.keys ?? testOfficeKeys(1);
+  const boardKeys = options.boardKeys === undefined ? testBoardKeys(1) : options.boardKeys;
   const clock = options.clock ?? new VirtualClock(TEST_EPOCH_MS);
   const instance = instantiateTemplate(options.files ?? miniTemplateFiles(), {
     name: 'Mini Co',
@@ -188,6 +191,7 @@ export async function foundTestCompany(
   const store = new MemoryEventStore();
   const founded = await foundCompany({
     keys,
+    boardKeys: boardKeys ?? undefined,
     store,
     clock,
     name: 'Mini Co',

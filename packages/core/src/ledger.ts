@@ -2,6 +2,7 @@ import {
   ENVELOPE_VERSION,
   type EventDraft,
   type JsonValue,
+  needsBoardSignature,
   type SignedEvent,
   type UnsignedEvent,
 } from '@directorate/shared';
@@ -21,6 +22,11 @@ export interface TrustResolver {
 export interface LedgerOptions {
   company: string;
   keys: OfficeKeys;
+  /**
+   * This office's Board key (ADR-0030). Entries the Board makes are signed with it as well; they
+   * take effect only once the company has enrolled the key.
+   */
+  boardKeys?: OfficeKeys | undefined;
   store: EventStore;
   clock: Clock;
   trust: TrustResolver;
@@ -85,6 +91,7 @@ type Outcome =
 export class Ledger {
   readonly company: string;
   readonly #keys: OfficeKeys;
+  readonly #boardKeys: OfficeKeys | undefined;
   readonly #store: EventStore;
   readonly #clock: Clock;
   readonly #trust: TrustResolver;
@@ -109,6 +116,7 @@ export class Ledger {
   ) {
     this.company = options.company;
     this.#keys = options.keys;
+    this.#boardKeys = options.boardKeys;
     this.#store = options.store;
     this.#clock = options.clock;
     this.#trust = options.trust;
@@ -139,6 +147,11 @@ export class Ledger {
 
   get officeId(): string {
     return this.#keys.officeId;
+  }
+
+  /** The public half of this office's Board key, if it has one. */
+  get boardKey(): string | null {
+    return this.#boardKeys?.publicKey ?? null;
   }
 
   get store(): EventStore {
@@ -205,7 +218,8 @@ export class Ledger {
           correlationId: draft.correlationId ?? null,
           ts: this.#clock.now(),
         };
-        const event = signEvent(unsigned, this.#keys);
+        const board = needsBoardSignature(draft) ? this.#boardKeys : undefined;
+        const event = signEvent(unsigned, this.#keys, board);
         events.push(event);
         head = { officeSeq: event.officeSeq, id: event.id, hlc: event.hlc };
       }

@@ -77,9 +77,11 @@ describe('mesh convergence (simulated)', () => {
   let voided = 0;
   let forks = 0;
   let voidedByForks = 0;
+  let boardRevocations = 0;
+  let voidedByBoards = 0;
 
   it.each(Array.from({ length: 24 }, (_, i) => i + 1))(
-    'seed %i: any delivery order, loss, duplication, interruption, partition, skew, revocation and fork converges',
+    'seed %i: any delivery order, loss, duplication, interruption, partition, skew, revocation, Board key and fork converges',
     async (seed) => {
       const network = await SimulatedNetwork.create({ offices: 3, seed, skewMs: [0, 1500, -2000] });
       const random = network.random;
@@ -108,16 +110,28 @@ describe('mesh convergence (simulated)', () => {
           if (random() < 0.5) network.partition([0], [1, 2]);
           else network.heal();
         } else if (roll < 0.575) {
-          // Any office may revoke another, so revocations race, backdate and void each other.
-          const target = network.office((index + 1 + Math.floor(random() * 2)) % 3).keys.officeId;
+          // Any Board device may revoke another office or its Board key, so revocations race,
+          // backdate and void each other.
+          const target = network.office((index + 1 + Math.floor(random() * 2)) % 3);
+          const office = target.keys.officeId;
           network.office(index).clock.advance(Math.floor(random() * 40));
-          await network.append(index, {
-            type: EVENT_TYPES.officeRevoked,
-            actor: 'board',
-            subject: target,
-            payload: { office: target, reason: 'simulated loss' },
-          });
-          revocations++;
+          if (target.boardKeys && random() < 0.5) {
+            await network.append(index, {
+              type: EVENT_TYPES.boardRevoked,
+              actor: 'board',
+              subject: office,
+              payload: { key: target.boardKeys.publicKey },
+            });
+            boardRevocations++;
+          } else {
+            await network.append(index, {
+              type: EVENT_TYPES.officeRevoked,
+              actor: 'board',
+              subject: office,
+              payload: { office, reason: 'simulated loss' },
+            });
+            revocations++;
+          }
         } else if (roll < 0.6) {
           // A device restored from an older backup writes on beside the original: a fork.
           const [saved] = backups;
@@ -161,6 +175,7 @@ describe('mesh convergence (simulated)', () => {
       const { rejected } = network.office(0).runner.state;
       voided += rejected.filter((r) => r.reason.endsWith('after it was revoked')).length;
       voidedByForks += rejected.filter((r) => r.reason.endsWith('after it forked')).length;
+      voidedByBoards += rejected.filter((r) => r.reason.includes('Board key')).length;
       forks += (await network.office(0).ledger.forks()).size;
     },
   );
@@ -171,6 +186,8 @@ describe('mesh convergence (simulated)', () => {
     expect(voided).toBeGreaterThan(0);
     expect(forks).toBeGreaterThan(0);
     expect(voidedByForks).toBeGreaterThan(0);
+    expect(boardRevocations).toBeGreaterThan(0);
+    expect(voidedByBoards).toBeGreaterThan(0);
     expect(duplicates).toBeGreaterThan(0);
     expect(interruptions).toBeGreaterThan(0);
   });
