@@ -156,7 +156,7 @@ node apps/cli/dist/main.js goal show acme-studio <goal-id>      # finished in mo
 
 ### Use a real model
 
-Agents can use any server with the OpenAI chat completions API: OpenAI itself, GitHub Models, or a local one such as Ollama, LM Studio, llama.cpp or vLLM. Add a provider, check that it answers, and point the company at one of its models as `<provider>/<model>`:
+Agents can use any server with the OpenAI chat completions API: OpenAI itself, a hosted service such as Azure AI Foundry or OpenRouter, or a local one such as Ollama, LM Studio, llama.cpp or vLLM. Add a provider, check that it answers, and point the company at one of its models as `<provider>/<model>`:
 
 ```text
 node apps/cli/dist/main.js provider add ollama --base-url http://127.0.0.1:11434/v1
@@ -164,12 +164,12 @@ node apps/cli/dist/main.js provider test ollama --model llama3.1
 node apps/cli/dist/main.js company model acme-studio ollama/llama3.1
 ```
 
-API keys never go in a file: name the environment variable that holds the key with `--api-key-env`, and set it wherever the daemon starts. For example, GitHub Models takes a GitHub token that may read models, and its free tier allows about 15 requests a minute on smaller models (so its model names have a slash of their own: `github/openai/gpt-4.1-mini`):
+API keys never go in a file: name the environment variable that holds the key with `--api-key-env`, and set it wherever the daemon starts. A model name may have a slash of its own, as on OpenRouter (`openrouter/openai/gpt-4.1-mini`); the provider is everything before the first one. On a service with a low rate limit, add `--requests-per-minute`:
 
 ```text
-node apps/cli/dist/main.js provider add github --base-url https://models.github.ai/inference --api-key-env GITHUB_TOKEN --requests-per-minute 15
-node apps/cli/dist/main.js provider test github --model openai/gpt-4.1-mini
-node apps/cli/dist/main.js company model acme-studio github/openai/gpt-4.1-mini
+node apps/cli/dist/main.js provider add openai --base-url https://api.openai.com/v1 --api-key-env OPENAI_API_KEY
+node apps/cli/dist/main.js provider test openai --model gpt-4.1-mini
+node apps/cli/dist/main.js company model acme-studio openai/gpt-4.1-mini
 ```
 
 `provider add` and `provider remove` edit `config.yaml` in the Directorate home (`~/.directorate/config.yaml` by default), and a running daemon picks the change up at once; you can also edit the file yourself. `provider list` shows what the daemon loaded and whether it has each key. The file looks like this:
@@ -198,12 +198,13 @@ Requests that fail for a moment (rate limits, server errors, dropped connections
 ```text
 pnpm build
 pnpm scenario                     # on the demo model, in about 20 seconds
-pnpm scenario --model github/openai/gpt-4.1-mini --config config.yaml --report report.json
+pnpm scenario --model openai/gpt-4.1-mini --config config.yaml --report report.json
+pnpm scenario --model ollama/qwen2.5:7b --config config.yaml --wake-seconds 1800 --active-agents 1
 ```
 
-`--config` takes a `config.yaml` like the one above, declaring the model's provider; its API key comes from the environment as usual. The home folder is kept (`--home <dir>` picks it), with `report.json`, the daemon's log, and the company with its git history and ledger. The command exits with 1 if a step fails or either rate is under 100%. Run `pnpm scenario --help` for every option.
+`--config` takes a `config.yaml` like the one above, declaring the model's provider; its API key comes from the environment as usual. The scenario first asks the model for one word, so a provider that cannot answer stops it at once. A wake may take 120 seconds by default; for a slow model, such as one on a CPU, raise that with `--wake-seconds` and wake fewer agents at once with `--active-agents`. The home folder is kept (`--home <dir>` picks it), with `report.json`, the daemon's log, and the company with its git history and ledger. The command exits with 1 if a step fails or either rate is under 100%. Run `pnpm scenario --help` for every option.
 
-The **Scenario** workflow runs it on GitHub Models from the Actions tab (**Run workflow**, then pick a model; `openai/gpt-4.1-mini` by default). It uses the run's own token with the `models: read` permission, so no secret is needed, and counts against the repository owner's GitHub Models allowance. The table is in the run's summary, and the report, the daemon's log and the company, ledger included, are uploaded as an artifact.
+The **Scenario** workflow runs it on a real model from the Actions tab (**Run workflow**). By default the model runs on the runner's CPU through Ollama (`qwen2.5:7b`): no secret and no cost, but a run takes hours. To use a hosted model instead, add its key as the repository secret `SCENARIO_API_KEY` and pick `openai-compatible`, with the API's base URL and the model. The table is in the run's summary, and the report, the logs and the company, ledger included, are uploaded as an artifact.
 
 ## What it might look like
 

@@ -1,21 +1,29 @@
 import { createWriteStream, type WriteStream } from 'node:fs';
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { createLogger, type HostedCompany, type Logger, startDaemon } from '@directorate/daemon';
-import type {
-  ActorRef,
-  AgentSummary,
-  ApprovalDetail,
-  ApprovalSummary,
-  CompanyDetail,
-  GoalDetail,
-  MessageInfo,
-  PageDetail,
-  QuestionDetail,
-  SetGoalRequest,
-  SignedEvent,
+import {
+  createLogger,
+  DEFAULT_TEMPLATES_DIR,
+  type HostedCompany,
+  type Logger,
+  startDaemon,
+} from '@directorate/daemon';
+import {
+  type ActorRef,
+  type AgentSummary,
+  type ApprovalDetail,
+  type ApprovalSummary,
+  type CompanyDetail,
+  type GoalDetail,
+  type MessageInfo,
+  type PageDetail,
+  type ProviderTestResult,
+  type QuestionDetail,
+  type SetGoalRequest,
+  type SignedEvent,
+  setYamlIn,
 } from '@directorate/shared';
 import { Board } from './board.js';
 import {
@@ -37,6 +45,7 @@ import {
  */
 
 export const SCENARIO_COMPANY = 'scenario';
+const TEMPLATE = 'software-studio';
 
 /** Wakes a step may use. Generous, since a real model needs more than the demo one. */
 export const DEFAULT_WAKE_LIMITS: Readonly<Record<StepId, number>> = {
@@ -63,6 +72,10 @@ export interface ScenarioOptions {
   /** How often to check for a step's outcome. Default 200 ms. */
   pollMs?: number;
   wakeLimits?: Partial<Record<StepId, number>>;
+  /** Most seconds one wake may take (`runtime.max_seconds_per_wake`); raise it for slow models. */
+  wakeSeconds?: number;
+  /** Agents awake at once (`concurrency.max_active_agents`); lower it for a model on a CPU. */
+  activeAgents?: number;
   /** The daemon's logger. Defaults to JSON lines in `<home>/daemon.log`. */
   logger?: Logger;
   /** Called as each step ends. */
@@ -284,6 +297,7 @@ export async function runScenario(options: ScenarioOptions): Promise<ScenarioRep
     log = stream;
     logger = createLogger({ write: (line) => stream.write(`${line}\n`) });
   }
+  const templatesDir = await companyTemplate(home, options);
   const daemon = await startDaemon({
     home,
     port: 0,
@@ -291,13 +305,15 @@ export async function runScenario(options: ScenarioOptions): Promise<ScenarioRep
     officeName: 'Scenario',
     git: options.git ?? true,
     agents: true,
+    ...(templatesDir ? { templatesDir } : {}),
   });
   try {
     const board = new Board(daemon.url, daemon.token, SCENARIO_COMPANY);
+    await checkModel(board, options.model);
     await board.post('/companies', {
       name: 'Scenario',
       slug: SCENARIO_COMPANY,
-      template: 'software-studio',
+      template: TEMPLATE,
     });
     await board.post(board.path('/model'), { model: options.model });
     const scenario: Scenario = {
@@ -356,6 +372,42 @@ export async function runScenario(options: ScenarioOptions): Promise<ScenarioRep
     await daemon.close();
     if (log) await new Promise<void>((resolve) => log.end(resolve));
   }
+}
+
+/**
+ * A copy of the template with the runtime settings the options change, so the company starts with
+ * them; undefined when nothing changes.
+ */
+async function companyTemplate(
+  home: string,
+  options: ScenarioOptions,
+): Promise<string | undefined> {
+  if (options.wakeSeconds === undefined && options.activeAgents === undefined) return undefined;
+  const dir = join(home, 'templates');
+  const source = process.env.DIRECTORATE_TEMPLATES ?? DEFAULT_TEMPLATES_DIR;
+  await cp(join(source, TEMPLATE), join(dir, TEMPLATE), { recursive: true });
+  const file = join(dir, TEMPLATE, 'company.yaml');
+  let text = await readFile(file, 'utf8');
+  if (options.wakeSeconds !== undefined) {
+    text = setYamlIn(text, ['runtime', 'max_seconds_per_wake'], options.wakeSeconds);
+  }
+  if (options.activeAgents !== undefined) {
+    text = setYamlIn(text, ['concurrency', 'max_active_agents'], options.activeAgents);
+  }
+  await writeFile(file, text);
+  return dir;
+}
+
+/** Asks the model for one word first, so a provider that cannot answer fails the run at once. */
+async function checkModel(board: Board, model: string): Promise<void> {
+  const slash = model.indexOf('/');
+  const provider = model.slice(0, slash);
+  if (provider === 'mock') return;
+  const result = await board.post<ProviderTestResult>(
+    `/providers/${encodeURIComponent(provider)}/test`,
+    { model: model.slice(slash + 1) },
+  );
+  if (!result.ok) throw new Error(`${model} did not answer: ${result.reason}`);
 }
 
 async function runStep(

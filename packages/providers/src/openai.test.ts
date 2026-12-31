@@ -259,7 +259,12 @@ describe('the OpenAI-compatible provider', () => {
       kind: 'invalid_request',
       retryable: false,
     });
-    expect(await failure(200, 'not json')).toMatchObject({ kind: 'unavailable' });
+    expect(await failure(200, '  OK\r\n')).toMatchObject({
+      kind: 'unavailable',
+      retryable: false,
+      message:
+        "The server answered with something not JSON (HTTP 200, application/json): OK; check the provider's base_url",
+    });
     expect(await failure(200, { choices: [] })).toMatchObject({
       message: 'The server answered without a message',
     });

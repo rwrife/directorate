@@ -326,7 +326,15 @@ export class OpenAICompatibleProvider implements ModelProvider {
     try {
       return { ok: true, parsed: JSON.parse(text), latencyMs };
     } catch {
-      throw new ModelProviderError('unavailable', 'The server answered with something not JSON');
+      // A whole answer that is not JSON comes from something other than the API, such as a wrong
+      // base URL or a retired service, so asking again would not help.
+      const type = response.headers.get('content-type') ?? 'no content type';
+      const sample = text.trim().replace(/\s+/g, ' ').slice(0, 100);
+      throw new ModelProviderError(
+        'unavailable',
+        `The server answered with something not JSON (HTTP ${response.status}, ${type})${sample ? `: ${sample}` : ''}; check the provider's base_url`,
+        false,
+      );
     }
   }
 }

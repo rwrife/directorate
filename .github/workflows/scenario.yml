@@ -1,38 +1,60 @@
 name: Scenario
 
-# Runs the v0.1 scenario (ADR-0028) on a real model through GitHub Models, started by hand. It
-# reaches GitHub Models with this run's own token, so no secret is needed, and sends the model only
-# the scenario's synthetic company.
+# Runs the v0.1 scenario (ADR-0028) on a real model, started by hand. By default the model runs on
+# the runner's CPU through Ollama: no secret and no cost, but slow. It can instead use any
+# OpenAI-compatible API, with the key in the SCENARIO_API_KEY secret. Only the scenario's synthetic
+# company is sent to the model.
 
 on:
   workflow_dispatch:
     inputs:
+      provider:
+        description: Where the model runs
+        type: choice
+        options: [ollama, openai-compatible]
+        default: ollama
       model:
-        description: A GitHub Models model, as publisher/name
+        description: The model; for Ollama, a tag from ollama.com/library
         required: true
-        default: openai/gpt-4.1-mini
+        default: qwen2.5:7b
+      base_url:
+        description: For openai-compatible, its API up to the version
+        required: true
+        default: https://api.openai.com/v1
       requests_per_minute:
-        description: Requests a minute the model's rate limit allows
+        description: For openai-compatible, the requests a minute it allows (0 for no limit)
         required: true
-        default: "15"
+        default: "0"
       step_timeout:
         description: Most seconds a step may take
         required: true
-        default: "900"
+        default: "5400"
+      wake_seconds:
+        description: Most seconds one wake may take
+        required: true
+        default: "1800"
+      active_agents:
+        description: Agents awake at once
+        required: true
+        default: "1"
 
 permissions:
   contents: read
-  models: read
 
 concurrency:
   group: scenario
   cancel-in-progress: false
 
+defaults:
+  run:
+    # Explicitly bash, so a pipe's failure fails the step.
+    shell: bash
+
 jobs:
   scenario:
-    name: scenario / ${{ inputs.model }}
+    name: scenario / ${{ inputs.provider }} / ${{ inputs.model }}
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -42,27 +64,52 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - name: Declare GitHub Models as a provider
+      - name: Start Ollama
+        if: inputs.provider == 'ollama'
         env:
+          MODEL: ${{ inputs.model }}
+        run: |
+          curl -fsSL https://ollama.com/install.sh | sh
+          # Serve it ourselves: one request at a time, kept loaded, with a context window that fits
+          # the runtime's 12,000-token contexts.
+          sudo systemctl stop ollama || true
+          OLLAMA_CONTEXT_LENGTH=16384 OLLAMA_NUM_PARALLEL=1 OLLAMA_KEEP_ALIVE=-1 \
+            nohup ollama serve > "$RUNNER_TEMP/ollama.log" 2>&1 &
+          for _ in $(seq 1 60); do curl -fsS http://127.0.0.1:11434/api/version && break; sleep 1; done
+          ollama pull "$MODEL"
+          # Load it now, so the scenario's first request does not wait for the load.
+          ollama run "$MODEL" 'Reply with OK.' > /dev/null
+          printf 'schema: 1\nproviders:\n  ollama:\n    kind: openai-compatible\n    base_url: http://127.0.0.1:11434/v1\n' \
+            > "$RUNNER_TEMP/config.yaml"
+          echo "MODEL_REF=ollama/$MODEL" >> "$GITHUB_ENV"
+      - name: Declare the OpenAI-compatible provider
+        if: inputs.provider == 'openai-compatible'
+        env:
+          MODEL: ${{ inputs.model }}
+          BASE_URL: ${{ inputs.base_url }}
           RPM: ${{ inputs.requests_per_minute }}
         run: |
-          cat > "$RUNNER_TEMP/config.yaml" <<EOF
-          schema: 1
-          providers:
-            github:
-              kind: openai-compatible
-              base_url: https://models.github.ai/inference
-              api_key_env: GITHUB_TOKEN
-              requests_per_minute: $RPM
-          EOF
+          {
+            echo 'schema: 1'
+            echo 'providers:'
+            echo '  remote:'
+            echo '    kind: openai-compatible'
+            echo "    base_url: \"$BASE_URL\""
+            echo '    api_key_env: SCENARIO_API_KEY'
+            if [ "$RPM" != "0" ]; then echo "    requests_per_minute: $RPM"; fi
+          } > "$RUNNER_TEMP/config.yaml"
+          echo "MODEL_REF=remote/$MODEL" >> "$GITHUB_ENV"
       - name: Run the scenario
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MODEL: ${{ inputs.model }}
+          SCENARIO_API_KEY: ${{ secrets.SCENARIO_API_KEY }}
           STEP_TIMEOUT: ${{ inputs.step_timeout }}
+          WAKE_SECONDS: ${{ inputs.wake_seconds }}
+          ACTIVE_AGENTS: ${{ inputs.active_agents }}
         run: |
-          pnpm scenario --model "github/$MODEL" --config "$RUNNER_TEMP/config.yaml" \
-            --home "$RUNNER_TEMP/scenario" --step-timeout "$STEP_TIMEOUT" | tee "$RUNNER_TEMP/scenario.txt"
+          pnpm scenario --model "$MODEL_REF" --config "$RUNNER_TEMP/config.yaml" \
+            --home "$RUNNER_TEMP/scenario" --step-timeout "$STEP_TIMEOUT" \
+            --wake-seconds "$WAKE_SECONDS" --active-agents "$ACTIVE_AGENTS" \
+            | tee "$RUNNER_TEMP/scenario.txt"
       - name: Summarize
         if: always()
         run: |
@@ -70,7 +117,7 @@ jobs:
             { echo '```text'; cat "$RUNNER_TEMP/scenario.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           fi
       # Not the office folder: it holds the throwaway office's private keys.
-      - name: Upload the report, the log and the company
+      - name: Upload the report, the logs and the company
         if: always()
         uses: actions/upload-artifact@v7
         with:
@@ -79,5 +126,6 @@ jobs:
             ${{ runner.temp }}/scenario/report.json
             ${{ runner.temp }}/scenario/daemon.log
             ${{ runner.temp }}/scenario/companies/
+            ${{ runner.temp }}/ollama.log
           include-hidden-files: true
           if-no-files-found: ignore
