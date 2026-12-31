@@ -5,20 +5,29 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { foundCompany, instantiateTemplate, systemClock } from '@directorate/core';
 import { chatCompletion, functionCall, startFakeChatServer } from '@directorate/providers/testing';
-import type {
-  AgentDetail,
-  AgentsPage,
-  ApiErrorBody,
-  ChannelInfo,
-  CompanyDetail,
-  CompanySummary,
-  DataResponse,
-  EventsPage,
-  MessageInfo,
-  MessagesPage,
-  MutationResponse,
-  StreamMessage,
-  WakeSummary,
+import {
+  type AgentDetail,
+  type AgentsPage,
+  type ApiErrorBody,
+  type CancelResult,
+  type ChannelInfo,
+  type CompanyDetail,
+  type CompanySummary,
+  type DataResponse,
+  EVENT_TYPES,
+  type EventsPage,
+  type GoalDetail,
+  type GoalSummary,
+  type InitiativeDetail,
+  type JsonValue,
+  type MessageInfo,
+  type MessagesPage,
+  type MutationResponse,
+  newId,
+  type StreamMessage,
+  type TaskDetail,
+  type TaskSummary,
+  type WakeSummary,
 } from '@directorate/shared';
 import { SqliteEventStore } from '@directorate/storage-sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -694,6 +703,257 @@ describe('messaging', () => {
       'New palette.',
     ]);
     expect((await api(daemon, '/v1/companies/acme/agents/ghost/inbox')).status).toBe(404);
+  });
+});
+
+describe('work', () => {
+  const setGoal = (daemon: RunningDaemon, body: unknown) =>
+    api<MutationResponse<GoalDetail>>(daemon, '/v1/companies/acme/goals', {
+      method: 'POST',
+      body,
+    });
+  const cancel = (daemon: RunningDaemon, item: string, reason = 'Not needed.') =>
+    api<MutationResponse<CancelResult> & ApiErrorBody>(
+      daemon,
+      `/v1/companies/acme/work/${item}/cancel`,
+      { method: 'POST', body: { reason } },
+    );
+
+  /** Writes a work entry as an agent would, and fails if the company rejects it. */
+  async function acting(daemon: RunningDaemon) {
+    const company = daemon.companies.require('acme');
+    await company.runner.idle();
+    const agent = (handle: string) => company.runner.state.org.handles[handle] as `agt_${string}`;
+    const write = async (handle: string, type: string, payload: { [key: string]: JsonValue }) => {
+      const [event] = await company.ledger.append({ type, actor: agent(handle), payload });
+      await company.runner.idle();
+      const rejected = company.runner.state.rejected.find((r) => r.id === event?.id);
+      if (rejected) throw new Error(`${type} was rejected: ${rejected.reason}`);
+    };
+    const plan = async (goal: string, tasks = 1) => {
+      const initiative = newId('ini');
+      await write('ceo', EVENT_TYPES.initiativeCreated, {
+        initiative,
+        goal,
+        title: 'Sign-up flow',
+        scope: 'The sign-up page and API.',
+        dod: ['Page and API exist'],
+        owner: agent('eng-head'),
+      });
+      const ids: string[] = [];
+      for (let i = 0; i < tasks; i++) {
+        const task = newId('tsk');
+        ids.push(task);
+        await write('eng-head', EVENT_TYPES.taskCreated, {
+          task,
+          initiative,
+          title: 'Build the sign-up API',
+          description: 'POST /signup.',
+          dod: ['Returns 201'],
+          assignee: agent('software-engineer'),
+          kinds: ['code'],
+          gates: ['qa'],
+          due: null,
+        });
+      }
+      return { initiative, tasks: ids };
+    };
+    return { agent, write, plan };
+  }
+
+  it('lets the Board set a goal and follow it through review, audits and sign-off', async () => {
+    const daemon = await start();
+    await createCompany(daemon, { name: 'Acme' });
+    const set = await setGoal(daemon, {
+      title: 'Ship the beta',
+      outcome: 'Customers can sign up.',
+      dod: ['Sign-up works'],
+      signOffRequired: true,
+    });
+    expect(set.status).toBe(201);
+    expect(set.body.data).toMatchObject({
+      status: 'planned',
+      priority: 'normal',
+      signOffRequired: true,
+      owner: { name: '@ceo' },
+      auditor: { name: '@ceo' },
+      initiatives: 0,
+      initiativeList: [],
+    });
+    const goal = set.body.data.id;
+    expect(set.body.events).toEqual([
+      expect.objectContaining({ type: 'goal.set', actor: 'board', subject: goal }),
+    ]);
+
+    const { write, plan } = await acting(daemon);
+    const { initiative, tasks } = await plan(goal);
+    const task = tasks[0] as string;
+    const goals = await api<DataResponse<GoalSummary[]>>(daemon, '/v1/companies/acme/goals');
+    expect(goals.body.data).toEqual([
+      expect.objectContaining({
+        id: goal,
+        status: 'active',
+        initiatives: 1,
+        tasks: 1,
+        tasksDone: 0,
+      }),
+    ]);
+    const tree = await api<DataResponse<GoalDetail>>(
+      daemon,
+      `/v1/companies/acme/goals/${goal.slice(0, 20)}`,
+    );
+    expect(tree.body.data).toMatchObject({
+      id: goal,
+      initiativeList: [
+        {
+          id: initiative,
+          owner: { name: '@eng-head' },
+          taskList: [
+            { id: task, status: 'ready', gates: ['qa'], assignee: { name: '@software-engineer' } },
+          ],
+        },
+      ],
+    });
+
+    const mine = await api<DataResponse<TaskSummary[]>>(
+      daemon,
+      '/v1/companies/acme/tasks?assignee=software-engineer',
+    );
+    expect(mine.body.data.map((t) => t.id)).toEqual([task]);
+    const none = await api<DataResponse<TaskSummary[]>>(
+      daemon,
+      '/v1/companies/acme/tasks?assignee=cto',
+    );
+    expect(none.body.data).toEqual([]);
+
+    await write('software-engineer', EVENT_TYPES.taskSubmitted, {
+      task,
+      round: 1,
+      summary: 'Built it.',
+      result: 'POST /signup returns 201.',
+    });
+    const detail = await api<DataResponse<TaskDetail>>(daemon, `/v1/companies/acme/tasks/${task}`);
+    expect(detail.body.data).toMatchObject({
+      status: 'in_review',
+      round: 1,
+      goalTitle: 'Ship the beta',
+      initiativeTitle: 'Sign-up flow',
+      createdBy: { name: '@eng-head' },
+      reviewers: [{ gate: 'qa', reviewer: { name: '@qa-head' }, verdict: null }],
+      submissions: [{ round: 1, summary: 'Built it.', result: 'POST /signup returns 201.' }],
+    });
+
+    await write('qa-head', EVENT_TYPES.reviewSubmitted, {
+      task,
+      round: 1,
+      gate: 'qa',
+      verdict: 'passed',
+      findings: [],
+    });
+    const auditing = await api<DataResponse<InitiativeDetail>>(
+      daemon,
+      `/v1/companies/acme/initiatives/${initiative}`,
+    );
+    expect(auditing.body.data).toMatchObject({
+      status: 'auditing',
+      goalTitle: 'Ship the beta',
+      auditor: { name: '@cto' },
+      tasks: 1,
+      tasksDone: 1,
+    });
+    await write('cto', EVENT_TYPES.workAudited, {
+      item: initiative,
+      verdict: 'passed',
+      notes: 'OK.',
+    });
+    await write('ceo', EVENT_TYPES.workAudited, { item: goal, verdict: 'passed', notes: 'Done.' });
+
+    const signed = await api<MutationResponse<GoalDetail>>(
+      daemon,
+      `/v1/companies/acme/goals/${goal}/sign-off`,
+      { method: 'POST', body: { approved: true, note: 'Ship it.' } },
+    );
+    expect(signed.status).toBe(200);
+    expect(signed.body.data).toMatchObject({
+      status: 'closed',
+      tasksDone: 1,
+      audits: [{ by: { name: '@ceo' }, verdict: 'passed', notes: 'Done.' }],
+      signOffs: [{ approved: true, note: 'Ship it.' }],
+    });
+    expect(signed.body.events).toEqual([
+      expect.objectContaining({ type: 'goal.signed_off', actor: 'board', subject: goal }),
+    ]);
+  });
+
+  it('cancels work, cascading to open children, and refuses what the rules do not allow', async () => {
+    const daemon = await start();
+    await createCompany(daemon, { name: 'Acme' });
+    const bad: unknown[] = [
+      { title: 'T', outcome: 'O', dod: [] },
+      { title: 'T', dod: ['D'] },
+      { title: 'T', outcome: 'O', dod: ['D'], priority: 'urgent' },
+    ];
+    for (const body of bad)
+      expect((await setGoal(daemon, body)).status, JSON.stringify(body)).toBe(400);
+
+    const goal = (await setGoal(daemon, { title: 'T', outcome: 'O', dod: ['D'] })).body.data.id;
+    const { initiative, tasks } = await (await acting(daemon)).plan(goal, 2);
+    const [first, second] = tasks as [string, string];
+
+    const early = await api<ApiErrorBody>(daemon, `/v1/companies/acme/goals/${goal}/sign-off`, {
+      method: 'POST',
+      body: { approved: true },
+    });
+    expect(early.status).toBe(409);
+    expect(early.body.error.message).toBe('The goal is active, not awaiting sign-off');
+
+    const ambiguous = await api<ApiErrorBody>(
+      daemon,
+      `/v1/companies/acme/tasks/${first.slice(0, 8)}`,
+    );
+    expect(ambiguous.status).toBe(400);
+    expect(ambiguous.body.error.message).toMatch(/matches 2 tasks/);
+
+    const one = await cancel(daemon, first);
+    expect(one.status).toBe(200);
+    expect(one.body.data).toEqual({ item: first, kind: 'task', cancelled: [first] });
+    expect(one.body.events).toEqual([
+      expect.objectContaining({ type: 'work.cancelled', actor: 'board', subject: first }),
+    ]);
+
+    const all = await cancel(daemon, goal, 'Change of plans.');
+    expect(all.body.data).toEqual({
+      item: goal,
+      kind: 'goal',
+      cancelled: [goal, initiative, second],
+    });
+    const again = await cancel(daemon, goal);
+    expect(again.status).toBe(409);
+    expect(again.body.error.message).toBe('The goal is cancelled');
+    expect((await cancel(daemon, 'gol_nope1234')).status).toBe(404);
+    expect((await cancel(daemon, 'nonsense')).body.error.message).toBe(
+      '"nonsense" is not a goal, initiative or task id',
+    );
+
+    const open = await api<DataResponse<TaskSummary[]>>(daemon, '/v1/companies/acme/tasks');
+    expect(open.body.data).toEqual([]);
+    const cancelled = await api<DataResponse<TaskSummary[]>>(
+      daemon,
+      '/v1/companies/acme/tasks?status=cancelled',
+    );
+    expect(cancelled.body.data.map((t) => t.id)).toEqual([first, second]);
+    const detail = await api<DataResponse<TaskDetail>>(
+      daemon,
+      `/v1/companies/acme/tasks/${second}`,
+    );
+    expect(detail.body.data.cancellation).toMatchObject({
+      item: goal,
+      by: { name: 'board' },
+      reason: 'Change of plans.',
+    });
+    expect((await api(daemon, '/v1/companies/acme/tasks?status=bogus')).status).toBe(400);
+    expect((await api(daemon, '/v1/companies/acme/goals/gol_missing1')).status).toBe(404);
+    expect((await api(daemon, '/v1/companies/acme/initiatives/ini_')).status).toBe(404);
   });
 });
 

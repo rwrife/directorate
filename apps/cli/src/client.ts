@@ -4,20 +4,29 @@ import {
   type AgentsPage,
   API_PREFIX,
   type ApiErrorBody,
+  type CancelResult,
+  type CancelWorkRequest,
   type ChannelInfo,
   type CompanyDetail,
   type CompanySummary,
   type CreateCompanyRequest,
   type DataResponse,
   type EventsPage,
+  type GoalDetail,
+  type GoalSummary,
   type HealthResponse,
+  type InitiativeDetail,
   type MessageInfo,
   type MessagesPage,
   type MutationResponse,
   type OfficeInfo,
   type PostMessageRequest,
+  type SetGoalRequest,
   type ShutdownResponse,
+  type SignOffGoalRequest,
   type StreamMessage,
+  type TaskDetail,
+  type TaskSummary,
   type TemplateSummary,
   type UpdateCompanyRequest,
   type WakeSummary,
@@ -185,6 +194,88 @@ export class DaemonClient {
       }
       throw error;
     }
+  }
+
+  async goals(slug: string): Promise<GoalSummary[]> {
+    return (
+      await this.#request<DataResponse<GoalSummary[]>>('GET', `/companies/${enc(slug)}/goals`)
+    ).data;
+  }
+
+  /** `ref` is a goal id or a unique prefix of one. */
+  async goal(slug: string, ref: string): Promise<GoalDetail> {
+    return (
+      await this.#request<DataResponse<GoalDetail>>(
+        'GET',
+        `/companies/${enc(slug)}/goals/${enc(ref)}`,
+      )
+    ).data;
+  }
+
+  setGoal(slug: string, request: SetGoalRequest): Promise<MutationResponse<GoalDetail>> {
+    return this.#request('POST', `/companies/${enc(slug)}/goals`, request, randomUUID());
+  }
+
+  signOffGoal(
+    slug: string,
+    ref: string,
+    request: SignOffGoalRequest,
+  ): Promise<MutationResponse<GoalDetail>> {
+    return this.#request(
+      'POST',
+      `/companies/${enc(slug)}/goals/${enc(ref)}/sign-off`,
+      request,
+      randomUUID(),
+    );
+  }
+
+  async initiative(slug: string, ref: string): Promise<InitiativeDetail> {
+    return (
+      await this.#request<DataResponse<InitiativeDetail>>(
+        'GET',
+        `/companies/${enc(slug)}/initiatives/${enc(ref)}`,
+      )
+    ).data;
+  }
+
+  /** Open tasks by default; `status` may be a task status, `open` or `all`. */
+  async tasks(
+    slug: string,
+    filter: { assignee?: string; status?: string } = {},
+  ): Promise<TaskSummary[]> {
+    const query = new URLSearchParams();
+    if (filter.assignee) query.set('assignee', filter.assignee);
+    if (filter.status) query.set('status', filter.status);
+    const suffix = query.size > 0 ? `?${query}` : '';
+    return (
+      await this.#request<DataResponse<TaskSummary[]>>(
+        'GET',
+        `/companies/${enc(slug)}/tasks${suffix}`,
+      )
+    ).data;
+  }
+
+  async task(slug: string, ref: string): Promise<TaskDetail> {
+    return (
+      await this.#request<DataResponse<TaskDetail>>(
+        'GET',
+        `/companies/${enc(slug)}/tasks/${enc(ref)}`,
+      )
+    ).data;
+  }
+
+  /** Cancels a goal, initiative or task, and every open child of it. */
+  cancelWork(
+    slug: string,
+    ref: string,
+    request: CancelWorkRequest,
+  ): Promise<MutationResponse<CancelResult>> {
+    return this.#request(
+      'POST',
+      `/companies/${enc(slug)}/work/${enc(ref)}/cancel`,
+      request,
+      randomUUID(),
+    );
   }
 
   async shutdown(): Promise<ShutdownResponse> {

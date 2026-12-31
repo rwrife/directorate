@@ -3,12 +3,16 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type RunningDaemon, silentLogger, startDaemon } from '@directorate/daemon';
-import type {
-  AgentDetail,
-  AgentsPage,
-  CompanyDetail,
-  EventsPage,
-  MessageInfo,
+import {
+  type AgentDetail,
+  type AgentsPage,
+  type CompanyDetail,
+  EVENT_TYPES,
+  type EventsPage,
+  type GoalDetail,
+  type JsonValue,
+  type MessageInfo,
+  newId,
 } from '@directorate/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { type CliIo, run } from './cli.js';
@@ -399,6 +403,148 @@ describe('messaging commands', () => {
     expect((await cli(['messages', 'acme', '#nope'])).code).toBe(1);
     expect((await cli(['messages', 'acme', '#company', '--limit', 'x'])).code).toBe(2);
     expect((await cli(['message', 'post', 'acme', '#company'])).code).toBe(2);
+  });
+});
+
+describe('work commands', () => {
+  beforeEach(async () => {
+    await startInProcess();
+    await cli(['company', 'create', 'Acme']);
+  });
+
+  /** Plans an initiative with one task under a goal, as the CEO and the engineering head would. */
+  async function plan(goal: string) {
+    const company = (daemon as RunningDaemon).companies.require('acme');
+    await company.runner.idle();
+    const agent = (handle: string) => company.runner.state.org.handles[handle] as `agt_${string}`;
+    const write = async (handle: string, type: string, payload: { [key: string]: JsonValue }) => {
+      await company.ledger.append({ type, actor: agent(handle), payload });
+      await company.runner.idle();
+    };
+    const initiative = newId('ini');
+    const task = newId('tsk');
+    await write('ceo', EVENT_TYPES.initiativeCreated, {
+      initiative,
+      goal,
+      title: 'Sign-up flow',
+      scope: 'The sign-up page and API.',
+      dod: ['Page and API exist'],
+      owner: agent('eng-head'),
+    });
+    await write('eng-head', EVENT_TYPES.taskCreated, {
+      task,
+      initiative,
+      title: 'Build the sign-up API',
+      description: 'POST /signup.',
+      dod: ['Returns 201'],
+      assignee: agent('software-engineer'),
+      kinds: ['code'],
+      gates: ['qa'],
+      due: null,
+    });
+    await write('software-engineer', EVENT_TYPES.taskSubmitted, {
+      task,
+      round: 1,
+      summary: 'Built it.',
+      result: 'POST /signup returns 201.',
+    });
+    expect(company.runner.state.rejected).toEqual([]);
+    return { initiative, task };
+  }
+
+  it('sets goals and shows the work tree, tasks and their results', async () => {
+    const set = await cli([
+      'goal',
+      'set',
+      'acme',
+      'Ship the beta',
+      '--outcome',
+      'Customers can sign up.',
+      '--dod',
+      'Sign-up works',
+      '--dod',
+      'Docs exist',
+      '--priority',
+      'high',
+      '--sign-off',
+    ]);
+    expect(set.code).toBe(0);
+    const goal = /^Set goal (gol_\w+) for @ceo: Ship the beta\n$/.exec(set.stdout)?.[1] as string;
+    expect(goal).toBeDefined();
+
+    expect((await cli(['goal', 'list', 'acme'])).stdout).toMatch(
+      new RegExp(
+        `^${goal}\\s+planned\\s+high\\s+0 initiatives, 0/0 tasks done\\s+Ship the beta$`,
+        'm',
+      ),
+    );
+    const { initiative, task } = await plan(goal);
+
+    const shown = await cli(['goal', 'show', 'acme', goal.slice(0, 20)]);
+    expect(shown.stdout).toContain(`Ship the beta (${goal})`);
+    expect(shown.stdout).toMatch(/^ {2}sign-off\s+required$/m);
+    expect(shown.stdout).toContain('  - Docs exist');
+    expect(shown.stdout).toContain(
+      `  ${initiative}  active  Sign-up flow (@eng-head, 0/1 tasks done)`,
+    );
+    expect(shown.stdout).toMatch(
+      new RegExp(
+        `^ {4}${task}\\s+in_review\\s+@software-engineer\\s+qa\\s+Build the sign-up API$`,
+        'm',
+      ),
+    );
+    const json = JSON.parse(
+      (await cli(['goal', 'show', 'acme', goal, '--json'])).stdout,
+    ) as GoalDetail;
+    expect(json.initiativeList[0]?.taskList[0]?.id).toBe(task);
+
+    const tasks = await cli(['task', 'list', 'acme', '--assignee', 'software-engineer']);
+    expect(tasks.stdout.split('\n')[0]).toMatch(/^ID\s+STATUS\s+ASSIGNEE\s+GATES\s+TITLE$/);
+    expect(tasks.stdout).toContain(task);
+    expect((await cli(['task', 'list', 'acme', '--assignee', 'cto'])).stdout).toBe(
+      'No open tasks\n',
+    );
+    expect((await cli(['task', 'list', 'acme', '--status', 'done'])).stdout).toBe('No tasks\n');
+
+    const card = (await cli(['task', 'show', 'acme', task])).stdout;
+    expect(card).toContain(`Build the sign-up API (${task})`);
+    expect(card).toMatch(
+      /^Gates \(round 1\)\n {2}GATE\s+REVIEWER\s+VERDICT\n {2}qa\s+@qa-head\s+pending$/m,
+    );
+    expect(card).toMatch(
+      /^Result \(round 1, .+\)\n {2}Built it\.\n\n {2}POST \/signup returns 201\.$/m,
+    );
+
+    const ini = (await cli(['initiative', 'show', 'acme', initiative])).stdout;
+    expect(ini).toContain(`Sign-up flow (${initiative})`);
+    expect(ini).toMatch(/^ {2}auditor\s+@cto$/m);
+  });
+
+  it('cancels work and reports what the rules refuse', async () => {
+    expect((await cli(['goal', 'set', 'acme', 'T', '--dod', 'D'])).code).toBe(2);
+    expect((await cli(['goal', 'set', 'acme', 'T', '--outcome', 'O'])).code).toBe(2);
+    expect(
+      (await cli(['goal', 'set', 'acme', 'T', '--outcome', 'O', '--dod', 'D', '--priority', 'now']))
+        .code,
+    ).toBe(2);
+    expect((await cli(['goal', 'list', 'acme'])).stdout).toMatch(/^No goals yet/);
+
+    const set = await cli(['goal', 'set', 'acme', 'T', '--outcome', 'O', '--dod', 'D', '--json']);
+    const goal = (JSON.parse(set.stdout) as GoalDetail).id;
+    const { task } = await plan(goal);
+    expect(await cli(['goal', 'sign-off', 'acme', goal])).toMatchObject({
+      code: 1,
+      stderr: 'error: The goal is active, not awaiting sign-off\n',
+    });
+    expect((await cli(['work', 'cancel', 'acme', task, 'Not needed.'])).stdout).toBe(
+      `Cancelled task ${task}\n`,
+    );
+    expect((await cli(['work', 'cancel', 'acme', goal, 'Change of plans.'])).stdout).toBe(
+      `Cancelled goal ${goal} and 1 open item under it\n`,
+    );
+    const card = (await cli(['task', 'show', 'acme', task])).stdout;
+    expect(card).toMatch(/^Cancelled by board .+: Not needed\.$/m);
+    expect((await cli(['goal', 'list', 'acme'])).stdout).toMatch(/\s+cancelled\s+/);
   });
 });
 

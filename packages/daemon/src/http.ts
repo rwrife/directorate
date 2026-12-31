@@ -4,6 +4,7 @@ import {
   type AgentsPage,
   API_PREFIX,
   type ApiErrorBody,
+  cancelWorkRequestSchema,
   createCompanyRequestSchema,
   EVENTS_PAGE_DEFAULT,
   EVENTS_PAGE_MAX,
@@ -14,6 +15,8 @@ import {
   postMessageRequestSchema,
   type Schema,
   type ShutdownResponse,
+  setGoalRequestSchema,
+  signOffGoalRequestSchema,
   updateCompanyRequestSchema,
 } from '@directorate/shared';
 import {
@@ -31,6 +34,16 @@ import { agentInbox, channelMessages, listChannels, postBoardMessage } from './m
 import { type Office, officeInfo } from './office.js';
 import type { TemplateLibrary } from './templates.js';
 import { wakeAgent } from './wakes.js';
+import {
+  cancelWork,
+  goalDetail,
+  initiativeDetail,
+  listGoals,
+  listTasks,
+  setGoal,
+  signOffGoal,
+  taskDetail,
+} from './work.js';
 
 export const MAX_BODY_BYTES = 1024 * 1024;
 const IDEMPOTENCY_CACHE_SIZE = 512;
@@ -194,6 +207,67 @@ export function createApiHandler(
         const company = companies.require(request.params.slug as string);
         const { message, events } = await postBoardMessage(company, input);
         return ok({ data: message, events }, 201);
+      },
+    }),
+    route('/companies/:slug/goals', {
+      GET: async ({ params }) => {
+        const company = companies.require(params.slug as string);
+        await company.runner.idle();
+        return ok({ data: listGoals(company) });
+      },
+      POST: async (request) => {
+        const input = request.body(setGoalRequestSchema);
+        const company = companies.require(request.params.slug as string);
+        const { goal, events } = await setGoal(company, input);
+        return ok({ data: goal, events }, 201);
+      },
+    }),
+    route('/companies/:slug/goals/:goal', {
+      GET: async ({ params }) => {
+        const company = companies.require(params.slug as string);
+        await company.runner.idle();
+        return ok({ data: goalDetail(company, params.goal as string) });
+      },
+    }),
+    route('/companies/:slug/goals/:goal/sign-off', {
+      POST: async (request) => {
+        const input = request.body(signOffGoalRequestSchema);
+        const company = companies.require(request.params.slug as string);
+        const { goal, events } = await signOffGoal(company, request.params.goal as string, input);
+        return ok({ data: goal, events });
+      },
+    }),
+    route('/companies/:slug/initiatives/:initiative', {
+      GET: async ({ params }) => {
+        const company = companies.require(params.slug as string);
+        await company.runner.idle();
+        return ok({ data: initiativeDetail(company, params.initiative as string) });
+      },
+    }),
+    route('/companies/:slug/tasks', {
+      GET: async ({ params, query }) => {
+        const company = companies.require(params.slug as string);
+        await company.runner.idle();
+        const filter = {
+          assignee: query.get('assignee') ?? undefined,
+          status: query.get('status') ?? undefined,
+        };
+        return ok({ data: listTasks(company, filter) });
+      },
+    }),
+    route('/companies/:slug/tasks/:task', {
+      GET: async ({ params }) => {
+        const company = companies.require(params.slug as string);
+        await company.runner.idle();
+        return ok({ data: taskDetail(company, params.task as string) });
+      },
+    }),
+    route('/companies/:slug/work/:item/cancel', {
+      POST: async (request) => {
+        const input = request.body(cancelWorkRequestSchema);
+        const company = companies.require(request.params.slug as string);
+        const { result, events } = await cancelWork(company, request.params.item as string, input);
+        return ok({ data: result, events });
       },
     }),
     route('/companies/:slug/events', {
