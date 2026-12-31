@@ -24,5 +24,8 @@ export default defineConfig({
   test: {
     include: ['packages/*/src/**/*.test.ts', 'apps/*/src/**/*.test.ts'],
     environment: 'node',
+    // Integration tests run a real daemon and spawn git, which is slow on Windows CI runners.
+    testTimeout: 20_000,
+    hookTimeout: 20_000,
   },
 });
