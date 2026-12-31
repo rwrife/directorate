@@ -2,7 +2,7 @@ import { AUTONOMY_LEVELS, EVENT_TYPES, type EventDraft } from '@directorate/shar
 import { describe, expect, it } from 'vitest';
 import { companyProjection } from './company.js';
 import { ProjectionRunner } from './projection.js';
-import { SimulatedNetwork } from './testing/index.js';
+import { meshViolations, SimulatedNetwork } from './testing/index.js';
 
 const noted = (n: number): EventDraft => ({ type: 'test.noted', actor: 'system', payload: { n } });
 
@@ -19,13 +19,16 @@ async function expectConverged(network: SimulatedNetwork): Promise<void> {
   // Incremental updates with rewinds must match a fold from scratch.
   const fresh = new ProjectionRunner(network.office(0).store, companyProjection);
   expect(await fresh.rebuild()).toEqual(states[0]);
+  expect(await meshViolations(network)).toEqual([]);
 }
 
 describe('mesh convergence (simulated)', () => {
   let rewinds = 0;
+  let duplicates = 0;
+  let interruptions = 0;
 
   it.each(Array.from({ length: 24 }, (_, i) => i + 1))(
-    'seed %i: any delivery order, loss, partition and skew converges',
+    'seed %i: any delivery order, loss, duplication, interruption, partition and skew converges',
     async (seed) => {
       const network = await SimulatedNetwork.create({ offices: 3, seed, skewMs: [0, 1500, -2000] });
       const random = network.random;
@@ -50,18 +53,28 @@ describe('mesh convergence (simulated)', () => {
           if (random() < 0.5) network.partition([0], [1, 2]);
           else network.heal();
         } else {
-          await network.gossip({ dropRate: 0.2 });
+          const report = await network.gossip({
+            dropRate: 0.2,
+            duplicateRate: 0.1,
+            interruptRate: 0.15,
+            pageSize: 1 + Math.floor(random() * 6),
+          });
+          duplicates += (report?.pulled.duplicates ?? 0) + (report?.pushed.duplicates ?? 0);
         }
+        if (step % 20 === 19) expect(await meshViolations(network)).toEqual([]);
       }
       network.heal();
       await network.syncAll();
       await expectConverged(network);
       rewinds += network.offices.reduce((n, o) => n + o.runner.stats.rewinds, 0);
+      interruptions += network.interruptions;
     },
   );
 
-  it('exercised late entries that forced rewinds', () => {
+  it('exercised late entries that forced rewinds, duplicates and interrupted syncs', () => {
     expect(rewinds).toBeGreaterThan(0);
+    expect(duplicates).toBeGreaterThan(0);
+    expect(interruptions).toBeGreaterThan(0);
   });
 
   it('keeps working while partitioned and merges on reconnect', async () => {
@@ -117,6 +130,15 @@ describe('mesh convergence (simulated)', () => {
         office: lost.keys.officeId,
         reason: 'Office is revoked',
       },
+    ]);
+
+    // Had the entry taken effect, the invariant check would say so.
+    const office = network.office(0);
+    const broken = {
+      offices: [{ ...office, runner: { state: { ...state, rejected: [] } } }],
+    } as unknown as SimulatedNetwork;
+    expect(await meshViolations(broken)).toEqual([
+      `office-1: test.noted ${stolen?.id.slice(0, 12)} from ${lost.keys.officeId.slice(0, 12)} took effect after its office was revoked`,
     ]);
   });
 });
