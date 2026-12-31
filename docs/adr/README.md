@@ -44,3 +44,4 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by ADR-N
 | [0025](0025-work-engine-goals-tasks-review-gates-and-stalls.md) | Work engine: goals, tasks, review gates and stalls | Accepted |
 | [0026](0026-knowledge-wiki-search-questions-and-curation.md) | Knowledge: wiki, search, questions and curation | Accepted |
 | [0027](0027-governance-policy-approvals-budgets-and-hiring.md) | Governance: policy, approvals, budgets and hiring | Accepted |
+| [0028](0028-v0-1-release-real-providers-scenario-and-packaging.md) | The v0.1 release: real providers, the scenario and packaging | Accepted |
