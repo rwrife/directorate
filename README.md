@@ -92,7 +92,7 @@ A company on a single machine is simply a mesh of one. See [MESH](docs/MESH.md) 
 
 ## Try it
 
-What works today: run the daemon, create a company from the `software-studio` template, inspect its departments and agents, change its autonomy level, and watch its event log. You need **Node.js 24 or later** and **pnpm** (`npm install -g pnpm`).
+What works today: run the daemon, create a company from the `software-studio` template (its files are versioned with git and its org is recorded in the ledger), inspect its departments and agents, change its autonomy level, and watch its event log. You need **Node.js 24 or later** and **pnpm** (`npm install -g pnpm`).
 
 ```text
 git clone https://github.com/rwrife/directorate.git
@@ -103,6 +103,8 @@ pnpm build
 node apps/cli/dist/main.js daemon start --detach
 node apps/cli/dist/main.js company create "Acme Studio"
 node apps/cli/dist/main.js company show acme-studio
+node apps/cli/dist/main.js agent list acme-studio
+node apps/cli/dist/main.js agent show acme-studio ceo
 node apps/cli/dist/main.js company autonomy acme-studio supervised
 node apps/cli/dist/main.js events acme-studio --follow     # Ctrl+C to stop
 node apps/cli/dist/main.js daemon stop

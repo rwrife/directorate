@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type RunningDaemon, silentLogger, startDaemon } from '@directorate/daemon';
-import type { CompanyDetail, EventsPage } from '@directorate/shared';
+import type { AgentDetail, AgentsPage, CompanyDetail, EventsPage } from '@directorate/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { type CliIo, run } from './cli.js';
 import { DaemonClient } from './client.js';
@@ -198,7 +198,7 @@ describe('company commands', () => {
 
     const list = await cli(['company', 'list']);
     expect(list.stdout.split('\n')[0]).toMatch(/^SLUG\s+NAME\s+AUTONOMY\s+OFFICES\s+EVENTS$/);
-    expect(list.stdout).toMatch(/acme-studio\s+Acme Studio\s+balanced\s+1\s+1/);
+    expect(list.stdout).toMatch(/acme-studio\s+Acme Studio\s+balanced\s+1\s+19$/m);
 
     const show = await cli(['company', 'show', 'acme-studio']);
     expect(show.stdout).toContain('Acme Studio (acme-studio)');
@@ -261,6 +261,49 @@ describe('company commands', () => {
   });
 });
 
+describe('agent commands', () => {
+  beforeEach(async () => {
+    await startInProcess();
+    await cli(['company', 'create', 'Acme']);
+  });
+
+  it('lists agents and shows one by handle or id', async () => {
+    const list = await cli(['agent', 'list', 'acme']);
+    expect(list.code).toBe(0);
+    const lines = list.stdout.trimEnd().split('\n');
+    expect(lines[0]).toMatch(/^HANDLE\s+NAME\s+TIER\s+DEPARTMENT\s+REPORTS TO\s+STATUS\s+MODEL$/);
+    expect(lines).toHaveLength(13);
+    expect(lines[1]).toMatch(/^ceo\s+.+\s+1\s+-\s+board\s+active\s+mock\/scripted$/);
+
+    const show = await cli(['agent', 'show', 'acme', '@ceo']);
+    expect(show.code).toBe(0);
+    expect(show.stdout).toMatch(/^.+ \(@ceo\)$/m);
+    expect(show.stdout).toMatch(/^\s+tier\s+1 \(director\)$/m);
+    expect(show.stdout).toMatch(/^\s+home office\s+ofc_/m);
+    expect(show.stdout).toMatch(/^\s+tools\s+.*org\.propose_hire/m);
+    expect(show.stdout).toMatch(/^\s+file\s+agents\/ceo\.md$/m);
+    expect(show.stdout).toMatch(/^\s+hired\s+from the template \([0-9a-f]{12}\)$/m);
+
+    const agents = JSON.parse(
+      (await cli(['agent', 'list', 'acme', '--json'])).stdout,
+    ) as AgentsPage;
+    const id = agents.data.find((a) => a.handle === 'ceo')?.id as string;
+    const byId = JSON.parse(
+      (await cli(['agent', 'show', 'acme', id, '--json'])).stdout,
+    ) as AgentDetail;
+    expect(byId).toMatchObject({ id, handle: 'ceo', source: 'template' });
+  });
+
+  it('reports unknown agents and companies', async () => {
+    expect(await cli(['agent', 'show', 'acme', 'nobody'])).toMatchObject({
+      code: 1,
+      stderr: 'error: No agent "nobody" in acme\n',
+    });
+    expect((await cli(['agent', 'list', 'nope'])).code).toBe(1);
+    expect((await cli(['agent', 'show', 'acme'])).code).toBe(2);
+  });
+});
+
 describe('events', () => {
   beforeEach(async () => {
     await startInProcess();
@@ -271,17 +314,19 @@ describe('events', () => {
     await cli(['company', 'autonomy', 'acme', 'autonomous']);
     const all = await cli(['events', 'acme']);
     const lines = all.stdout.trimEnd().split('\n');
-    expect(lines).toHaveLength(2);
+    // company.created, 6 departments and 12 hires, then the autonomy change.
+    expect(lines).toHaveLength(20);
     expect(lines[0]).toMatch(
       /^\s+1 {2}\d{4}-\d\d-\d\dT.+Z {2}company\.created\s+board\s+\{"name":"Acme"/,
     );
-    expect(lines[1]).toMatch(/autonomy\.changed\s+board\s+\{"autonomy":"autonomous"\}/);
+    expect(lines[1]).toMatch(/department\.config_loaded\s+board\s+\{"department":/);
+    expect(lines[19]).toMatch(/autonomy\.changed\s+board\s+\{"autonomy":"autonomous"\}/);
 
     expect((await cli(['events', 'acme', '--limit', '1'])).stdout).toContain('(more: --after 1)');
     const page = JSON.parse(
-      (await cli(['events', 'acme', '--after', '1', '--json'])).stdout,
+      (await cli(['events', 'acme', '--after', '19', '--json'])).stdout,
     ) as EventsPage;
-    expect(page.data.map((r) => r.seq)).toEqual([2]);
+    expect(page.data.map((r) => r.seq)).toEqual([20]);
     expect((await cli(['events', 'acme', '--after', 'x'])).code).toBe(2);
   });
 

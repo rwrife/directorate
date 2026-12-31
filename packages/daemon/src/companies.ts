@@ -1,20 +1,26 @@
 import { access, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, normalize, sep } from 'node:path';
 import {
+  buildOrgIndex,
   type Clock,
   type CompanyDefinition,
-  type CompanyState,
-  companyProjection,
+  type CompanyModel,
+  companyModelProjection,
   foundCompany,
   instantiateTemplate,
   type KeyDirectory,
   type Ledger,
   loadCompany,
-  modelFor,
+  type OrgIndex,
+  type OrgIndexEntry,
   openCompany,
+  orgSeedDrafts,
   ProjectionRunner,
 } from '@directorate/core';
 import {
+  AGENT_ID_REGEX,
+  type AgentDetail,
+  type AgentSummary,
   type Autonomy,
   type CompanyDetail,
   type CompanySummary,
@@ -40,7 +46,7 @@ export interface HostedCompany {
   readonly store: SqliteEventStore;
   readonly ledger: Ledger;
   readonly directory: KeyDirectory;
-  readonly runner: ProjectionRunner<CompanyState>;
+  readonly runner: ProjectionRunner<CompanyModel>;
   readonly unfollow: () => void;
   definition: CompanyDefinition;
   /** The company repo's current commit; null if it is not versioned or has no commits. */
@@ -151,6 +157,13 @@ export class CompanyService {
           template: instance.value.template.id,
           autonomy: instance.value.company.config.autonomy,
         });
+        // Record the org in the ledger (ADR-0023): every department and agent, homed here.
+        const seed = await founded.ledger.append(
+          orgSeedDrafts(instance.value.company, {
+            homeOffice: office.keys.officeId,
+            causationId: founded.genesis.id,
+          }),
+        );
         const company = await this.#host(slug, paths.dir, store, founded, instance.value.company);
         await this.#commit(
           company,
@@ -162,7 +175,7 @@ export class CompanyService {
           company: company.id,
           template: request.template,
         });
-        return { company, events: [founded.genesis] };
+        return { company, events: [founded.genesis, ...seed] };
       } catch (error) {
         await store?.close();
         await rm(paths.dir, { recursive: true, force: true });
@@ -245,7 +258,7 @@ export class CompanyService {
       throw new Error(`Its files are invalid: ${first?.path}: ${first?.message}`);
     }
     const store = SqliteEventStore.open(paths.database);
-    let company: HostedCompany;
+    let company: HostedCompany | undefined;
     try {
       const opened = await openCompany({
         keys: this.#options.office.keys,
@@ -253,7 +266,13 @@ export class CompanyService {
         clock: this.#options.clock,
       });
       company = await this.#host(slug, paths.dir, store, opened, definition.value);
+      await this.#seedOrg(company);
     } catch (error) {
+      if (company) {
+        company.unfollow();
+        await company.runner.idle();
+        this.#companies.delete(slug);
+      }
       await store.close();
       throw error;
     }
@@ -270,6 +289,27 @@ export class CompanyService {
     return company;
   }
 
+  /**
+   * Records the org of a company created before org records existed. Only the founding office
+   * does this, so offices that join later never record a second copy.
+   */
+  async #seedOrg(company: HostedCompany): Promise<void> {
+    const model = company.runner.state;
+    const office = this.#options.office.keys.officeId;
+    if (!model.company || model.company.foundingOffice !== office) return;
+    if (Object.keys(model.org.agents).length > 0 || Object.keys(model.org.departments).length > 0) {
+      return;
+    }
+    const events = await company.ledger.append(
+      orgSeedDrafts(company.definition, { homeOffice: office, causationId: model.company.genesis }),
+    );
+    await company.runner.idle();
+    this.#options.logger.info('Recorded the org of a company created before org records', {
+      slug: company.slug,
+      events: events.length,
+    });
+  }
+
   async #host(
     slug: string,
     dir: string,
@@ -277,7 +317,7 @@ export class CompanyService {
     opened: { company: string; ledger: Ledger; directory: KeyDirectory },
     definition: CompanyDefinition,
   ): Promise<HostedCompany> {
-    const runner = new ProjectionRunner(store, companyProjection);
+    const runner = new ProjectionRunner(store, companyModelProjection);
     const unfollow = runner.follow(opened.ledger, (error) =>
       this.#options.logger.error('Projection update failed', {
         slug,
@@ -319,7 +359,7 @@ export function summarize(company: HostedCompany): CompanySummary {
 
 export function describe(company: HostedCompany): CompanyDetail {
   const state = company.runner.state;
-  const { config, departments, agents } = company.definition;
+  const index = orgIndex(company);
   return {
     ...summarize(company),
     foundingOffice: state.company?.foundingOffice ?? '',
@@ -328,25 +368,59 @@ export function describe(company: HostedCompany): CompanyDetail {
       name: o.name,
       status: o.status,
     })),
-    departments: departments.map(({ config: d }) => ({
+    departments: company.definition.departments.map(({ config: d }) => ({
       id: d.id,
       name: d.name,
       head: d.head,
       sponsor: d.sponsor,
       reviewGate: d.review_gate !== null,
     })),
-    agents: agents.map(({ frontmatter: a }) => ({
-      id: a.id ?? '',
-      handle: a.handle,
-      name: a.name,
-      role: a.role,
-      tier: a.tier,
-      department: a.department,
-      reportsTo: a.reports_to,
-      model: modelFor(config, a),
-    })),
+    agents: index.agents.map(agentSummary),
+    orgProblems: [...index.problems],
     rejected: state.rejected.length,
     repo: { path: company.dir, head: company.head },
+  };
+}
+
+/** The ledger's org joined with the agent files (ADR-0023). */
+export function orgIndex(company: HostedCompany): OrgIndex {
+  return buildOrgIndex(company.definition, company.runner.state.org);
+}
+
+/** Finds a hired agent by id or handle (a leading `@` is allowed). */
+export function findAgent(company: HostedCompany, ref: string): OrgIndexEntry {
+  const key = ref.startsWith('@') ? ref.slice(1) : ref;
+  const org = company.runner.state.org;
+  const id = AGENT_ID_REGEX.test(key) ? key : org.handles[key];
+  const entry = id === undefined ? undefined : orgIndex(company).agents.find((a) => a.id === id);
+  if (!entry) throw new ApiError('not_found', `No agent "${ref}" in ${company.slug}`);
+  return entry;
+}
+
+export function agentSummary(entry: OrgIndexEntry): AgentSummary {
+  return {
+    id: entry.id,
+    handle: entry.handle,
+    name: entry.name,
+    role: entry.role,
+    tier: entry.tier,
+    department: entry.department,
+    reportsTo: entry.reportsTo,
+    model: entry.model,
+    status: entry.status,
+    homeOffice: entry.homeOffice,
+  };
+}
+
+export function agentDetail(entry: OrgIndexEntry): AgentDetail {
+  return {
+    ...agentSummary(entry),
+    source: entry.source,
+    hiredBy: entry.hiredBy,
+    tools: [...entry.tools],
+    skills: [...entry.skills],
+    definitionPath: entry.definitionPath,
+    persona: entry.persona,
   };
 }
 

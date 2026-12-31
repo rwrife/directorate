@@ -1,7 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { IdSource } from '@directorate/shared';
 import { describe, expect, it } from 'vitest';
 import {
   type CompanyFiles,
@@ -10,7 +9,7 @@ import {
   loadTemplate,
   modelFor,
 } from './company-definition.js';
-import { seededRandom } from './testing/index.js';
+import { miniTemplateFiles as miniTemplate, seededIds } from './testing/index.js';
 
 const TEMPLATE_DIR = fileURLToPath(new URL('../../../templates/software-studio/', import.meta.url));
 
@@ -27,48 +26,7 @@ function readTree(dir: string): Map<string, string> {
   return files;
 }
 
-function seededIds(seed: number): IdSource {
-  const random = seededRandom(seed);
-  return {
-    now: () => 1_767_225_600_000,
-    randomBytes: (n) => Uint8Array.from({ length: n }, () => Math.floor(random() * 256)),
-  };
-}
-
 const agent = (fields: string, persona = 'Persona.') => `---\n${fields}\n---\n${persona}\n`;
-
-/** A small valid template: a CEO, one department with a head and one engineer. */
-function miniTemplate(): Map<string, string> {
-  return new Map([
-    ['template.yaml', 'schema: 1\nid: mini\nname: Mini\nversion: 1.0.0\ndescription: Tiny.\n'],
-    [
-      'company.yaml',
-      'schema: 1\nautonomy: balanced\nmodels:\n  default: mock/scripted\nbudget:\n  tokens_per_month: null\n  warn_at: 0.8\n  pause_at: 1\nconcurrency:\n  max_active_agents: 2\n',
-    ],
-    ['charter.md', '# Charter\n'],
-    [
-      'departments/eng/department.yaml',
-      'schema: 1\nid: eng\nname: Eng\ndescription: Builds.\nhead: eng-head\nsponsor: ceo\nreview_gate: null\n',
-    ],
-    ['departments/eng/standards.md', '# Standards\n'],
-    [
-      'agents/ceo.md',
-      agent(
-        'handle: ceo\nname: CEO\nrole: ceo\ntier: 1\ndepartment: null\nreports_to: board\ntools: [org.propose_hire]',
-      ),
-    ],
-    [
-      'agents/eng-head.md',
-      agent(
-        'handle: eng-head\nname: Head\nrole: eng-head\ntier: 2\ndepartment: eng\nreports_to: ceo',
-      ),
-    ],
-    [
-      'agents/dev.md',
-      agent('handle: dev\nname: Dev\nrole: dev\ntier: 3\ndepartment: eng\nreports_to: eng-head'),
-    ],
-  ]);
-}
 
 function problemsOf(files: CompanyFiles): string[] {
   const result = loadTemplate(files);

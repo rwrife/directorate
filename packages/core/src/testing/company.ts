@@ -1,0 +1,116 @@
+import type { IdSource, SignedEvent } from '@directorate/shared';
+import { VirtualClock } from '../clock.js';
+import { type CompanyLedger, foundCompany } from '../company.js';
+import { type CompanyDefinition, instantiateTemplate } from '../company-definition.js';
+import { type CompanyModel, companyModelProjection } from '../company-model.js';
+import type { OfficeKeys } from '../keys.js';
+import { MemoryEventStore } from '../memory-event-store.js';
+import { orgSeedDrafts } from '../org.js';
+import { ProjectionRunner } from '../projection.js';
+import { TEST_EPOCH_MS, testOfficeKeys } from './fixtures.js';
+import { seededRandom } from './network.js';
+
+/** Deterministic ids for tests. */
+export function seededIds(seed: number, now = () => TEST_EPOCH_MS): IdSource {
+  const random = seededRandom(seed);
+  return {
+    now,
+    randomBytes: (n) => Uint8Array.from({ length: n }, () => Math.floor(random() * 256)),
+  };
+}
+
+const agentFile = (fields: string, persona = 'Persona.') => `---\n${fields}\n---\n${persona}\n`;
+
+/** A small valid template: a CEO, one department with a head and one engineer. */
+export function miniTemplateFiles(): Map<string, string> {
+  return new Map([
+    ['template.yaml', 'schema: 1\nid: mini\nname: Mini\nversion: 1.0.0\ndescription: Tiny.\n'],
+    [
+      'company.yaml',
+      'schema: 1\nautonomy: balanced\nmodels:\n  default: mock/scripted\nbudget:\n  tokens_per_month: null\n  warn_at: 0.8\n  pause_at: 1\nconcurrency:\n  max_active_agents: 2\n',
+    ],
+    ['charter.md', '# Charter\n'],
+    [
+      'departments/eng/department.yaml',
+      'schema: 1\nid: eng\nname: Eng\ndescription: Builds.\nhead: eng-head\nsponsor: ceo\nreview_gate: null\n',
+    ],
+    ['departments/eng/standards.md', '# Standards\n'],
+    [
+      'agents/ceo.md',
+      agentFile(
+        'handle: ceo\nname: CEO\nrole: ceo\ntier: 1\ndepartment: null\nreports_to: board\ntools: [org.propose_hire]',
+      ),
+    ],
+    [
+      'agents/eng-head.md',
+      agentFile(
+        'handle: eng-head\nname: Head\nrole: eng-head\ntier: 2\ndepartment: eng\nreports_to: ceo',
+      ),
+    ],
+    [
+      'agents/dev.md',
+      agentFile(
+        'handle: dev\nname: Dev\nrole: dev\ntier: 3\ndepartment: eng\nreports_to: eng-head',
+      ),
+    ],
+  ]);
+}
+
+export interface TestCompany extends CompanyLedger {
+  readonly keys: OfficeKeys;
+  readonly store: MemoryEventStore;
+  readonly clock: VirtualClock;
+  readonly definition: CompanyDefinition;
+  readonly genesis: SignedEvent;
+  readonly seed: readonly SignedEvent[];
+  readonly runner: ProjectionRunner<CompanyModel>;
+  /** The company model once every stored entry has been applied. */
+  model(): Promise<CompanyModel>;
+}
+
+/**
+ * Founds a company from a template (the mini template by default) on an in-memory store and
+ * records its org, as the daemon does. Everything is deterministic.
+ */
+export async function foundTestCompany(
+  options: {
+    files?: Map<string, string>;
+    keys?: OfficeKeys;
+    clock?: VirtualClock;
+    seed?: boolean;
+  } = {},
+): Promise<TestCompany> {
+  const keys = options.keys ?? testOfficeKeys(1);
+  const clock = options.clock ?? new VirtualClock(TEST_EPOCH_MS);
+  const instance = instantiateTemplate(options.files ?? miniTemplateFiles(), {
+    name: 'Mini Co',
+    slug: 'mini-co',
+    ids: seededIds(1),
+  });
+  if (!instance.ok) throw new Error(JSON.stringify(instance.problems));
+  const definition = instance.value.company;
+  const store = new MemoryEventStore();
+  const founded = await foundCompany({
+    keys,
+    store,
+    clock,
+    name: 'Mini Co',
+    slug: 'mini-co',
+    officeName: 'Test Office',
+    template: instance.value.template.id,
+    ids: seededIds(2),
+  });
+  const seed =
+    options.seed === false
+      ? []
+      : await founded.ledger.append(
+          orgSeedDrafts(definition, { homeOffice: keys.officeId, causationId: founded.genesis.id }),
+        );
+  const runner = new ProjectionRunner(store, companyModelProjection);
+  runner.follow(founded.ledger);
+  const model = async () => {
+    await runner.idle();
+    return runner.state;
+  };
+  return { ...founded, keys, store, clock, definition, seed, runner, model };
+}

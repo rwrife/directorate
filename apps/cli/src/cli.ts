@@ -10,7 +10,16 @@ import {
   readDaemonInfo,
   resolveHome,
 } from './discovery.js';
-import { companyCard, companyRows, eventLine, fields, table } from './format.js';
+import {
+  agentCard,
+  agentRows,
+  companyCard,
+  companyRows,
+  eventLine,
+  fields,
+  orgProblems,
+  table,
+} from './format.js';
 import { type SpawnDaemon, spawnDaemon } from './spawn.js';
 import { VERSION } from './version.js';
 
@@ -223,6 +232,34 @@ const COMMANDS: readonly Command[] = [
             ? `${data.name} autonomy is now ${data.autonomy}`
             : `${data.name} autonomy was already ${data.autonomy}`,
         );
+      return 0;
+    },
+  },
+  {
+    name: ['agent', 'list'],
+    args: ['<slug>'],
+    summary: "List a company's agents",
+    run: async (ctx) => {
+      const { client } = await discover(ctx.home);
+      const page = await client.agents(ctx.args[0] as string);
+      if (ctx.json) ctx.print(page);
+      else {
+        ctx.out(page.data.length > 0 ? agentRows(page.data) : 'No agents');
+        if (page.problems.length > 0) ctx.out(`\n${orgProblems(page.problems)}`);
+      }
+      return 0;
+    },
+  },
+  {
+    name: ['agent', 'show'],
+    args: ['<slug>', '<agent>'],
+    summary: 'Show an agent by handle or id',
+    run: async (ctx) => {
+      const [slug, ref] = ctx.args as [string, string];
+      const { client } = await discover(ctx.home);
+      const agent = await client.agent(slug, ref);
+      if (ctx.json) ctx.print(agent);
+      else ctx.out(agentCard(agent));
       return 0;
     },
   },

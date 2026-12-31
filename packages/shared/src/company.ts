@@ -13,6 +13,8 @@ export const EVENT_TYPES = {
   officeEnrolled: 'office.enrolled',
   officeRevoked: 'office.revoked',
   officeRetired: 'office.retired',
+  departmentConfigLoaded: 'department.config_loaded',
+  agentHired: 'agent.hired',
 } as const;
 
 export const AUTONOMY_LEVELS = ['supervised', 'balanced', 'autonomous'] as const;

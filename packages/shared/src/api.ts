@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { AUTONOMY_LEVELS, type Autonomy, SLUG_REGEX } from './company.js';
 import { HANDLE_REGEX } from './company-files.js';
 import type { SignedEvent } from './events.js';
+import type { AgentStatus, HireSource } from './org.js';
 
 /**
  * The daemon's client API, version 1 (ADR-0003, docs/ARCHITECTURE.md section 12). Requests are
@@ -88,20 +89,51 @@ export interface CompanyDetail extends CompanySummary {
   foundingOffice: string;
   officeList: { id: string; name: string; status: string }[];
   departments: { id: string; name: string; head: string; sponsor: string; reviewGate: boolean }[];
-  agents: {
-    id: string;
-    handle: string;
-    name: string;
-    role: string;
-    tier: number;
-    department: string | null;
-    reportsTo: string;
-    model: string;
-  }[];
+  /** Hired agents, from the ledger, with model and tools from their files. */
+  agents: AgentSummary[];
+  /** Disagreements between the ledger's org and the agent files. */
+  orgProblems: OrgProblemInfo[];
   /** Entries kept in the ledger that had no effect because they were invalid when applied. */
   rejected: number;
   /** The company repo on this office: its folder, and its git commit (null if not versioned). */
   repo: { path: string; head: string | null };
+}
+
+export interface AgentSummary {
+  id: string;
+  handle: string;
+  name: string;
+  role: string;
+  tier: 1 | 2 | 3;
+  department: string | null;
+  reportsTo: string;
+  model: string;
+  status: AgentStatus;
+  /** The office that runs this agent. */
+  homeOffice: string;
+}
+
+/** `GET /v1/companies/:slug/agents/:ref`, where `ref` is an agent id or handle. */
+export interface AgentDetail extends AgentSummary {
+  source: HireSource;
+  /** The ledger entry that hired the agent. */
+  hiredBy: string;
+  tools: string[];
+  skills: string[];
+  /** The agent's file in the company repo; null if it is missing. */
+  definitionPath: string | null;
+  persona: string;
+}
+
+export interface OrgProblemInfo {
+  kind: 'not_hired' | 'missing_definition' | 'mismatch';
+  handle: string;
+  message: string;
+}
+
+/** `GET /v1/companies/:slug/agents`. */
+export interface AgentsPage extends ListResponse<AgentSummary> {
+  problems: OrgProblemInfo[];
 }
 
 /** Every successful response wraps its result in `data`. */
