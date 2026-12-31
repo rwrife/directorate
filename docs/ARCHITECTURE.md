@@ -364,7 +364,7 @@ Goals, initiatives and tasks are decomposed by the level above: the CEO decompos
 
 The first build follows [ADR-0027](adr/0027-governance-policy-approvals-budgets-and-hiring.md): tool calls are evaluated by action class against the autonomy dial and the CISO's rules, approved actions run by themselves, budgets are token caps recorded in the ledger, and hires carry their definition.
 
-**Built so far** (Phase 5, `packages/core` and `packages/daemon`): budget accounting. Caps are `budget.set` entries; the company's is seeded from `company.yaml`, and an edit to the file is recorded as the Board's when the daemon opens the company. Every model call counts toward the company, the agent, its department and the goal of the work that woke it (`agent.woke` records the goal), per calendar month in UTC (a goal over its life). The Board sees spend against caps with `budget show` and sets caps with `budget set`.
+**Built** (Phase 5, in `packages/core`, `packages/runtime` and `packages/daemon`). Budget accounting: caps are `budget.set` entries; the company's is seeded from `company.yaml`, and an edit to the file is recorded as the Board's when the daemon opens the company. Every model call counts toward the company, the agent, its department and the goal of the work that woke it (`agent.woke` records the goal), per calendar month in UTC (a goal over its life). The Board sees spend against caps with `budget show` and sets caps with `budget set`.
 
 Budget enforcement is in the scheduler (`packages/runtime`). A running wake reserves its token limit against its scopes. An automatic wake whose least headroom (`pause_at` × cap, less spend and the other running wakes' reservations) is below `context_tokens` is held, its triggers left unread rather than dropped, and tried again when a wake ends, when a cap changes and every minute, so it wakes once the Board raises the cap or a new month begins; otherwise its token limit is clipped to that headroom. Wakes the Board starts, by hand or with a message, and escalations run anyway with the normal limit. After each wake and each cap change, and every minute, the office records `budget.threshold_crossed` for each level a scope has reached in the period (the projection keeps the first if two offices record it), and the daemon logs it as a warning. The CFO's notices for crossings come with `budget.manage`.
 
@@ -389,6 +389,8 @@ evaluate(actor, action, context) → allow | deny | require_approval | require_r
 ```
 
 Inputs: the role's tool allowlist, the autonomy level (global with per-department overrides), budget status, CISO-defined rules, and whether the action follows untrusted input.
+
+As built, `evaluatePolicy` weighs a call's action class against the agent's effective autonomy, the security rules that match it, and any review the call itself needs (risky tool grants), and returns allow, deny, or an approval with its reviewers in order. The allowlist is applied before it (a tool not granted is never offered), and budget status is enforced by the scheduler before a wake rather than per call. Untrusted input becomes an input when sandboxed tools that act on it land.
 
 ### Autonomy dial
 
@@ -440,6 +442,9 @@ Sandboxed execution, egress allowlists, secrets in the OS keychain (encrypted-fi
 | `GET`, `PATCH /v1/companies/:slug` | Company detail (offices, departments, agents, org problems, repo commit); change the autonomy level. |
 | `GET /v1/companies/:slug/agents` | Hired agents (identity and status from the ledger, model from their files, whether each is awake) and any disagreements between the two. |
 | `GET /v1/companies/:slug/agents/:ref` | One agent by id or handle, with tools, skills, persona and activity (wakes, model calls, tokens, last outcome). |
+| `POST /v1/companies/:slug/agents` | The Board hires an individual contributor into a department, like a colleague or with its own role, tools and persona; its file is written from the ledger and it wakes to an onboarding packet. |
+| `POST /v1/companies/:slug/agents/:ref/pause`, `…/resume` | The Board pauses an agent, so it does not wake, or resumes it. |
+| `POST /v1/companies/:slug/agents/:ref/offboard` | The Board offboards an agent with a handoff note: its open tasks go to a successor (by default its manager), its handle is freed and its file is archived. |
 | `POST /v1/companies/:slug/agents/:ref/wake` | The Board wakes an agent and gets an answer once it is asleep again: outcome, usage and the messages it posted. Agents also wake by themselves for direct messages, mentions and work, unless the daemon runs with `--no-agents`. |
 | `GET /v1/companies/:slug/agents/:ref/inbox` | The agent's unread messages: its channels plus mentions, excluding its own. |
 | `GET /v1/companies/:slug/channels` | `#company`, every department channel, and direct conversations that have messages. |
@@ -452,6 +457,18 @@ Sandboxed execution, egress allowlists, secrets in the OS keychain (encrypted-fi
 | `GET /v1/companies/:slug/tasks?assignee&status` | Tasks, open ones unless `status` is a task status or `all`, with stalls and escalations flagged. |
 | `GET /v1/companies/:slug/tasks/:task` | A task with its gates and reviewers, submitted results, reviews, updates and escalations. |
 | `POST /v1/companies/:slug/work/:item/cancel` | The Board cancels a goal, initiative or task, and every open item under it. |
+| `GET`, `POST /v1/companies/:slug/wiki?status` | List wiki pages; the Board writes one. |
+| `GET`, `PATCH /v1/companies/:slug/wiki/:page` | A page with its history; the Board revises it, naming the revision it read. |
+| `POST /v1/companies/:slug/wiki/:page/archive`, `…/review` | The Board archives a page, or reviews it as current or superseded by another. |
+| `GET /v1/companies/:slug/knowledge/candidates?status` | Changes agents proposed for the curator, pending by default. |
+| `POST /v1/companies/:slug/knowledge/candidates/reject` | The Board rejects candidates, with a reason. |
+| `GET /v1/companies/:slug/knowledge/search?q&limit&as` | Ranked search over pages, messages, work and answers, as the Board or as an agent sees them. |
+| `GET /v1/companies/:slug/questions?status&board`, `…/questions/:question` | The questions agents ask, or those in the Board's queue, and one with its routing and answer. |
+| `POST /v1/companies/:slug/questions/:question/answer` | The Board answers a question, with citations. |
+| `GET`, `POST /v1/companies/:slug/budget` | Spend against caps by scope this month; the Board sets or removes a cap. |
+| `GET /v1/companies/:slug/approvals?status&board`, `…/approvals/:approval` | Approvals, pending by default or only those waiting for the Board, and one with its arguments, reviewers, decisions and outcome. |
+| `POST /v1/companies/:slug/approvals/:approval/decide` | The Board approves or denies, at any step; an approved action then runs as the agent that asked. |
+| `GET`, `POST /v1/companies/:slug/policy`, `…/policy/:rule/remove` | The security rules in force; the Board adds and removes them. |
 | `GET /v1/companies/:slug/events?after&limit` | Page through this office's copy of the ledger by local `seq`. |
 | `POST /v1/daemon/shutdown` | Stop the daemon gracefully. |
 | WS `/v1/events/stream?company&after` | Backlog after the cursor, a `caught_up` marker, then live events. |

@@ -4,9 +4,13 @@ Terms used across the Directorate docs. If you introduce a new term, add it here
 
 **ACL (access control list).** Per-document rule restricting who may read or edit a wiki page or memory item. Memory is default-open within a company; ACLs protect sensitive items.
 
+**Action class.** What a tool call does, for the policy engine: `routine`, `plan`, `budget`, `hire`, `policy`, `raise`, `standards`, `external` or `destructive`. Each class needs the Board's approval at some autonomy levels; `policy` and `raise` always do.
+
 **Allowance.** A slice of a budget scope that one office may spend while disconnected. Carved out by the CFO; unused allowance returns on reconnect.
 
 **Anti-entropy.** The sync procedure in which two offices compare frontiers, request the entries they lack, and validate them before accepting. Idempotent, resumable and order-independent.
+
+**Approval.** A request for a decision, or for a tool call the policy engine gated, decided by its reviewers in order: the CISO for a security review, then the Board, which may also decide at any step. An approved call runs by itself as the agent that asked.
 
 **Ask board.** An asynchronous, per-department list of open questions that any qualified agent may answer. One of four ways agents probe for knowledge.
 
@@ -106,6 +110,8 @@ Terms used across the Directorate docs. If you introduce a new term, add it here
 
 **Placement.** The decision about which office runs a task: a Board pin, the CEO's choice among eligible offices, or the Overseer's deterministic fallback.
 
+**Policy engine.** The pure function that decides each tool call: allow it, deny it, or turn it into an approval with its reviewers, from the call's action class, the agent's autonomy, the security rules that match it and any risky tool grants.
+
 **Port.** An interface that domain logic depends on (storage, LLM provider, tool host, clock). Implementations are adapters.
 
 **Projection.** State derived by replaying events (for example current task status). Can be rebuilt from the event log.
@@ -125,6 +131,8 @@ Terms used across the Directorate docs. If you introduce a new term, add it here
 **Role.** A job definition: tier, department, reports-to, model, tools and skills.
 
 **Secondment.** *(Proposed.)* A time-bounded visit by an agent to another office to work on one task, without re-homing it.
+
+**Security rule.** A rule the CISO or the Board writes that denies tools, or sends their calls to the CISO or the Board first, for everyone, a department or an agent. Rules only tighten what the autonomy level allows; the CISO removes one only with the Board's approval.
 
 **Skill / playbook.** A reusable, wiki-stored procedure an agent can follow for a recurring kind of task.
 
