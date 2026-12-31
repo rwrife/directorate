@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { OFFICE_ID_REGEX } from './ids.js';
+import { OFFICE_ID_REGEX, SLUG_REGEX } from './ids.js';
 
 /**
  * Messages between offices (ADR-0029, ADR-0030). Every request and response is one envelope: a
@@ -82,6 +82,19 @@ export const meshAddressSchema = z
 /** At most this many addresses per office. */
 export const MESH_ADDRESSES_MAX = 8;
 
+/**
+ * Where a company's git relay is, as `git push` takes it: a path, or an ssh, https or file URL
+ * (ADR-0034). Never an option to git.
+ */
+export const relayUrlSchema = z
+  .string()
+  .min(1)
+  .max(1000)
+  .refine(
+    (url) => !url.startsWith('-') && !/[\0\r\n]/.test(url),
+    'Expected a git URL or path, such as git@github.com:me/acme-relay.git',
+  );
+
 /** `mesh` in `config.yaml`: how offices reach each other (ADR-0029). Off without `listen`. */
 export const meshConfigSchema = z.strictObject({
   /** Where other offices reach this one, as host:port. */
@@ -102,6 +115,10 @@ export const meshConfigSchema = z.strictObject({
   peers: z.array(meshAddressSchema).max(32).default([]),
   /** How often to sync with each office. */
   sync_seconds: z.number().int().min(5).max(3600).default(30),
+  /** A git relay for each company that has one, by its slug (ADR-0034). */
+  relays: z
+    .record(z.string().regex(SLUG_REGEX, 'Expected a company slug'), relayUrlSchema)
+    .default({}),
 });
 export type MeshConfig = z.infer<typeof meshConfigSchema>;
 
@@ -244,6 +261,20 @@ export type RelayState = z.infer<typeof relayStateSchema>;
 /** What a bundle holds. */
 export const relayBundleSchema = z.strictObject({
   entries: z.array(z.unknown()).max(RELAY_BUNDLE_MAX),
+});
+
+/** What an office remembers between rounds with a relay, and the relay it is for. */
+export const relayMemoryFileSchema = z.strictObject({
+  url: z.string(),
+  memory: z.strictObject({
+    taken: z.record(officeId, z.array(z.string().max(100))),
+    sent: z.record(
+      officeId,
+      z.strictObject({ state: z.string().max(100), heads: meshFrontierSchema }),
+    ),
+    state: z.string().max(100).nullable(),
+    info: z.string().max(10_000).nullable(),
+  }),
 });
 
 /** A refusal, sealed when the request opened and plain when it did not. */

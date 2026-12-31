@@ -287,6 +287,7 @@ describe('the mesh', () => {
     listen: '127.0.0.1:0',
     peers: [],
     sync_seconds: 30,
+    relays: {},
     ...more,
   });
   const advertisements = async (daemon: RunningDaemon) =>

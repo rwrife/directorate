@@ -1,11 +1,6 @@
 import { z } from 'zod';
 import type { JsonValue } from './canonical-json.js';
-import {
-  AUTONOMY_LEVELS,
-  type Autonomy,
-  BOARD_ADOPTION_EXCLUDED_MAX,
-  SLUG_REGEX,
-} from './company.js';
+import { AUTONOMY_LEVELS, type Autonomy, BOARD_ADOPTION_EXCLUDED_MAX } from './company.js';
 import { HANDLE_REGEX, MODEL_REF_REGEX } from './company-files.js';
 import { EVENT_ID_REGEX, type SignedEvent } from './events.js';
 import {
@@ -17,6 +12,7 @@ import {
   type BudgetStatus,
   type PolicyEffect,
 } from './governance.js';
+import { SLUG_REGEX } from './ids.js';
 import {
   ANSWER_BODY_MAX,
   CURATION_BATCH_MAX,

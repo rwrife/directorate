@@ -1,7 +1,7 @@
 import { type Document, isMap, parseDocument, stringify } from 'yaml';
 import { z } from 'zod';
-import { AUTONOMY_LEVELS, SLUG_REGEX } from './company.js';
-import { AGENT_ID_REGEX } from './ids.js';
+import { AUTONOMY_LEVELS } from './company.js';
+import { AGENT_ID_REGEX, SLUG_REGEX } from './ids.js';
 import { agentPlacementSchema } from './placement.js';
 
 /**

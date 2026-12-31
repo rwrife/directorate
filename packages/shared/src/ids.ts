@@ -67,6 +67,9 @@ export function isId(value: unknown, prefix?: IdPrefix): value is string {
 }
 
 /** Office ids are derived from the office's public key (see `officeIdFromPublicKey` in core). */
+/** A company's slug: lowercase letters, digits and single hyphens. */
+export const SLUG_REGEX = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
 export const OFFICE_ID_REGEX = /^ofc_[0-9A-HJKMNP-TV-Z]{26}$/;
 
 export function isOfficeId(value: unknown): value is string {

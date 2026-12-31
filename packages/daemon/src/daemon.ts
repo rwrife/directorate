@@ -150,6 +150,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     agents: options.agents,
     syncSeconds: mesh?.sync_seconds,
     peers: new MeshPeers(mesh?.peers ?? [], { clock }),
+    relays: mesh?.relays,
     capabilities,
   });
   providers?.onReload(() => void companies.advertiseAll());

@@ -1,4 +1,5 @@
 import {
+  type BoxKeys,
   type Clock,
   type CompanyModel,
   enrolledOffices,
@@ -6,6 +7,11 @@ import {
   type OfficeKeys,
   type OfficeRecord,
   type Presence,
+  type RelayMemory,
+  type RelayOfficeFiles,
+  type RelayReport,
+  type RelayStore,
+  runRelayRound,
   type SyncReport,
   syncWith,
 } from '@directorate/core';
@@ -26,6 +32,8 @@ const PEER_RETRY_MS = 30_000;
 const IDENTIFY_TIMEOUT_MS = 5000;
 /** At start, how long an office may take to say how far its log goes before it is skipped. */
 export const CATCH_UP_TIMEOUT_MS = 3000;
+/** At start, how long to wait for a round with the relay before going on without it. */
+export const RELAY_CATCH_UP_MS = 15_000;
 
 /**
  * The addresses in `mesh.peers`, identified by asking each which office listens there. That
@@ -93,6 +101,44 @@ export class MeshPeers {
   }
 }
 
+/** A company's git relay, as the sync loop uses it (ADR-0034). */
+export interface MeshRelay {
+  readonly url: string;
+  readonly store: RelayStore;
+  /** What this office remembers between rounds, updated in place. */
+  readonly memory: RelayMemory;
+  /** Keeps the memory, after every round. */
+  readonly save: (memory: RelayMemory) => Promise<void>;
+  readonly box: BoxKeys;
+}
+
+/** How syncing through the relay is going, as this office has seen it. */
+export interface RelayStatus {
+  readonly url: string;
+  /** When a round last fetched and pushed what it had to. */
+  readonly lastSynced: number | null;
+  readonly lastAttempt: number | null;
+  readonly lastError: string | null;
+  readonly failures: number;
+  readonly nextAttempt: number;
+  /** Entries taken from it and pushed to it since the daemon started. */
+  readonly took: number;
+  readonly pushed: number;
+  /** Each office's files on it, as of the last round. */
+  readonly offices: readonly RelayOfficeFiles[];
+}
+
+interface RelayLink {
+  lastSynced: number | null;
+  lastAttempt: number | null;
+  lastError: string | null;
+  failures: number;
+  nextAt: number;
+  took: number;
+  pushed: number;
+  offices: RelayOfficeFiles[];
+}
+
 /** How syncing with one other office is going, as this office has seen it. */
 export interface OfficeLinkStatus {
   readonly office: string;
@@ -145,11 +191,14 @@ export interface MeshSyncOptions {
   /** Runs after each round that synced with an office, such as the Overseer (ADR-0031). */
   readonly afterRound?: () => Promise<void>;
   readonly timeoutMs?: number;
+  /** The company's git relay, if `mesh.relays` names one (ADR-0034). */
+  readonly relay?: MeshRelay | undefined;
 }
 
 export class MeshSync {
   readonly #options: MeshSyncOptions;
   readonly #links = new Map<string, Link>();
+  readonly #relay: RelayLink | null;
   /** Box keys of the other offices, checked against their office keys (ADR-0030). */
   readonly #boxKeys = new Map<string, string>();
   #timer: ReturnType<typeof setTimeout> | null = null;
@@ -163,6 +212,18 @@ export class MeshSync {
 
   constructor(options: MeshSyncOptions) {
     this.#options = options;
+    this.#relay = options.relay
+      ? {
+          lastSynced: null,
+          lastAttempt: null,
+          lastError: null,
+          failures: 0,
+          nextAt: options.clock.now(),
+          took: 0,
+          pushed: 0,
+          offices: [],
+        }
+      : null;
   }
 
   start(): void {
@@ -216,6 +277,14 @@ export class MeshSync {
         }
       }),
     );
+    if (this.#relay && !this.#closed) {
+      // A relay round takes back what this office pushed, sealed to itself; it writes nothing.
+      const round = this.#run(true, { direct: false });
+      const late = new Promise<void>((resolve) => {
+        setTimeout(resolve, RELAY_CATCH_UP_MS).unref?.();
+      });
+      await Promise.race([round, late]);
+    }
     const taken = head() - before;
     if (taken > 0) {
       logger.warn('Took entries this office wrote that it no longer had, as after a restore', {
@@ -224,6 +293,23 @@ export class MeshSync {
       });
     }
     return taken;
+  }
+
+  /** How syncing through the relay is going; null without one. */
+  relayStatus(): RelayStatus | null {
+    const relay = this.#relay;
+    if (!relay || !this.#options.relay) return null;
+    return {
+      url: this.#options.relay.url,
+      lastSynced: relay.lastSynced,
+      lastAttempt: relay.lastAttempt,
+      lastError: relay.lastError,
+      failures: relay.failures,
+      nextAttempt: relay.nextAt,
+      took: relay.took,
+      pushed: relay.pushed,
+      offices: relay.offices,
+    };
   }
 
   status(): OfficeLinkStatus[] {
@@ -290,6 +376,7 @@ export class MeshSync {
           const link = this.#link(office.id);
           if (link.failures === 0) link.nextAt = Math.min(link.nextAt, soon);
         }
+        if (this.#relay?.failures === 0) this.#relay.nextAt = Math.min(this.#relay.nextAt, soon);
         this.#schedule();
       },
       () => {},
@@ -305,6 +392,7 @@ export class MeshSync {
         due = Math.min(due, link.nextAt);
       }
     }
+    if (this.#relay) due = Math.min(due, this.#relay.nextAt);
     if (due === Number.POSITIVE_INFINITY) {
       this.#clearTimer();
       return;
@@ -334,17 +422,18 @@ export class MeshSync {
     this.#timerAt = Number.POSITIVE_INFINITY;
   }
 
-  #run(all: boolean): Promise<void> {
+  #run(all: boolean, only: { direct?: boolean } = {}): Promise<void> {
     if (this.#round) return this.#round;
     const round = (async () => {
       try {
         const { peers, beforeRound, clock, logger, company } = this.#options;
-        if (peers.configured) await peers.refresh();
+        if (peers.configured && only.direct !== false) await peers.refresh();
         await company.idle();
         if (this.#closed) return;
         const now = clock.now();
         const due: OfficeRecord[] = [];
-        for (const office of this.#others()) {
+        const relayDue = this.#relay !== null && (all || this.#relay.nextAt <= now);
+        for (const office of only.direct === false ? [] : this.#others()) {
           const link = this.#link(office.id);
           if (this.#addresses(office.id).length === 0) {
             // Nowhere to reach it yet; look again when `mesh.peers` might know.
@@ -353,7 +442,7 @@ export class MeshSync {
             due.push(office);
           }
         }
-        if (due.length === 0) return;
+        if (due.length === 0 && !relayDue) return;
         try {
           await beforeRound();
         } catch (error) {
@@ -363,6 +452,8 @@ export class MeshSync {
           });
         }
         await Promise.all(due.map((office) => this.#syncWith(office)));
+        // After the direct syncs, so the relay passes on what they brought.
+        if (relayDue && !this.#closed) await this.#relayRound();
         if (!this.#closed) await this.#options.afterRound?.();
       } finally {
         this.#round = null;
@@ -371,6 +462,82 @@ export class MeshSync {
     })();
     this.#round = round;
     return round;
+  }
+
+  /** One round with the relay (ADR-0034); a failure backs off as an unreachable office does. */
+  async #relayRound(): Promise<RelayReport | null> {
+    const link = this.#relay;
+    const relay = this.#options.relay;
+    if (!link || !relay) return null;
+    const { company, keys, clock, logger, syncSeconds } = this.#options;
+    const started = clock.now();
+    link.lastAttempt = started;
+    try {
+      const report = await runRelayRound({
+        ledger: company.ledger,
+        keys,
+        box: relay.box,
+        store: relay.store,
+        memory: relay.memory,
+        offices: () => company.state().offices,
+        idle: company.idle,
+        boxKeys: this.#boxKeys,
+        now: started,
+      });
+      const now = clock.now();
+      if (link.failures > 0) logger.info('Reached the relay again', { slug: company.slug });
+      link.failures = 0;
+      link.lastError = null;
+      link.lastSynced = now;
+      link.took += report.took.accepted;
+      link.pushed += report.pushed.entries;
+      link.offices = report.offices;
+      link.nextAt = now + syncSeconds * 1000;
+      if (this.#changedAt > started) {
+        link.nextAt = Math.min(link.nextAt, this.#changedAt + SYNC_DEBOUNCE_MS);
+      }
+      for (const skipped of report.skipped) {
+        (skipped.security ? logger.warn : logger.debug).call(
+          logger,
+          'Skipped a file on the relay',
+          {
+            slug: company.slug,
+            office: skipped.office,
+            file: skipped.name,
+            reason: skipped.reason,
+          },
+        );
+      }
+      if (report.took.accepted > 0 || report.pushed.entries > 0) {
+        logger.debug('Synced with the relay', {
+          slug: company.slug,
+          took: report.took.accepted,
+          pushed: report.pushed.entries,
+        });
+      }
+      return report;
+    } catch (error) {
+      link.failures += 1;
+      link.lastError = error instanceof Error ? error.message : String(error);
+      link.nextAt =
+        clock.now() + Math.min(SYNC_BACKOFF_MS * 2 ** (link.failures - 1), SYNC_BACKOFF_MAX_MS);
+      if (link.failures === 1) {
+        logger.info('Cannot sync with the relay; trying again later', {
+          slug: company.slug,
+          error: link.lastError,
+        });
+      }
+      return null;
+    } finally {
+      try {
+        await relay.save(relay.memory);
+      } catch (error) {
+        logger.warn('Could not keep what this office knows of the relay', {
+          slug: company.slug,
+          error: (error as Error).message,
+        });
+      }
+    }
   }
 
   #peer(url: string, office: string, timeoutMs = this.#options.timeoutMs) {

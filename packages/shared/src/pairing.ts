@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { CompanyDetail } from './api.js';
-import { officeIdentitySchema, SLUG_REGEX } from './company.js';
+import { officeIdentitySchema } from './company.js';
+import { SLUG_REGEX } from './ids.js';
 import { MESH_ADDRESSES_MAX, meshAddressSchema } from './mesh.js';
 
 /**
