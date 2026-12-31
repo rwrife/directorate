@@ -8,6 +8,7 @@ import {
   agentStatusRequestSchema,
   answerQuestionRequestSchema,
   archivePageRequestSchema,
+  type BoardChangeResponse,
   cancelWorkRequestSchema,
   createCompanyRequestSchema,
   createInviteRequestSchema,
@@ -239,7 +240,9 @@ export function createApiHandler(
       POST: (request) => {
         const input = request.body(createInviteRequestSchema);
         return ok(
-          { data: companies.invite(request.params.slug as string, input.ttl_minutes) },
+          {
+            data: companies.invite(request.params.slug as string, input.ttl_minutes, input.board),
+          },
           201,
         );
       },
@@ -253,6 +256,27 @@ export function createApiHandler(
           input,
         );
         return ok({ data: { office, agents } satisfies RevokeOfficeResponse, events });
+      },
+    }),
+    route('/companies/:slug/board', {
+      GET: async ({ params }) => ok({ data: await companies.board(params.slug as string) }),
+    }),
+    route('/companies/:slug/board/:ref/grant', {
+      POST: async ({ params }) => {
+        const { board, office, events } = await companies.grantBoard(
+          params.slug as string,
+          params.ref as string,
+        );
+        return ok({ data: { board, office } satisfies BoardChangeResponse, events });
+      },
+    }),
+    route('/companies/:slug/board/:ref/revoke', {
+      POST: async ({ params }) => {
+        const { board, office, events } = await companies.revokeBoard(
+          params.slug as string,
+          params.ref as string,
+        );
+        return ok({ data: { board, office } satisfies BoardChangeResponse, events });
       },
     }),
     route('/companies/:slug/mesh/sync', {

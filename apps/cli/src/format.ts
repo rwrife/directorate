@@ -4,6 +4,7 @@ import type {
   ApprovalDetail,
   ApprovalSummary,
   AuditInfo,
+  BoardView,
   BudgetView,
   CancellationInfo,
   CandidateInfo,
@@ -84,6 +85,17 @@ export function companyCard(company: CompanyDetail): string {
         : []),
       ...(company.fileConflicts > 0
         ? ([['conflicts', `${company.fileConflicts} file changes`]] as const)
+        : []),
+      ...(company.boardRefusal
+        ? ([['board', 'this office cannot act for the Board']] as const)
+        : []),
+      ...(company.waitingForBoard.length > 0
+        ? ([
+            [
+              'waiting',
+              `${count(company.waitingForBoard.length, 'edit')} for this office to act for the Board: ${company.waitingForBoard.join(', ')}`,
+            ],
+          ] as const)
         : []),
     ]),
     '',
@@ -645,6 +657,32 @@ export function budgetRows(budget: BudgetView): string {
 }
 
 /** A company's offices and how this office syncs with each (ADR-0029). */
+/** The offices that can act for the Board (ADR-0030). */
+export function boardLines(board: BoardView): string {
+  if (!board.keyed) {
+    return 'This company was made before Board keys, so every office acts for the Board';
+  }
+  const lines = [
+    table(
+      ['office', 'id', 'status', 'board key'],
+      board.devices.map((d) => [
+        d.self ? `${d.officeName} (this office)` : d.officeName,
+        d.office,
+        d.status,
+        d.key,
+      ]),
+    ),
+  ];
+  if (board.refusal) lines.push('', board.refusal);
+  if (board.waiting.length > 0) {
+    lines.push(
+      '',
+      `${count(board.waiting.length, 'edit')} waiting for this office to act for the Board: ${board.waiting.join(', ')}`,
+    );
+  }
+  return lines.join('\n');
+}
+
 export function meshLines(mesh: MeshView): string {
   const lines = [
     mesh.listening

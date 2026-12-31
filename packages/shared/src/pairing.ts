@@ -48,6 +48,8 @@ export const joinRequestSchema = z.strictObject({
   publicKey,
   name: officeName,
   addresses: z.array(meshAddressSchema).max(MESH_ADDRESSES_MAX),
+  /** The new office's Board key, which an invite made with `--board` enrolls (ADR-0030). */
+  boardKey: publicKey.optional(),
   nonce: base64url(32),
   /** HMAC of the transcript under the pairing key. */
   mac: base64url(32),
@@ -85,6 +87,8 @@ export const createInviteRequestSchema = z.strictObject({
     .min(1)
     .max(INVITE_TTL_MAX_MINUTES)
     .default(INVITE_TTL_DEFAULT_MINUTES),
+  /** Also enroll the new office's Board key, so it can act for the Board (ADR-0030). */
+  board: z.boolean().default(false),
 });
 export type CreateInviteRequestInput = z.input<typeof createInviteRequestSchema>;
 
@@ -97,6 +101,8 @@ export interface InviteResponse {
   office: { id: string; name: string };
   /** Where the new office will reach this one. */
   addresses: string[];
+  /** Whether the new office will be able to act for the Board. */
+  board: boolean;
 }
 
 export const joinCompanyRequestSchema = z.strictObject({
@@ -116,6 +122,8 @@ export interface JoinResponse {
   through: { id: string; name: string };
   /** This office, as the company now knows it. */
   office: { id: string; name: string };
+  /** Whether this office can act for the Board, as an invite made with `--board` lets it. */
+  board: boolean;
 }
 
 export const revokeOfficeRequestSchema = z.strictObject({

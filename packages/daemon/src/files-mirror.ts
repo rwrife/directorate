@@ -38,6 +38,11 @@ import type { Logger } from './logger.js';
  * Values that domain events own (autonomy and the company's budget) are kept out of file events:
  * the recorded `company.yaml` holds a placeholder for them, every office fills them in from its
  * projection, and an edit to one becomes its domain event.
+ *
+ * Every entry the mirror records is the Board's. At an office that cannot act for the Board
+ * (ADR-0030), an edited file waits: it is not recorded, its baseline stays, and the ledger's
+ * changes to it are not written over it, until the office can act for the Board or the ledger
+ * comes to hold the same text.
  */
 
 export const FILE_EXPORT_LOG = 'file-exports.json';
@@ -107,6 +112,8 @@ export interface FilesMirrorOptions {
     author: GitIdentity,
     event: string,
   ) => Promise<void>;
+  /** Why this office cannot record the Board's entries now, or null if it can (ADR-0030). */
+  readonly boardRefusal?: () => string | null;
 }
 
 /** Changes from other offices that can change what this office's files should hold. */
@@ -123,9 +130,16 @@ export class FilesMirror {
   #pending: Promise<void> | null = null;
   #unsubscribe: (() => void) | null = null;
   readonly #ignored = new Set<string>();
+  /** Paths edited here that wait for this office to be able to act for the Board. */
+  #waiting: readonly string[] = [];
 
   constructor(options: FilesMirrorOptions) {
     this.#options = options;
+  }
+
+  /** Paths edited here that wait for this office to be able to act for the Board (ADR-0030). */
+  waiting(): readonly string[] {
+    return this.#waiting;
   }
 
   /** Applies changes other offices make, as they arrive. */
@@ -177,6 +191,8 @@ export class FilesMirror {
     const drafts: EventDraft[] = [];
     const updates = new Map<string, Baseline>();
     const recorded: string[] = [];
+    /** Paths with drafts, which wait if this office cannot act for the Board. */
+    const drafted = new Set<string>();
     for (const path of paths) {
       const text = disk.get(path);
       const entry = log.files[path];
@@ -187,6 +203,7 @@ export class FilesMirror {
         if (current !== null && entry?.base) {
           drafts.push(removed(path, entry.base, by));
           recorded.push(path);
+          drafted.add(path);
         }
         updates.set(path, { disk: null, base: null });
         continue;
@@ -201,6 +218,7 @@ export class FilesMirror {
       }
       let content = text;
       let values: OwnedValues | undefined;
+      const before = drafts.length;
       if (path === COMPANY_YAML) {
         values = ownedValues(text);
         drafts.push(...this.#valueChanges(model, values, entry?.values));
@@ -211,7 +229,15 @@ export class FilesMirror {
         drafts.push(written(path, content, entry?.base ?? null, by));
         recorded.push(path);
       }
+      if (drafts.length > before) drafted.add(path);
       updates.set(path, { disk: hash, base, ...(values ? { values } : {}) });
+    }
+    const refusal = drafted.size > 0 ? (this.#options.boardRefusal?.() ?? null) : null;
+    this.#wait(refusal ? [...drafted] : [], refusal);
+    if (refusal) {
+      drafts.length = 0;
+      recorded.length = 0;
+      for (const path of drafted) updates.delete(path);
     }
     if (updates.size === 0) return [];
     const events = drafts.length > 0 ? await this.#options.ledger.append(drafts) : [];
@@ -224,6 +250,21 @@ export class FilesMirror {
       });
     }
     return events;
+  }
+
+  /** Notes the paths that wait, logging when they change. */
+  #wait(paths: readonly string[], refusal: string | null): void {
+    if (paths.join('\n') === this.#waiting.join('\n')) return;
+    this.#waiting = paths;
+    if (paths.length === 0) return;
+    this.#options.logger.warn(
+      'Not recording edits to company files until this office can act for the Board',
+      {
+        slug: this.#options.slug,
+        paths,
+        reason: refusal,
+      },
+    );
   }
 
   /** The domain events for owned values edited in `company.yaml`. */
@@ -298,10 +339,11 @@ export class FilesMirror {
     const changed: string[] = [];
     let event = '';
     let rebased = false;
+    const waiting = new Set(this.#waiting);
     for (const path of Object.keys(files).sort()) {
       const record = files[path];
       const entry = log.files[path];
-      if (!record || entry?.held) continue;
+      if (!record || entry?.held || waiting.has(path)) continue;
       const target = fileContent(model.files, path);
       try {
         if (target === undefined) {

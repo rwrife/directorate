@@ -14,7 +14,7 @@ import {
   syncWith,
   systemClock,
 } from '@directorate/core';
-import { testOfficeKeys } from '@directorate/core/testing';
+import { testBoardKeys, testOfficeKeys } from '@directorate/core/testing';
 import {
   type CompanyDetail,
   type DataResponse,
@@ -79,20 +79,30 @@ const events = async (daemon: RunningDaemon): Promise<SignedEvent[]> =>
 
 /**
  * A second office of the company, with its ledger in memory, enrolled by the Board on the daemon's
- * office. It syncs with the daemon through the real sync engine.
+ * office with a Board key of its own. It syncs with the daemon through the real sync engine.
  */
 async function laptop(daemon: RunningDaemon) {
   const company = daemon.companies.require('acme');
   const keys = testOfficeKeys(2);
-  await company.ledger.append({
-    type: EVENT_TYPES.officeEnrolled,
-    actor: 'board',
-    subject: keys.officeId,
-    payload: { office: keys.officeId, publicKey: keys.publicKey, name: 'Laptop' },
-  });
+  const boardKeys = testBoardKeys(2);
+  await company.ledger.append([
+    {
+      type: EVENT_TYPES.officeEnrolled,
+      actor: 'board',
+      subject: keys.officeId,
+      payload: { office: keys.officeId, publicKey: keys.publicKey, name: 'Laptop' },
+    },
+    {
+      type: EVENT_TYPES.boardEnrolled,
+      actor: 'board',
+      subject: keys.officeId,
+      payload: { key: boardKeys.publicKey, office: keys.officeId, name: 'Laptop' },
+    },
+  ]);
   const store = new MemoryEventStore();
   const { ledger } = await openCompany({
     keys,
+    boardKeys,
     store,
     clock: systemClock,
     company: company.id,
@@ -260,8 +270,9 @@ describe('company files in the ledger', () => {
     expect(await readFile(file('agents/ceo.md'), 'utf8')).toMatch(/Prefers short memos\.\n$/);
     const last = (await events(again)).at(-1);
     expect(last).toMatchObject({ type: 'file.written', office: remote.keys.officeId });
+    // This office wrote nothing since it enrolled the laptop and its Board key.
     expect((await events(again)).filter((e) => e.office === officeId).at(-1)?.type).toBe(
-      'office.enrolled',
+      'board.enrolled',
     );
   });
 

@@ -36,6 +36,7 @@ import {
   agentRows,
   approvalCard,
   approvalRows,
+  boardLines,
   budgetRows,
   candidateRows,
   channelRows,
@@ -196,19 +197,24 @@ const COMMANDS: readonly Command[] = [
     name: ['office', 'invite'],
     args: ['<slug>'],
     summary: 'Make a code that adds another machine to a company',
-    options: { ttl: { type: 'string' } },
-    optionHelp: [['--ttl <minutes>', 'How long the code works, 1-1440 (default 15)']],
+    options: { ttl: { type: 'string' }, board: { type: 'boolean' } },
+    optionHelp: [
+      ['--ttl <minutes>', 'How long the code works, 1-1440 (default 15)'],
+      ['--board', 'Let the new office act for the Board too'],
+    ],
     run: async (ctx) => {
       const ttl = integerOption(ctx.values.ttl, 'ttl', undefined);
       const { client } = await discover(ctx.home);
       const invite = await client.invite(ctx.args[0] as string, {
         ...(ttl === undefined ? {} : { ttl_minutes: ttl }),
+        ...(ctx.values.board === true ? { board: true } : {}),
       });
       if (ctx.json) ctx.print(invite);
       else
         ctx.out(
           [
             `Invite to ${invite.company} from ${invite.office.name} (${invite.office.id}), for one machine until ${invite.expiresAt}.`,
+            ...(invite.board ? ['The new office will be able to act for the Board.'] : []),
             'On the new machine, with its daemon running, run:',
             '',
             `  directorate office join ${invite.code}`,
@@ -235,6 +241,9 @@ const COMMANDS: readonly Command[] = [
           [
             `Joined ${joined.company.name} (${joined.company.slug}) through ${joined.through.name} (${joined.through.id}).`,
             `This office is ${joined.office.name} (${joined.office.id}); its agents work from their home offices until you move them here.`,
+            joined.board
+              ? 'It can act for the Board.'
+              : `It cannot act for the Board until an office that can runs: directorate board grant ${joined.company.slug} ${joined.office.id}`,
           ].join('\n'),
         );
       return 0;
@@ -275,6 +284,50 @@ const COMMANDS: readonly Command[] = [
       const mesh = await client.syncMesh(ctx.args[0] as string);
       if (ctx.json) ctx.print(mesh);
       else ctx.out(meshLines(mesh));
+      return 0;
+    },
+  },
+  {
+    name: ['board', 'list'],
+    args: ['<slug>'],
+    summary: 'List the offices that can act for the Board',
+    run: async (ctx) => {
+      const { client } = await discover(ctx.home);
+      const board = await client.board(ctx.args[0] as string);
+      if (ctx.json) ctx.print(board);
+      else ctx.out(boardLines(board));
+      return 0;
+    },
+  },
+  {
+    name: ['board', 'grant'],
+    args: ['<slug>', '<office>'],
+    summary: 'Let another office of a company act for the Board',
+    run: async (ctx) => {
+      const [slug, ref] = ctx.args as [string, string];
+      const { client } = await discover(ctx.home);
+      const granted = await client.grantBoard(slug, ref);
+      if (ctx.json) ctx.print(granted);
+      else
+        ctx.out(
+          `${granted.office.name} (${granted.office.id}) can act for the Board once it hears of it.`,
+        );
+      return 0;
+    },
+  },
+  {
+    name: ['board', 'revoke'],
+    args: ['<slug>', '<office>'],
+    summary: 'Stop an office acting for the Board; it stays in the company',
+    run: async (ctx) => {
+      const [slug, ref] = ctx.args as [string, string];
+      const { client } = await discover(ctx.home);
+      const revoked = await client.revokeBoard(slug, ref);
+      if (ctx.json) ctx.print(revoked);
+      else
+        ctx.out(
+          `${revoked.office.name} (${revoked.office.id}) can no longer act for the Board. Offices refuse its Board entries once they hear of it.`,
+        );
       return 0;
     },
   },

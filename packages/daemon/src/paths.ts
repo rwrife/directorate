@@ -10,6 +10,8 @@ export interface HomePaths {
   readonly officeDir: string;
   /** The office's private signing key: a file secret store until keychain support lands. */
   readonly officeKey: string;
+  /** The office's Board key, which acts for the Board once the company enrolls it (ADR-0030). */
+  readonly boardKey: string;
   readonly officeInfo: string;
   /** The key of each company this office belongs to, as `<company id>.key` (ADR-0029). */
   readonly companyKeysDir: string;
@@ -36,6 +38,7 @@ export function homePaths(home: string): HomePaths {
     config: join(home, INSTALL_CONFIG_FILE),
     officeDir,
     officeKey: join(officeDir, 'office.key'),
+    boardKey: join(officeDir, 'board.key'),
     officeInfo: join(officeDir, 'office.json'),
     companyKeysDir: join(officeDir, 'companies'),
     companiesDir: join(home, 'companies'),

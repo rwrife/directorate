@@ -471,6 +471,29 @@ describe('company commands', () => {
       stderr: expect.stringMatching(/^error: There is no enrolled office "laptop"/),
     });
   });
+
+  it('lists the offices that can act for the Board, and keeps the last one', async () => {
+    await cli(['company', 'create', 'Acme']);
+    const list = await cli(['board', 'list', 'acme']);
+    expect(list.code).toBe(0);
+    expect(list.stdout).toMatch(/^OFFICE\s+ID\s+STATUS\s+BOARD KEY$/m);
+    expect(list.stdout).toMatch(/^Test Office \(this office\)\s+ofc_\w+\s+enrolled\s+\S{43}$/m);
+    const json = JSON.parse((await cli(['board', 'list', 'acme', '--json'])).stdout);
+    expect(json).toMatchObject({ keyed: true, refusal: null, waiting: [] });
+    expect(await cli(['board', 'grant', 'acme', 'test office'])).toMatchObject({
+      code: 1,
+      stderr: 'error: Test Office can already act for the Board\n',
+    });
+    expect(await cli(['board', 'revoke', 'acme', 'test office'])).toMatchObject({
+      code: 1,
+      stderr:
+        'error: Test Office is the only office that can act for the Board; grant another first\n',
+    });
+    expect(await cli(['board', 'grant', 'acme', 'laptop'])).toMatchObject({
+      code: 1,
+      stderr: expect.stringMatching(/^error: There is no enrolled office "laptop"/),
+    });
+  });
 });
 
 describe('agent commands', () => {

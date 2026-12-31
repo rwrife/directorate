@@ -27,6 +27,8 @@ export interface LedgerOptions {
    * take effect only once the company has enrolled the key.
    */
   boardKeys?: OfficeKeys | undefined;
+  /** Called with local drafts before they are signed; throws to refuse them, appending none. */
+  authorize?: ((drafts: readonly EventDraft[]) => void) | undefined;
   store: EventStore;
   clock: Clock;
   trust: TrustResolver;
@@ -92,6 +94,7 @@ export class Ledger {
   readonly company: string;
   readonly #keys: OfficeKeys;
   readonly #boardKeys: OfficeKeys | undefined;
+  readonly #authorize: ((drafts: readonly EventDraft[]) => void) | undefined;
   readonly #store: EventStore;
   readonly #clock: Clock;
   readonly #trust: TrustResolver;
@@ -117,6 +120,7 @@ export class Ledger {
     this.company = options.company;
     this.#keys = options.keys;
     this.#boardKeys = options.boardKeys;
+    this.#authorize = options.authorize;
     this.#store = options.store;
     this.#clock = options.clock;
     this.#trust = options.trust;
@@ -196,6 +200,7 @@ export class Ledger {
     const list = Array.isArray(drafts) ? drafts : [drafts as EventDraft];
     return this.#exclusive(async () => {
       if (list.length === 0) return [];
+      this.#authorize?.(list);
       const events: SignedEvent[] = [];
       let head = this.#heads.get(this.officeId);
       const otherParents = this.#unreferencedHeads();
