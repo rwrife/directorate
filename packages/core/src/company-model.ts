@@ -1,5 +1,6 @@
 import type { SignedEvent } from '@directorate/shared';
 import { type CompanyState, companyProjection } from './company.js';
+import { applyKnowledgeEvent, emptyKnowledge, type KnowledgeState } from './knowledge.js';
 import { applyMessagingEvent, emptyMessaging, type MessagingState } from './messaging.js';
 import { applyOrgEvent, emptyOrg, type OrgState } from './org.js';
 import type { Projection } from './projection.js';
@@ -10,14 +11,15 @@ import { applyWorkEvent, emptyWork, type WorkState } from './work.js';
  * Everything a company's office knows from its ledger, as one projection so every part sees the
  * same history in the same order. Membership rules run first: an entry the company state rejects
  * (an office that is not enrolled, say) never reaches the other parts, and wakes are checked
- * before messaging so a rejected `agent.slept` marks nothing read. Work comes last. Rejections from every
- * part are collected in `rejected`.
+ * before messaging so a rejected `agent.slept` marks nothing read. Work comes next, then knowledge,
+ * which reads work and messages. Rejections from every part are collected in `rejected`.
  */
 export interface CompanyModel extends CompanyState {
   readonly org: OrgState;
   readonly messaging: MessagingState;
   readonly wakes: WakeState;
   readonly work: WorkState;
+  readonly knowledge: KnowledgeState;
 }
 
 export const companyModelProjection: Projection<CompanyModel> = {
@@ -28,6 +30,7 @@ export const companyModelProjection: Projection<CompanyModel> = {
     messaging: emptyMessaging(),
     wakes: emptyWakes(),
     work: emptyWork(),
+    knowledge: emptyKnowledge(),
   }),
   apply: applyCompanyModelEvent,
 };
@@ -39,6 +42,7 @@ function applyCompanyModelEvent(model: CompanyModel, event: SignedEvent): Compan
     messaging: model.messaging,
     wakes: model.wakes,
     work: model.work,
+    knowledge: model.knowledge,
   };
   // The company projection keeps `rejected` unless it rejects this entry.
   if (company.rejected !== model.rejected) return { ...company, ...unchanged };
@@ -59,5 +63,11 @@ function applyCompanyModelEvent(model: CompanyModel, event: SignedEvent): Compan
   if ('reject' in messaging) return reject(messaging.reject);
   const work = applyWorkEvent(model.work, org, event);
   if ('reject' in work) return reject(work.reject);
-  return { ...company, org, messaging, wakes, work };
+  const knowledge = applyKnowledgeEvent(
+    model.knowledge,
+    { org, work, workBefore: model.work, messaging },
+    event,
+  );
+  if ('reject' in knowledge) return reject(knowledge.reject);
+  return { ...company, org, messaging, wakes, work, knowledge };
 }

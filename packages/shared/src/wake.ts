@@ -25,6 +25,9 @@ export const STOP_REASONS = ['end', 'tool_calls', 'max_tokens', 'refused'] as co
 /** At most this many message ids are recorded as read by one wake. */
 export const WAKE_READ_MAX = 1000;
 
+/** An item a knowledge notice can be about. */
+const KNOWLEDGE_ITEM_REGEX = /^(?:qst|kcd|pag|gol)_[0-9A-HJKMNP-TV-Z]{26}$/;
+
 const wakeId = z.string().regex(WAKE_ID_REGEX, 'Expected a wake id');
 const eventId = z.string().regex(EVENT_ID_REGEX, 'Expected an event id');
 const count = z.int().min(0).max(Number.MAX_SAFE_INTEGER);
@@ -100,6 +103,14 @@ export const agentSleptPayloadSchema = z.strictObject({
     .array(eventId)
     .max(WAKE_READ_MAX)
     .refine((ids) => new Set(ids).size === ids.length, 'Work ids must be unique')
+    .optional(),
+  /** The knowledge items (questions, candidates, pages, goals) the wake showed (ADR-0026). */
+  knowledge: z
+    .array(
+      z.string().regex(KNOWLEDGE_ITEM_REGEX, 'Expected a question, candidate, page or goal id'),
+    )
+    .max(WAKE_READ_MAX)
+    .refine((ids) => new Set(ids).size === ids.length, 'Knowledge ids must be unique')
     .optional(),
 });
 export type AgentSleptPayload = z.infer<typeof agentSleptPayloadSchema>;
