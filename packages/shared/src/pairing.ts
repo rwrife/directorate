@@ -117,3 +117,16 @@ export interface JoinResponse {
   /** This office, as the company now knows it. */
   office: { id: string; name: string };
 }
+
+export const revokeOfficeRequestSchema = z.strictObject({
+  /** Why, as the ledger records it. */
+  reason: z.string().trim().min(1).max(500).default('Revoked by the Board'),
+});
+export type RevokeOfficeRequest = z.infer<typeof revokeOfficeRequestSchema>;
+export type RevokeOfficeRequestInput = z.input<typeof revokeOfficeRequestSchema>;
+
+export interface RevokeOfficeResponse {
+  office: { id: string; name: string; status: string };
+  /** Handles of the agents that worked from it, which no office wakes until the Board moves them. */
+  agents: string[];
+}

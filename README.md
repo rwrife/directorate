@@ -226,7 +226,7 @@ node apps/cli/dist/main.js office list acme-studio          # both offices, and 
 node apps/cli/dist/main.js agent move acme-studio cfo <office>  # the CFO now works from that office
 ```
 
-The code works once, for 15 minutes (`--ttl` changes that), and anyone holding it can join, so pass it on privately. The offices exchange ledger entries encrypted with the company's key and signed by the sending office, every 30 seconds and within seconds of a change; a machine without `mesh.listen` syncs by reaching the others, and `office sync` syncs at once. Agents keep working from their home office (at first, the machine that created the company) until you move them.
+The code works once, for 15 minutes (`--ttl` changes that), and anyone holding it can join, so pass it on privately. The offices exchange ledger entries encrypted with the company's key and signed by the sending office, every 30 seconds and within seconds of a change; a machine without `mesh.listen` syncs by reaching the others, and `office sync` syncs at once. Agents keep working from their home office (at first, the machine that created the company) until you move them. If a machine is lost, `office revoke acme-studio <office>` on another office stops trusting it.
 
 ## What it might look like
 

@@ -58,8 +58,10 @@ import {
   type ProviderTestResult,
   type QuestionDetail,
   type QuestionSummary,
+  type RevokeOfficeResponse,
   type SearchResults,
   type SetModelResponse,
+  type SignedEvent,
   type StreamMessage,
   type TaskDetail,
   type TaskSummary,
@@ -636,6 +638,84 @@ describe('the mesh', () => {
     expect(mesh.offices.find((o) => o.id === laptop.office.keys.officeId)).toMatchObject({
       name: 'Laptop',
       addresses: [],
+    });
+  });
+
+  it('revokes an office, which can no longer sync or join, and frees its agents to move', async () => {
+    const desk = await start({ mesh: listening() });
+    await createCompany(desk, { name: 'Acme' });
+    const laptop = await startDaemon({
+      home: join(home, 'laptop'),
+      port: 0,
+      logger: silentLogger,
+      officeName: 'Laptop',
+      git: false,
+      agents: false,
+    });
+    daemons.push(laptop);
+    const deskId = desk.office.keys.officeId;
+    const laptopId = laptop.office.keys.officeId;
+    const invite = async () => {
+      const made = await api<DataResponse<InviteResponse>>(desk, '/v1/companies/acme/invites', {
+        method: 'POST',
+        body: {},
+      });
+      return made.body.data.code;
+    };
+    const joined = await api(laptop, '/v1/office/join', {
+      method: 'POST',
+      body: { code: await invite() },
+    });
+    expect(joined.status).toBe(201);
+    const move = (office: string) =>
+      api(desk, '/v1/companies/acme/agents/cfo/move', { method: 'POST', body: { office } });
+    expect((await move('Laptop')).status).toBe(200);
+
+    const revoke = (ref: string, body: unknown = {}) =>
+      api<DataResponse<RevokeOfficeResponse> & ApiErrorBody & { events: SignedEvent[] }>(
+        desk,
+        `/v1/companies/acme/offices/${encodeURIComponent(ref)}/revoke`,
+        { method: 'POST', body },
+      );
+    expect((await revoke('Test Office')).body.error.message).toBe(
+      'An office cannot revoke itself; revoke it from another office of the company',
+    );
+    const revoked = await revoke('laptop', { reason: 'Left on a train' });
+    expect(revoked.status).toBe(200);
+    expect(revoked.body.data).toEqual({
+      office: { id: laptopId, name: 'Laptop', status: 'revoked' },
+      agents: ['cfo'],
+    });
+    expect(revoked.body.events[0]?.payload).toEqual({
+      office: laptopId,
+      reason: 'Left on a train',
+    });
+    expect((await revoke(laptopId)).status).toBe(404);
+
+    // The laptop never synced with the desk, but its word no longer counts, so nothing is forced.
+    expect((await move('Test Office')).status).toBe(200);
+    const mesh = (await api<DataResponse<MeshView>>(desk, '/v1/companies/acme/mesh')).body.data;
+    expect(mesh.offices.find((o) => o.id === laptopId)).toMatchObject({
+      status: 'revoked',
+      agents: 0,
+    });
+
+    // The laptop is refused when it syncs, and cannot join again with a new code.
+    const synced = await api<DataResponse<MeshView>>(laptop, '/v1/companies/acme/mesh/sync', {
+      method: 'POST',
+    });
+    expect(synced.body.data.offices.find((o) => o.id === deskId)?.lastError).toMatch(
+      /is not an enrolled office/,
+    );
+    const code = decodePairingCode(await invite());
+    if (!code.ok) throw new Error(code.reason);
+    const request = buildJoinRequest(code.value, laptop.office.keys, {
+      name: 'Laptop',
+      addresses: [],
+    });
+    await expect(requestToJoin(code.value, request)).rejects.toMatchObject({
+      status: 403,
+      message: 'That office was revoked; it cannot join again',
     });
   });
 

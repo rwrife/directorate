@@ -33,6 +33,7 @@ import {
   nextReviewer,
   type OrgIndex,
   type OrgIndexEntry,
+  officeByRef,
   openCompany,
   openWelcome,
   orgSeedDrafts,
@@ -63,6 +64,8 @@ import {
   MESH_PROTOCOL,
   type MeshView,
   type OffboardRequest,
+  type RevokeOfficeRequest,
+  type RevokeOfficeResponse,
   runtimeLimits,
   type SetModelRequest,
   type SignedEvent,
@@ -930,7 +933,9 @@ export class CompanyService {
     const state = company.runner.state;
     const drafted = draftMove(state, state.org, ref, request.office);
     const home = drafted.ok ? drafted.agent.homeOffice : this.officeId;
-    if (drafted.ok && home !== this.officeId && !request.force) {
+    // A revoked office's word no longer counts, so there is nothing to wait for.
+    const away = state.offices[home]?.status === 'enrolled' && home !== this.officeId;
+    if (drafted.ok && away && !request.force) {
       const synced = company.lastSynced.get(home);
       if (
         synced === undefined ||
@@ -948,6 +953,57 @@ export class CompanyService {
   }
 
   /** Records one of the Board's changes to an agent, unless the rules refuse it. */
+  /**
+   * The Board revokes another office of the company (ADR-0029). The offices that hear of it refuse
+   * its requests, and its entries after this one, from then on. Agents whose home it was are not
+   * woken anywhere until the Board moves them, so they are listed.
+   */
+  async revokeOffice(
+    slug: string,
+    ref: string,
+    request: RevokeOfficeRequest,
+  ): Promise<{
+    company: HostedCompany;
+    office: RevokeOfficeResponse['office'];
+    agents: string[];
+    events: SignedEvent[];
+  }> {
+    const company = this.require(slug);
+    await company.runner.idle();
+    const found = officeByRef(company.runner.state, ref);
+    if (!found.ok) throw refusal(found.reason);
+    const { office } = found;
+    if (office.id === this.officeId) {
+      throw new ApiError(
+        'bad_request',
+        'An office cannot revoke itself; revoke it from another office of the company',
+      );
+    }
+    const events = await company.ledger.append({
+      type: EVENT_TYPES.officeRevoked,
+      actor: 'board',
+      subject: office.id,
+      payload: { office: office.id, reason: request.reason },
+    });
+    await company.runner.idle();
+    const state = company.runner.state;
+    const rejected = state.rejected.find((r) => r.id === events[0]?.id);
+    if (rejected) {
+      throw new ApiError('conflict', `The change was recorded but rejected: ${rejected.reason}`);
+    }
+    this.#options.logger.info('Revoked an office', { slug, office: office.id, name: office.name });
+    const agents = Object.values(state.org.agents)
+      .filter((agent) => agent.status !== 'archived' && agent.homeOffice === office.id)
+      .map((agent) => agent.handle)
+      .sort();
+    return {
+      company,
+      office: { id: office.id, name: office.name, status: state.offices[office.id]?.status ?? '' },
+      agents,
+      events,
+    };
+  }
+
   async #recordChange(
     company: HostedCompany,
     drafted: LifecycleDraft,
