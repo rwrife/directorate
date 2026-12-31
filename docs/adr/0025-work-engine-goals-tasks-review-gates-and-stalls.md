@@ -94,6 +94,10 @@ Phase 3 adds these tools to the runtime. An agent is still offered only the tool
 - An escalation skips people who are not active or are the assignee, and asks no one twice; once the Board has been asked, the stall rests with it. The thrash escalation goes to the sponsor (then the CEO, then the Board), once for each round of requested changes past the third.
 - The office's scheduler checks while its agents wake by themselves, and also right after a review lands, so a thrash escalation is immediate. A daemon started with `--no-agents` records none, since no agent would act on them.
 
+### Offline
+
+The offline demo model (`mock/scripted`, [ADR-0024](0024-openai-compatible-provider-and-install-config.md)) takes the next step on each work wake with clearly labelled placeholder content. It reads only what the context shows (the work item and the org directory), so a goal is planned for the head of the largest department, assigned to that department's first member, started and submitted, accepted, and audited with no model configured. That shows the flow out of the box and lets CI run a goal end to end through the daemon. It does no real work and always passes reviews and audits.
+
 ### The Board's view
 
 The API and CLI let the Board set goals, read the work tree and tasks (with reviews, results and escalations), sign off goals and cancel items. This is the first place the Board acts on work rather than on messages.

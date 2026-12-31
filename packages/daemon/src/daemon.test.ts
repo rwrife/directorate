@@ -1044,6 +1044,72 @@ describe('agents at work', () => {
     const cto = await api<DataResponse<AgentDetail>>(daemon, '/v1/companies/acme/agents/cto');
     expect(cto.body.data.activity.wakes).toBe(0);
   });
+
+  it('takes a goal from the Board to closed offline, every step on the demo model', async () => {
+    const daemon = await start({ agents: true });
+    await createCompany(daemon, { name: 'Acme' });
+    const set = await api<MutationResponse<GoalDetail>>(daemon, '/v1/companies/acme/goals', {
+      method: 'POST',
+      body: {
+        title: 'Ship the beta',
+        outcome: 'Customers can sign up.',
+        dod: ['Sign-up works', 'Support knows how it works'],
+        priority: 'high',
+        signOffRequired: true,
+      },
+    });
+    const company = daemon.companies.require('acme');
+    await company.scheduler.idle();
+
+    const goalPath = `/v1/companies/acme/goals/${set.body.data.id}`;
+    const goal = (await api<DataResponse<GoalDetail>>(daemon, goalPath)).body.data;
+    // The CEO planned it for the largest department, whose head assigned it to its engineer,
+    // accepted the work, and the CTO audited the initiative before the CEO audited the goal.
+    expect(goal).toMatchObject({
+      status: 'awaiting_sign_off',
+      initiatives: 1,
+      tasks: 1,
+      tasksDone: 1,
+      audits: [{ by: { name: '@ceo' }, verdict: 'passed' }],
+    });
+    const [initiative] = goal.initiativeList;
+    expect(initiative).toMatchObject({
+      title: 'Ship the beta',
+      status: 'closed',
+      owner: { name: '@eng-head' },
+    });
+    expect(initiative?.taskList).toMatchObject([
+      {
+        status: 'done',
+        assignee: { name: '@software-engineer' },
+        gates: ['acceptance'],
+        round: 1,
+      },
+    ]);
+    const detail = await api<DataResponse<InitiativeDetail>>(
+      daemon,
+      `/v1/companies/acme/initiatives/${initiative?.id}`,
+    );
+    expect(detail.body.data).toMatchObject({
+      scope: 'Customers can sign up.',
+      dod: ['Sign-up works', 'Support knows how it works'],
+      audits: [{ by: { name: '@cto' }, verdict: 'passed' }],
+    });
+
+    const signed = await api<MutationResponse<GoalDetail>>(daemon, `${goalPath}/sign-off`, {
+      method: 'POST',
+      body: { approved: true, note: 'Ship it.' },
+    });
+    expect(signed.body.data.status).toBe('closed');
+    const state = company.runner.state;
+    expect(state.rejected).toEqual([]);
+    expect(state.work.notices).toEqual({});
+    expect(state.wakes.active).toEqual({});
+    const wakes = Object.fromEntries(
+      Object.entries(state.wakes.agents).map(([id, a]) => [state.org.agents[id]?.handle, a.wakes]),
+    );
+    expect(wakes).toEqual({ ceo: 2, 'eng-head': 2, 'software-engineer': 1, cto: 1 });
+  });
 });
 
 describe('model providers', () => {

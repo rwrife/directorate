@@ -153,7 +153,8 @@ function directory(input: ContextInput): string {
     .filter((a) => a.status !== 'archived')
     .sort((a, b) => a.tier - b.tier || (a.handle < b.handle ? -1 : 1))
     .map((a) => {
-      const where = a.department ? `#${a.department}` : 'directors';
+      const heads = a.department !== null && org.departments[a.department]?.head === a.handle;
+      const where = a.department ? `${heads ? 'heads ' : ''}#${a.department}` : 'directors';
       const status = a.status === 'active' ? '' : ` [${a.status}]`;
       return `- @${a.handle}: ${a.name} (${a.role}, ${where})${a.id === input.agent.id ? ' (you)' : ''}${status}`;
     })
