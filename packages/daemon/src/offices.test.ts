@@ -10,6 +10,7 @@ import {
   draftHire,
   draftMessage,
   openMeshMessage,
+  openRelayFile,
 } from '@directorate/core';
 import {
   type Actor,
@@ -33,6 +34,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type RunningDaemon, startDaemon } from './daemon.js';
 import { FILE_CONFLICTS_DIR, FILE_EXPORT_LOG } from './files-mirror.js';
 import { silentLogger } from './logger.js';
+import { GitRelay } from './relay-git.js';
 
 /**
  * Several offices of one company, each a whole daemon with its own home, syncing over HTTP
@@ -1414,6 +1416,19 @@ describe('budgets between offices', () => {
 
 const git = promisify(execFile);
 
+/** A bare repository for offices to sync through, with what to set in each office's `mesh.relays`. */
+async function bareRelay(): Promise<string> {
+  const relay = join(root, 'relay.git');
+  await git('git', ['init', '--bare', '--quiet', relay]);
+  return relay;
+}
+
+/** Syncs each office in turn, `rounds` times over, as offices that only share a relay would. */
+async function relayRounds(all: Office[], rounds = 2): Promise<void> {
+  for (let round = 0; round < rounds; round++) for (const office of all) await sync(office);
+  await Promise.all(all.map((office) => company(office).runner.idle()));
+}
+
 describe('offices with a git relay', () => {
   it('sync through it when they cannot reach each other, leaving only sealed files there', {
     timeout: 120_000,
@@ -1465,20 +1480,21 @@ describe('offices with a git relay', () => {
     expect(everything.stdout).not.toContain('4471');
     expect(everything.stdout).not.toContain('from the laptop');
 
-    // Each says how it syncs through the relay, and what each office has there.
+    // Each says how it syncs through the relay, and what each office has there. Rounds also run
+    // on their own soon after a change, so what one round moved depends on when it ran.
+    const view = async (office: Office) =>
+      (await api<DataResponse<MeshView>>(office, '/companies/acme/mesh')).data.relay;
+    const [deskBefore, laptopBefore] = [await view(desk), await view(laptop)];
     await post(laptop, '#company', 'One more');
     const pushed = await sync(laptop);
-    expect(pushed.relay).toMatchObject({
-      url: relay,
-      lastError: null,
-      failures: 0,
-      lastRound: { took: 0, pushed: 1 },
-    });
+    expect(pushed.relay).toMatchObject({ url: relay, lastError: null, failures: 0 });
+    expect(pushed.relay?.lastRound).not.toBeNull();
+    expect(pushed.relay?.pushed).toBeGreaterThan(laptopBefore?.pushed ?? 0);
     const took = await sync(desk);
-    expect(took.relay).toMatchObject({ lastError: null, lastRound: { took: 1, pushed: 0 } });
-    // Since it started: the laptop's two messages taken, and its own pushed.
-    expect(took.relay?.took).toBeGreaterThanOrEqual(2);
+    expect(took.relay).toMatchObject({ lastError: null, failures: 0 });
+    expect(took.relay?.took).toBeGreaterThan(deskBefore?.took ?? 0);
     expect(took.relay?.pushed).toBeGreaterThanOrEqual(1);
+    expect((await bodies(desk)).at(-1)).toBe('One more');
     expect(took.relay?.offices.map((o) => [o.name, o.self]).sort()).toEqual([
       ['Desk', true],
       ['Laptop', false],
@@ -1499,5 +1515,136 @@ describe('offices with a git relay', () => {
     );
     await rename(`${relay}.away`, relay);
     expect((await sync(desk)).relay).toMatchObject({ failures: 0, lastError: null });
+  });
+
+  it('pass on company files and wiki pages through it', { timeout: 120_000 }, async () => {
+    const relay = await bareRelay();
+    const desk = await open('Desk', { relay });
+    const laptop = await open('Laptop', { relay });
+    await api(desk, '/companies', { name: 'Acme' });
+    await pair(desk, laptop);
+    await converge([desk, laptop]);
+    desk.link.cut();
+    laptop.link.cut();
+
+    const titled = (await read(desk, 'charter.md')).replace(/^# .*$/m, '# The Acme charter');
+    await write(desk, 'charter.md', titled);
+    await company(desk).files.sync();
+    const deploys = (
+      await api<DataResponse<PageDetail>>(desk, '/companies/acme/wiki', {
+        title: 'Deploys',
+        kind: 'faq',
+        body: 'We ship on Mondays.',
+      })
+    ).data;
+    const oncall = (
+      await api<DataResponse<PageDetail>>(laptop, '/companies/acme/wiki', {
+        title: 'On call',
+        kind: 'faq',
+        body: 'Whoever shipped last.',
+      })
+    ).data;
+    await relayRounds([desk, laptop]);
+
+    const body = async (office: Office, id: string) =>
+      (await api<DataResponse<PageDetail>>(office, `/companies/acme/wiki/${id}`)).data.body;
+    for (const office of [desk, laptop]) {
+      await company(office).files.sync();
+      expect(await read(office, 'charter.md')).toBe(titled);
+      expect(await body(office, deploys.id)).toBe('We ship on Mondays.');
+      expect(await body(office, oncall.id)).toBe('Whoever shipped last.');
+      expect(company(office).runner.state.rejected).toEqual([]);
+    }
+    expect(await entries(desk)).toEqual(await entries(laptop));
+  });
+
+  it('seal what they push to the offices still enrolled, so a revoked one cannot open it', {
+    timeout: 120_000,
+  }, async () => {
+    const relay = await bareRelay();
+    const desk = await open('Desk', { relay });
+    const laptop = await open('Laptop', { relay });
+    const server = await open('Server', { relay });
+    await api(desk, '/companies', { name: 'Acme' });
+    await pair(desk, laptop);
+    await pair(desk, server);
+    await converge([desk, laptop, server]);
+    for (const office of [desk, laptop, server]) office.link.cut();
+
+    // The server hears of the revocation through the relay, then of what the desk writes after.
+    await revoke(desk, laptop);
+    await relayRounds([desk, server]);
+    await post(desk, '#company', 'The launch code is 4471');
+    await relayRounds([desk, server, laptop]);
+    expect(await bodies(server)).toEqual(['The launch code is 4471']);
+    expect(await bodies(laptop)).toEqual([]);
+
+    // Every bundle on the relay that holds the message opens for the server but not the laptop.
+    const id = (office: Office) => office.daemon.office.keys.officeId;
+    const companyId = company(desk).id;
+    const reader = new GitRelay({
+      url: relay,
+      dir: join(root, 'inspect', 'relay.git'),
+      company: companyId,
+      office: id(server),
+      identity: { name: 'Inspector', email: 'inspector@offices.directorate.local' },
+    });
+    const publicKeyFor = (office: string) =>
+      [desk, laptop, server].find((o) => id(o) === office)?.daemon.office.keys.publicKey;
+    let holding = 0;
+    for (const [office, names] of await reader.fetch()) {
+      for (const name of names.filter((n) => n.startsWith('bundles/'))) {
+        const text = (await reader.read(office, name)) as string;
+        expect(text).not.toContain('4471');
+        const as = (who: Office) =>
+          openRelayFile(text, {
+            company: companyId,
+            office,
+            name,
+            self: id(who),
+            box: who.daemon.office.boxKeys,
+            publicKeyFor,
+          });
+        const opened = as(server);
+        if (!opened.ok || !JSON.stringify(opened.payload).includes('4471')) continue;
+        holding++;
+        expect(as(laptop)).toMatchObject({ ok: false, failure: 'not-sealed' });
+      }
+    }
+    expect(holding).toBeGreaterThan(0);
+  });
+
+  it('take back their own entries from it after a restore, before they write again', {
+    timeout: 120_000,
+  }, async () => {
+    const relay = await bareRelay();
+    const desk = await open('Desk', { relay });
+    const laptop = await open('Laptop', { relay });
+    await api(desk, '/companies', { name: 'Acme' });
+    await pair(desk, laptop);
+    await converge([desk, laptop]);
+    const laptopId = laptop.daemon.office.keys.officeId;
+    const head = () => company(laptop).ledger.frontier().get(laptopId)?.officeSeq ?? 0;
+    const backup = join(root, 'laptop-backup');
+    await restart(laptop, () => cp(laptop.home, backup, { recursive: true }));
+
+    // Out of reach of the desk, the laptop writes on, and only the relay has what it wrote.
+    desk.link.cut();
+    laptop.link.cut();
+    await post(laptop, '#company', 'After the backup');
+    await sync(laptop);
+    const wrote = head();
+
+    // Restored from the backup, it takes those entries back from the relay before it writes.
+    await restart(laptop, async () => {
+      await rm(laptop.home, { recursive: true, force: true, maxRetries: 3 });
+      await cp(backup, laptop.home, { recursive: true });
+    });
+    expect(head()).toBe(wrote);
+    await post(laptop, '#company', 'After the restore');
+    await relayRounds([laptop, desk]);
+    expect(await bodies(desk)).toEqual(['After the backup', 'After the restore']);
+    expect(await company(desk).ledger.forks()).toEqual(new Map());
+    expect(company(desk).runner.state.rejected).toEqual([]);
   });
 });
