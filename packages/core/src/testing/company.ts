@@ -99,6 +99,16 @@ export function gatedTemplateFiles(): Map<string, string> {
   return files;
 }
 
+/** The gated template plus a CKO, the company's curator (ADR-0026). */
+export function knowledgeTemplateFiles(): Map<string, string> {
+  const files = gatedTemplateFiles();
+  files.set(
+    'agents/cko.md',
+    agentFile('handle: cko\nname: CKO\nrole: cko\ntier: 1\ndepartment: null\nreports_to: ceo'),
+  );
+  return files;
+}
+
 /** Gives every agent in template files these tools on top of its own. */
 export function withTools(
   files: Map<string, string>,

@@ -34,6 +34,16 @@ export const EVENT_TYPES = {
   workCancelled: 'work.cancelled',
   taskStalled: 'task.stalled',
   taskEscalated: 'task.escalated',
+  wikiPageWritten: 'wiki.page_written',
+  wikiPageReviewed: 'wiki.page_reviewed',
+  wikiPageArchived: 'wiki.page_archived',
+  knowledgeCandidateProposed: 'knowledge.candidate_proposed',
+  knowledgeRejected: 'knowledge.rejected',
+  knowledgeReviewRequested: 'knowledge.review_requested',
+  knowledgeMarkedStale: 'knowledge.marked_stale',
+  questionAsked: 'question.asked',
+  questionAnswered: 'question.answered',
+  questionEscalated: 'question.escalated',
 } as const;
 
 export const AUTONOMY_LEVELS = ['supervised', 'balanced', 'autonomous'] as const;
