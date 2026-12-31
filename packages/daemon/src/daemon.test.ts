@@ -2459,6 +2459,70 @@ describe('company repo versioning', () => {
     expect(git(dir, 'status', '--porcelain')).toBe('M charter.md');
   });
 
+  it('writes the file of an agent a director hired, committed as the director', async () => {
+    const daemon = await start({ git: true });
+    await createCompany(daemon, { name: 'Acme' });
+    const dir = join(homePaths(home).companiesDir, 'acme');
+    const company = daemon.companies.require('acme');
+    await company.runner.idle();
+    const cto = company.runner.state.org.handles.cto as `agt_${string}`;
+    const approval = newId('apr');
+    await company.ledger.append({
+      type: EVENT_TYPES.approvalRequested,
+      actor: cto,
+      payload: {
+        approval,
+        tool: 'org.propose_hire',
+        arguments: {
+          handle: 'software-engineer-2',
+          name: 'Second Engineer',
+          department: '#engineering',
+          reason: 'The backlog is growing.',
+          like: '@software-engineer',
+        },
+        class: 'hire',
+        summary: 'Hire @software-engineer-2 (Second Engineer) into #engineering',
+        reason: '',
+        reviewers: ['board'],
+        rule: 'autonomy:balanced',
+      },
+    });
+    await company.runner.idle();
+    await api(daemon, `/v1/companies/acme/approvals/${approval}/decide`, {
+      method: 'POST',
+      body: { verdict: 'approved' },
+    });
+    await company.scheduler.idle();
+
+    const path = 'agents/software-engineer-2.md';
+    await vi.waitFor(() => expect(git(dir, 'show', '--format=', '--name-only', 'HEAD')).toBe(path));
+    const name = company.runner.state.org.agents[cto]?.name;
+    expect(git(dir, 'log', '-1', '--format=%an <%ae>%x09%s')).toBe(
+      `${name} (@cto) <cto@agents.directorate.local>\tHire @software-engineer-2 (Second Engineer) into #engineering`,
+    );
+    expect(git(dir, 'status', '--porcelain')).toBe('');
+    const hired = await api<DataResponse<AgentDetail>>(
+      daemon,
+      '/v1/companies/acme/agents/software-engineer-2',
+    );
+    const like = await api<DataResponse<AgentDetail>>(
+      daemon,
+      '/v1/companies/acme/agents/software-engineer',
+    );
+    expect(hired.body.data).toMatchObject({
+      role: 'software-engineer',
+      tier: 3,
+      department: 'engineering',
+      reportsTo: 'eng-head',
+      source: 'hire',
+      definitionPath: path,
+      tools: like.body.data.tools,
+      persona: like.body.data.persona,
+    });
+    const detail = await api<DataResponse<CompanyDetail>>(daemon, '/v1/companies/acme');
+    expect(detail.body.data.orgProblems).toEqual([]);
+  });
+
   it('adopts unversioned companies and records outside edits when it starts', async () => {
     const unversioned = await start({ git: false });
     const created = await createCompany(unversioned, { name: 'Acme' });

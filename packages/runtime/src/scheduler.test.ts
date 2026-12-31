@@ -1139,3 +1139,75 @@ describe('the scheduler and the CFO', () => {
     expect((await test.model()).governance.notices[ids.cfo]).toBeUndefined();
   });
 });
+
+describe('the scheduler and hiring', () => {
+  it('hires once the Board approves, or at once when the company is autonomous', async () => {
+    const hires = [
+      { handle: 'dev-2', name: 'Dev Two', department: '#eng', reason: 'More work.', like: '@dev' },
+      {
+        handle: 'dev-3',
+        name: 'Dev Three',
+        department: '#eng',
+        reason: 'Even more.',
+        like: '@dev',
+      },
+    ];
+    const { test, ids, provider, scheduler } = await setup({
+      script: (agent, request) => {
+        const manual = request.messages[1]?.content.startsWith('The Board woke you');
+        const args =
+          agent === 'ceo' && request.messages.length === 2 && manual ? hires.shift() : undefined;
+        return args
+          ? {
+              content: 'We need hands.',
+              toolCalls: [{ id: 'call_1', name: 'org.propose_hire', arguments: args }],
+            }
+          : null;
+      },
+    });
+    await scheduler.start();
+    await scheduler.wake(ids.ceo);
+    await scheduler.idle();
+    let model = await test.model();
+    expect(model.org.handles['dev-2']).toBeUndefined();
+    const [approval] = Object.values(model.governance.approvals);
+    expect(approval).toMatchObject({
+      tool: 'org.propose_hire',
+      class: 'hire',
+      rule: 'autonomy:balanced',
+      summary: 'Hire @dev-2 (Dev Two) into #eng, like @dev',
+      reason: 'We need hands.',
+    });
+
+    await appendChecked(test, {
+      type: EVENT_TYPES.approvalDecided,
+      actor: 'board',
+      payload: { approval: approval?.id as string, verdict: 'approved', note: '' },
+    });
+    await scheduler.idle();
+    model = await test.model();
+    const hired = model.org.agents[model.org.handles['dev-2'] as string];
+    expect(hired).toMatchObject({ hirer: ids.ceo, reportsTo: 'eng-head', buddy: ids.dev });
+    expect(model.governance.approvals[approval?.id as string]?.executed?.ok).toBe(true);
+
+    await test.ledger.append({
+      type: EVENT_TYPES.autonomyChanged,
+      actor: 'board',
+      payload: { autonomy: 'autonomous' },
+    });
+    await scheduler.wake(ids.ceo);
+    await scheduler.idle();
+    model = await test.model();
+    expect(model.org.handles['dev-3']).toBeDefined();
+    expect(Object.keys(model.governance.approvals)).toHaveLength(1);
+    const told = provider.requests
+      .filter((r) => r.metadata?.agent === 'ceo')
+      .at(-1)
+      ?.messages.at(-1);
+    expect(JSON.parse(told?.content ?? '{}')).toMatchObject({
+      hired: '@dev-3',
+      reports_to: '@eng-head',
+      buddy: '@dev',
+    });
+  });
+});

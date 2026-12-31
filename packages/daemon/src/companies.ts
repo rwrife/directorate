@@ -1,6 +1,7 @@
 import { access, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, normalize, sep } from 'node:path';
 import {
+  type AgentRecord,
   buildOrgIndex,
   type Clock,
   type CompanyDefinition,
@@ -22,6 +23,7 @@ import {
   openCompany,
   orgSeedDrafts,
   ProjectionRunner,
+  renderAgentFile,
 } from '@directorate/core';
 import { Scheduler } from '@directorate/runtime';
 import {
@@ -95,6 +97,8 @@ export class CompanyService {
   readonly #options: CompanyServiceOptions;
   readonly #companies = new Map<string, HostedCompany>();
   readonly #creating = new Set<string>();
+  /** Each company's writes to its files from the ledger, in order. */
+  readonly #fileWrites = new Map<string, Promise<void>>();
 
   constructor(options: CompanyServiceOptions) {
     this.#options = options;
@@ -275,6 +279,72 @@ export class CompanyService {
     await this.#commit(company, message, event, author);
   }
 
+  /** Runs a write to a company's files after those before it, once its projection is current. */
+  #queueFiles(company: HostedCompany, task: () => Promise<void>): Promise<void> {
+    const next = (this.#fileWrites.get(company.slug) ?? Promise.resolve())
+      .then(() => company.runner.idle())
+      .then(task)
+      .catch((error) =>
+        this.#options.logger.error('Could not write the company files', {
+          slug: company.slug,
+          error: (error as Error).message,
+        }),
+      );
+    this.#fileWrites.set(company.slug, next);
+    return next;
+  }
+
+  /**
+   * Writes the file of each agent hired at runtime that has none yet, from its recorded definition
+   * (ADR-0027), reloads the company's definition, and commits each file as whoever hired the agent.
+   * A path that is already taken is left alone and logged.
+   */
+  async #writeHires(company: HostedCompany): Promise<void> {
+    const org = company.runner.state.org;
+    const filed = new Set(company.definition.agents.map((a) => a.frontmatter.id));
+    const written: { record: AgentRecord; path: string }[] = [];
+    for (const record of Object.values(org.agents)) {
+      const text = renderAgentFile(record);
+      if (text === null || record.status === 'archived' || filed.has(record.id)) continue;
+      const path = `agents/${record.handle}.md`;
+      if (await exists(join(company.dir, path))) {
+        this.#options.logger.warn("Could not write a new hire's file: the path is taken", {
+          slug: company.slug,
+          handle: record.handle,
+          path,
+        });
+        continue;
+      }
+      await writeFile(join(company.dir, path), text);
+      written.push({ record, path });
+    }
+    if (written.length === 0) return;
+    const loaded = loadCompany(await readCompanyRepo(company.dir));
+    if (loaded.ok) {
+      company.definition = loaded.value;
+    } else {
+      const first = loaded.problems[0];
+      this.#options.logger.error('The company files are invalid after a hire', {
+        slug: company.slug,
+        problem: `${first?.path}: ${first?.message}`,
+      });
+    }
+    for (const { record, path } of written) {
+      await this.#commit(
+        company,
+        `Hire @${record.handle} (${record.name}) into #${record.department}`,
+        record.hiredBy,
+        actorIdentity(record.hirer, org.agents[record.hirer]),
+        [path],
+      );
+      this.#options.logger.info("Wrote a new hire's file", {
+        slug: company.slug,
+        handle: record.handle,
+        path,
+      });
+    }
+  }
+
   /**
    * Writes the company's cap back to `company.yaml` when an agent changed it (the CFO, through the
    * Board's approval), so opening the company again does not take the file for the Board's edit.
@@ -361,11 +431,13 @@ export class CompanyService {
       await company.wiki.close();
       company.unfollow();
       await company.runner.idle();
+      await this.#fileWrites.get(company.slug);
       await company.embedder.stop();
       company.search.close();
       await company.store.close();
     }
     this.#companies.clear();
+    this.#fileWrites.clear();
   }
 
   async #open(slug: string): Promise<HostedCompany> {
@@ -388,6 +460,8 @@ export class CompanyService {
       company = await this.#host(slug, paths.dir, store, opened, definition.value);
       await this.#seedOrg(company);
       await this.#reconcileBudget(company);
+      const hosted = company;
+      await this.#queueFiles(hosted, () => this.#writeHires(hosted));
       company.wiki.start();
       await company.wiki.reconcile();
       await company.scheduler.start();
@@ -540,7 +614,8 @@ export class CompanyService {
         logger.error('Scheduling agents failed', { slug, error: (error as Error).message }),
     });
     // Approvals that reach the Board, and approved actions as they run, are logged as they arrive,
-    // from any office. A company cap an agent changed is written back to company.yaml.
+    // from any office. A company cap an agent changed is written back to company.yaml, and agents
+    // hired at runtime get their files.
     const unwatch = opened.ledger.subscribe((events) => {
       const capped = events.filter(
         (e) =>
@@ -549,7 +624,10 @@ export class CompanyService {
           (e.payload as { scope?: string }).scope === 'company',
       );
       const last = capped.at(-1);
-      if (last) void runner.idle().then(() => this.#writeBudgetBack(company, last));
+      if (last) void this.#queueFiles(company, () => this.#writeBudgetBack(company, last));
+      if (events.some((e) => e.type === EVENT_TYPES.agentHired)) {
+        void this.#queueFiles(company, () => this.#writeHires(company));
+      }
       for (const event of events) {
         if (event.type !== EVENT_TYPES.approvalExecuted) continue;
         const { approval, ok, error } = event.payload as {

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { HANDLE_REGEX } from './company-files.js';
+import { HANDLE_REGEX, MODEL_REF_REGEX, TOOL_NAME_REGEX } from './company-files.js';
 import { AGENT_ID_REGEX, OFFICE_ID_REGEX } from './ids.js';
 
 /** Payloads of org events: departments and agents recorded in the ledger (ADR-0023). */
@@ -15,6 +15,31 @@ const handle = z
   .max(64)
   .regex(HANDLE_REGEX, 'Use lowercase letters, digits and single hyphens');
 const displayName = z.string().trim().min(1).max(120);
+const agentId = z.string().regex(AGENT_ID_REGEX, 'Expected an agent id');
+const toolName = z.string().max(100).regex(TOOL_NAME_REGEX, 'Invalid tool name');
+const skill = z.string().trim().min(1).max(100);
+const modelRef = z.string().max(200).regex(MODEL_REF_REGEX, 'Expected <provider>/<model>');
+
+export const HIRE_REASON_MAX = 2000;
+export const HIRE_PERSONA_MAX = 20_000;
+export const HIRE_TOOLS_MAX = 64;
+export const HIRE_SKILLS_MAX = 32;
+
+/**
+ * What an agent hired at runtime is, recorded with the hire (ADR-0027): the daemon writes its file
+ * from this, and the org index uses it until the file exists.
+ */
+export const hireDefinitionSchema = z.strictObject({
+  /** The model, or null for the company's default for its tier. */
+  model: modelRef.nullable(),
+  tools: z
+    .array(toolName)
+    .max(HIRE_TOOLS_MAX)
+    .refine((t) => new Set(t).size === t.length, 'Tools must be unique'),
+  skills: z.array(skill).max(HIRE_SKILLS_MAX),
+  persona: z.string().trim().min(1).max(HIRE_PERSONA_MAX),
+});
+export type HireDefinition = z.infer<typeof hireDefinitionSchema>;
 
 export const departmentConfigLoadedPayloadSchema = z.strictObject({
   department: handle,
@@ -27,7 +52,7 @@ export const departmentConfigLoadedPayloadSchema = z.strictObject({
 export type DepartmentConfigLoadedPayload = z.infer<typeof departmentConfigLoadedPayloadSchema>;
 
 export const agentHiredPayloadSchema = z.strictObject({
-  agent: z.string().regex(AGENT_ID_REGEX, 'Expected an agent id'),
+  agent: agentId,
   handle,
   name: displayName,
   role: handle,
@@ -38,5 +63,54 @@ export const agentHiredPayloadSchema = z.strictObject({
   /** The office that wakes the agent (ADR-0023); changed only by `agent.rehomed`. */
   homeOffice: z.string().regex(OFFICE_ID_REGEX, 'Expected an office id'),
   source: z.enum(HIRE_SOURCES),
+  /** A runtime hire's definition; absent or null for template agents, whose files define them. */
+  definition: hireDefinitionSchema.nullable().optional(),
+  /** The colleague who shows a runtime hire around (ADR-0027). */
+  buddy: agentId.nullable().optional(),
+  /** Why the agent was hired. */
+  reason: z.string().trim().max(HIRE_REASON_MAX).optional(),
 });
 export type AgentHiredPayload = z.infer<typeof agentHiredPayloadSchema>;
+
+const stripped = (prefix: string) =>
+  z
+    .string()
+    .trim()
+    .transform((s) => (s.startsWith(prefix) ? s.slice(1) : s))
+    .pipe(handle);
+
+/**
+ * A hire, as `org.propose_hire` and the Board ask for it (ADR-0027): an individual contributor in
+ * a department, either `like` a colleague whose role, tools, skills, model and persona it copies,
+ * or with its own `role`, `tools` and `persona`. Unknown keys are ignored: models add them.
+ */
+export const hireRequestSchema = z
+  .object({
+    handle: stripped('@'),
+    name: displayName,
+    department: stripped('#'),
+    reason: z.string().trim().min(1).max(HIRE_REASON_MAX),
+    /** An individual contributor to copy. */
+    like: stripped('@').optional(),
+    role: handle.optional(),
+    tools: z.array(toolName).max(HIRE_TOOLS_MAX).optional(),
+    /** Added to the copied skills, with `like`. */
+    skills: z.array(skill).max(HIRE_SKILLS_MAX).optional(),
+    /** The persona, or with `like`, notes added to the copied one. */
+    persona: z.string().trim().min(1).max(HIRE_PERSONA_MAX).optional(),
+    model: modelRef.optional(),
+  })
+  .refine((r) => r.like === undefined || (r.role === undefined && r.tools === undefined), {
+    message: 'Give like to copy a colleague, or role and tools for a new role, not both',
+    path: ['like'],
+  })
+  .refine(
+    (r) =>
+      r.like !== undefined ||
+      (r.role !== undefined && r.tools !== undefined && r.persona !== undefined),
+    {
+      message: 'Give like (a colleague to copy), or role, tools and persona for a new role',
+      path: ['role'],
+    },
+  );
+export type HireRequest = z.infer<typeof hireRequestSchema>;
