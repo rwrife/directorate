@@ -203,7 +203,7 @@ sequenceDiagram
 
 - **Triggers:** new message or mention, task assigned or changed, approval resolved, heartbeat or standup timer, knowledge question addressed to the agent.
 - **Scheduler:** event-driven and concurrent, with a configurable concurrency cap. It enforces one active wake per agent (a lease; across offices, a fenced and expiring lease held by the agent's home office, see [section 17](#17-roaming-multi-office-mesh)), checks the budget before waking, and applies per-wake limits (max model calls, max tokens, max wall time).
-- **Context assembly** is token-budgeted and ordered: role and charter excerpt, department standards, current tasks and their definitions of done, unread inbox, then retrieved memory (private, department, company, project) via keyword and vector search. What an agent "sees" on a wake is itself an open design area.
+- **Context assembly** is token-budgeted and ordered: role and charter excerpt, department standards, current tasks and their definitions of done, unread inbox, then retrieved memory (private, department, company, project) via keyword and vector search. The first cut, its drop order under budget pressure and the loop guards are set in [ADR-0023](adr/0023-native-agent-loop-org-records-and-messaging.md).
 - **Provider routing:** each agent definition names a model, so a CEO can use a large model and workers a cheaper one.
 
 ### Hybrid runtime
