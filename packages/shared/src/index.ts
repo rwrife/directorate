@@ -9,6 +9,7 @@ export * from './governance.js';
 export * from './ids.js';
 export * from './install-config.js';
 export * from './knowledge.js';
+export * from './mesh.js';
 export * from './messaging.js';
 export * from './org.js';
 export * from './wake.js';

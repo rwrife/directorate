@@ -11,6 +11,8 @@ export interface HomePaths {
   /** The office's private signing key: a file secret store until keychain support lands. */
   readonly officeKey: string;
   readonly officeInfo: string;
+  /** The key of each company this office belongs to, as `<company id>.key` (ADR-0029). */
+  readonly companyKeysDir: string;
   readonly companiesDir: string;
   readonly daemonInfo: string;
 }
@@ -35,6 +37,7 @@ export function homePaths(home: string): HomePaths {
     officeDir,
     officeKey: join(officeDir, 'office.key'),
     officeInfo: join(officeDir, 'office.json'),
+    companyKeysDir: join(officeDir, 'companies'),
     companiesDir: join(home, 'companies'),
     daemonInfo: join(home, DAEMON_INFO_FILE),
   };

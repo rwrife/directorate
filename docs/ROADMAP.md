@@ -142,7 +142,7 @@ Builds the [mesh](MESH.md) on the Phase 1 foundations, in parts, each with its o
 2. The sync engine: `MeshPeer` and anti-entropy in `core`, the simulator syncing through it with duplicated and interrupted delivery, and the first invariant checks. ✅ (#114)
 3. Company files in the ledger: `file.written` and `file.removed`, path rules, the three-way merge and the files projection; then values owned by domain events, recording against a baseline, applying remote changes and reloading. ✅ (#115, #116)
 4. Home offices: `agent.rehomed`, `agent move`, the office fence on wakes and work, and the scheduler following moves. ✅ (#118)
-5. Direct sync: the company key, the mesh listener with sealed and signed messages, `office.advertised`, peers, the sync loop and `office list`.
+5. Direct sync: the company key, the mesh listener with sealed and signed messages, `office.advertised`, peers, the sync loop and `office list`. Done so far: the company key and the message format (#119).
 6. Pairing: `office invite`, `office join` and `office revoke`.
 7. Two offices in CI: daemons pair, sync both ways, work at their agents' home offices, edit the same files and converge, including after a partition.
 
