@@ -36,8 +36,9 @@ A **definition of done** is a list of one to twenty checkable criteria. The work
 - **Initiatives:** the CEO or the Board creates them under a goal. The owner must be an active department head.
 - **Tasks:** the initiative's owner, the sponsor of the owner's department, the CEO or the Board creates them. The assignee must be an active department head or individual contributor; directors coordinate rather than execute.
 - **Updates and submissions:** the assignee only.
-- **Cancelling:** the Board can cancel anything. The CEO can cancel initiatives. An initiative's owner can cancel its tasks. Cancelling an item cancels its open children.
-- **Audits and sign-off:** see below.
+- **Cancelling:** the Board can cancel anything. The CEO can cancel initiatives and tasks. An initiative's owner can cancel its tasks. Cancelling an item cancels its open children.
+- **Reviews and audits:** see below. The Board may also review any gate and audit any item, as it may intervene anywhere.
+- **Stalls and escalations:** only the system records them, from the assignee's home office.
 
 Rules about people are checked against the org at the point in the log where the entry applies, as for messages.
 
@@ -45,8 +46,8 @@ Rules about people are checked against the org at the point in the log where the
 
 - A task's **work kinds** (`kinds[]`, for example `code`, `api`, `ui`) are matched against each department's `review_gate.applies_to`. Every department whose gate applies, plus any departments the creator names in `gates[]`, is a **required gate**. The creating office resolves this from the department files and records the final list in `task.created`, so every office agrees on it even if the files later change.
 - A task with no gates still gets a second pair of eyes: an **acceptance** review by the agent who created it.
-- A gate is reviewed by the **head of its department**. If the head is the assignee, or is not active, the department's **sponsor** reviews instead. If the Board created the task, acceptance falls to the initiative's owner.
-- Submitting starts a **review round**. The task is `done` when every required gate has passed in the current round. Any `changes_requested` sends it back to `in_progress`; the next submission starts a new round, and reviews of an older round are rejected.
+- A gate is reviewed by the **head of its department**. If the head is the assignee, or is not active, the department's **sponsor** reviews instead. If the Board created the task, acceptance falls to the initiative's owner; if the acceptance reviewer would be the assignee or is not active, the sponsor of the assignee's department accepts it, then the CEO.
+- Submitting starts a **review round**. The task is `done` when every required gate has passed in the current round. Any `changes_requested` sends it back to `in_progress`; the next submission starts a new round, and reviews of an older round are rejected. A review of the current round that arrives after it failed (from another office, say) is kept but changes nothing.
 - **Thrash guard:** after three rounds of requested changes, the next request also escalates the task to the sponsor of the assignee's department.
 
 ### Deliverables
@@ -55,7 +56,7 @@ Agents have no workspace tools yet ([open question 15](../ROADMAP.md#open-design
 
 ### Audits and sign-off
 
-- An initiative enters **auditing** when all of its tasks are done or cancelled and at least one is done. Its auditor is the sponsor of the owner's department. `passed` closes it; `gaps` sends it back to `active`, and the owner adds tasks.
+- An initiative enters **auditing** when all of its tasks are done or cancelled and at least one is done. Its auditor is the sponsor of the owner's department, or the CEO if the sponsor is not active. `passed` closes it; `gaps` sends it back to `active`, and the owner adds tasks.
 - A goal enters auditing when all of its initiatives are closed or cancelled and at least one is closed. Its auditor is the CEO. `passed` closes it, or moves it to **awaiting sign-off** if `signOffRequired` is set. The Board then approves (closed) or rejects (back to `active`).
 
 ### Tools

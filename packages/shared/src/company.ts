@@ -23,6 +23,17 @@ export const EVENT_TYPES = {
   wakeLimitReached: 'wake.limit_reached',
   agentSlept: 'agent.slept',
   triggerDropped: 'trigger.dropped',
+  goalSet: 'goal.set',
+  initiativeCreated: 'initiative.created',
+  taskCreated: 'task.created',
+  taskUpdated: 'task.updated',
+  taskSubmitted: 'task.submitted',
+  reviewSubmitted: 'review.submitted',
+  workAudited: 'work.audited',
+  goalSignedOff: 'goal.signed_off',
+  workCancelled: 'work.cancelled',
+  taskStalled: 'task.stalled',
+  taskEscalated: 'task.escalated',
 } as const;
 
 export const AUTONOMY_LEVELS = ['supervised', 'balanced', 'autonomous'] as const;
