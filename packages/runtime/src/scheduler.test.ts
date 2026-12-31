@@ -13,6 +13,7 @@ import {
   type Actor,
   DEFAULT_RUNTIME_LIMITS,
   EVENT_TYPES,
+  type JsonValue,
   newId,
   type RuntimeLimits,
 } from '@directorate/shared';
@@ -96,9 +97,12 @@ async function setup(
     provider?: ModelProvider;
     limits?: Partial<RuntimeLimits>;
     automatic?: boolean;
+    tools?: string[];
   } = {},
 ) {
-  const test = await foundTestCompany({ files: withTools(miniTemplateFiles(), ['message.send']) });
+  const test = await foundTestCompany({
+    files: withTools(miniTemplateFiles(), options.tools ?? ['message.send']),
+  });
   const { handles } = (await test.model()).org;
   const ids = {
     ceo: handles.ceo as string,
@@ -404,4 +408,64 @@ describe('the scheduler', () => {
     expect(model.work.notices[ids.dev]?.map((n) => n.reason)).toEqual(['task_assigned']);
     expect(await scheduler.wake(ids.dev)).toMatchObject({ status: 'slept', work: [entry] });
   });
+
+  it('carries a goal down the org as each agent acts on its work', async () => {
+    const call = (name: string, args: Record<string, JsonValue>): Answer => ({
+      toolCalls: [{ id: 'call_1', name, arguments: args }],
+    });
+    const item = (request: ModelRequest, kind: string) =>
+      new RegExp(`<work id="(${kind}_[0-9A-Z]+)"`).exec(request.messages[1]?.content ?? '')?.[1];
+    const dod = ['It is done'];
+    const { test, ids, scheduler } = await setup({
+      tools: ['message.send', 'goal.plan', 'task.assign', 'task.update'],
+      script: (agent, request) => {
+        const goal = item(request, 'gol');
+        const initiative = item(request, 'ini');
+        const task = item(request, 'tsk');
+        if (agent === 'ceo' && goal) {
+          const plan = { title: 'Sign-up', scope: 'Sign-up.', dod, owner: '@eng-head' };
+          return call('goal.plan', { goal, initiatives: [plan] });
+        }
+        if (agent === 'eng-head' && initiative) {
+          return call('task.assign', {
+            initiative,
+            title: 'Build it',
+            description: 'Build sign-up.',
+            dod,
+            assignee: '@dev',
+          });
+        }
+        if (agent === 'dev' && task) return call('task.update', { task, status: 'in_progress' });
+        return null;
+      },
+    });
+    await scheduler.start();
+    await seedGoal(test);
+    await scheduler.idle();
+
+    const model = await test.model();
+    expect(model.rejected).toEqual([]);
+    const [task] = Object.values(model.work.tasks);
+    expect(task).toMatchObject({ assignee: ids.dev, createdBy: ids.head, status: 'in_progress' });
+    expect(Object.values(model.work.initiatives)[0]?.createdBy).toBe(ids.ceo);
+    for (const agent of [ids.ceo, ids.head, ids.dev]) {
+      expect((await wokeFor(test, agent)).map((t) => t.kind)).toEqual(['work']);
+    }
+    expect(model.work.notices).toEqual({});
+  });
 });
+
+async function seedGoal(test: TestCompany): Promise<void> {
+  await test.ledger.append({
+    type: EVENT_TYPES.goalSet,
+    actor: 'board',
+    payload: {
+      goal: newId('gol', seededIds(21)),
+      title: 'Ship the beta',
+      outcome: 'Customers can sign up.',
+      dod: ['Sign-up works'],
+      priority: 'normal',
+      signOffRequired: false,
+    },
+  });
+}

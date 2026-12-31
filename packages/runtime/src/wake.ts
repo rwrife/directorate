@@ -4,16 +4,13 @@ import {
   type Clock,
   type CompanyDefinition,
   type CompanyModel,
-  draftMessage,
   estimateRequestTokens,
   inboxOf,
   type Ledger,
   type MessageRecord,
   type ModelProvider,
   type ModelResponse,
-  messagesWithPrefix,
   type OrgIndexEntry,
-  resolveRecipient,
   type ToolCall,
   type WorkNotice,
 } from '@directorate/core';
@@ -22,9 +19,7 @@ import {
   EVENT_TYPES,
   type EventDraft,
   type IdSource,
-  messageSendArgumentsSchema,
   newId,
-  parsePayload,
   type RuntimeLimits,
   type SignedEvent,
   systemIdSource,
@@ -33,8 +28,8 @@ import {
   type WakeOutcome,
   type WakeTriggerKind,
 } from '@directorate/shared';
-import { type AssembledContext, assembleContext, SHORT_ID } from './context.js';
-import { offeredTools } from './tools.js';
+import { type AssembledContext, assembleContext } from './context.js';
+import { offeredTools, toolNamed } from './tools.js';
 
 /**
  * One wake of an agent (ADR-0023): `agent.woke`, then model calls and tool calls until the model
@@ -127,7 +122,13 @@ export async function runWake(options: WakeOptions): Promise<WakeResult> {
   const correlationId = triggerMessage
     ? (triggerMessage.correlationId ?? triggerMessage.id)
     : (item?.entry ?? wake);
-  return new Wake(options, agent, triggerMessage ?? null, notice, wake, correlationId).run();
+  return new Wake(options, agent, {
+    trigger: triggerMessage ?? null,
+    notice,
+    wake,
+    correlationId,
+    ids,
+  }).run();
 }
 
 function skipped(reason: string): WakeResult {
@@ -142,6 +143,7 @@ class Wake {
   readonly #notice: WorkNotice | null;
   readonly #wake: string;
   readonly #correlationId: string;
+  readonly #ids: IdSource;
   readonly #events: SignedEvent[] = [];
   readonly #posted: string[] = [];
   #woke: SignedEvent | undefined;
@@ -152,18 +154,22 @@ class Wake {
   constructor(
     options: WakeOptions,
     agent: OrgIndexEntry,
-    trigger: MessageRecord | null,
-    notice: WorkNotice | null,
-    wake: string,
-    correlationId: string,
+    run: {
+      trigger: MessageRecord | null;
+      notice: WorkNotice | null;
+      wake: string;
+      correlationId: string;
+      ids: IdSource;
+    },
   ) {
     this.#options = options;
     this.#agent = agent;
     this.#actor = agent.id as Actor;
-    this.#trigger = trigger;
-    this.#notice = notice;
-    this.#wake = wake;
-    this.#correlationId = correlationId;
+    this.#trigger = run.trigger;
+    this.#notice = run.notice;
+    this.#wake = run.wake;
+    this.#correlationId = run.correlationId;
+    this.#ids = run.ids;
   }
 
   async run(): Promise<WakeResult> {
@@ -317,7 +323,8 @@ class Wake {
 
   /** Runs one tool call and returns what the model is told. */
   async #runTool(call: ToolCall, offered: readonly string[]): Promise<string> {
-    if (!offered.includes(call.name)) {
+    const tool = offered.includes(call.name) ? toolNamed(call.name) : undefined;
+    if (!tool) {
       await this.#append({
         type: EVENT_TYPES.toolDenied,
         payload: {
@@ -328,7 +335,6 @@ class Wake {
       });
       return `Error: ${call.name} is not one of your tools.`;
     }
-    // Only message.send is implemented in this version.
     const failed = async (reason: string) => {
       await this.#append({
         type: EVENT_TYPES.toolCalled,
@@ -336,43 +342,31 @@ class Wake {
       });
       return `Error: ${reason}`;
     };
-    const args = parsePayload(messageSendArgumentsSchema, call.arguments);
-    if (!args.ok) return failed(`Invalid arguments: ${args.reason}`);
-    const { org, messaging } = await this.#options.state();
-    const recipient = resolveRecipient(org, this.#actor, args.value.to);
-    if (!recipient.ok) return failed(recipient.reason);
-    let replyTo: string | null = null;
-    if (args.value.reply_to) {
-      const matches = messagesWithPrefix(messaging, recipient.channel, args.value.reply_to);
-      if (matches.length !== 1) {
-        return failed(
-          matches.length === 0
-            ? `No message ${args.value.reply_to} in that conversation`
-            : `${args.value.reply_to} matches several messages; give more of the id`,
-        );
-      }
-      replyTo = matches[0] as string;
-    }
-    const drafted = draftMessage(org, messaging, {
-      author: this.#actor,
-      to: recipient.channel,
-      body: args.value.body,
-      replyTo,
+    const plan = tool.plan(call.arguments, {
+      model: await this.#options.state(),
+      definition: this.#options.definition,
+      agent: this.#agent,
+      office: this.#options.office,
+      now: this.#options.clock.now(),
+      ids: this.#ids,
       hops: (this.#trigger?.hops ?? 0) + 1,
       causationId: this.#woke?.id ?? null,
       correlationId: this.#correlationId,
     });
-    if (!drafted.ok) return failed(drafted.reason);
-    const [posted] = await this.#append(drafted.draft, {
+    if ('error' in plan) return failed(plan.error);
+    const events = await this.#append(...plan.drafts);
+    // Another office's entries may have landed since the plan was checked.
+    const written = new Set(events.map((e) => e.id));
+    const rejected = (await this.#options.state()).rejected.find((r) => written.has(r.id));
+    if (rejected) return failed(`It was recorded but rejected: ${rejected.reason}`);
+    await this.#append({
       type: EVENT_TYPES.toolCalled,
       payload: { wake: this.#wake, tool: call.name, ok: true, error: null },
     });
-    if (posted) this.#posted.push(posted.id);
-    return JSON.stringify({
-      ok: true,
-      message: posted?.id.slice(0, SHORT_ID),
-      channel: drafted.channel,
-    });
+    for (const event of events) {
+      if (event.type === EVENT_TYPES.messagePosted) this.#posted.push(event.id);
+    }
+    return JSON.stringify({ ok: true, ...plan.reply(events) });
   }
 
   /** Appends wake entries as the agent, caused by the wake unless a draft says otherwise. */

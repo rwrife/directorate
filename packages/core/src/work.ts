@@ -22,11 +22,13 @@ import {
   taskStalledPayloadSchema,
   taskSubmittedPayloadSchema,
   taskUpdatedPayloadSchema,
+  type WorkItemKind,
   type WorkPriority,
   workAuditedPayloadSchema,
   workCancelledPayloadSchema,
   workItemKind,
 } from '@directorate/shared';
+import type { CompanyDefinition } from './company-definition.js';
 import type { OrgState } from './org.js';
 
 /**
@@ -396,16 +398,90 @@ export function workDenial(
   draft: EventDraft,
   context: { office: string; ts: number },
 ): string | null {
-  const event = {
-    type: draft.type,
-    actor: draft.actor,
-    payload: draft.payload,
-    office: context.office,
-    ts: context.ts,
-    id: '0'.repeat(64),
-  } as SignedEvent;
-  const result = applyWorkEvent(work, org, event);
-  return 'reject' in result ? result.reject : null;
+  return workBatchDenial(org, work, [draft], context);
+}
+
+/** Like `workDenial`, for entries written together: each applies after the ones before it. */
+export function workBatchDenial(
+  org: OrgState,
+  work: WorkState,
+  drafts: readonly EventDraft[],
+  context: { office: string; ts: number },
+): string | null {
+  let state = work;
+  for (const [index, draft] of drafts.entries()) {
+    const event = {
+      type: draft.type,
+      actor: draft.actor,
+      payload: draft.payload,
+      office: context.office,
+      ts: context.ts,
+      id: index.toString(16).padStart(64, '0'),
+    } as SignedEvent;
+    const result = applyWorkEvent(state, org, event);
+    if ('reject' in result) return result.reject;
+    state = result;
+  }
+  return null;
+}
+
+/** Ids shorter than this are not accepted as prefixes. */
+export const WORK_REF_MIN = 8;
+
+export type WorkRefResult =
+  | { readonly ok: true; readonly id: string }
+  | { readonly ok: false; readonly reason: string; readonly ambiguous: boolean };
+
+/** Finds a goal, initiative or task by its id or a unique prefix of at least 8 characters. */
+export function resolveWorkRef(work: WorkState, kind: WorkItemKind, ref: string): WorkRefResult {
+  const records: Readonly<Record<string, unknown>> =
+    kind === 'goal' ? work.goals : kind === 'initiative' ? work.initiatives : work.tasks;
+  if (records[ref]) return { ok: true, id: ref };
+  const matches =
+    ref.length >= WORK_REF_MIN ? Object.keys(records).filter((id) => id.startsWith(ref)) : [];
+  if (matches.length === 1) return { ok: true, id: matches[0] as string };
+  return matches.length > 1
+    ? {
+        ok: false,
+        reason: `"${ref}" matches ${matches.length} ${kind}s; use more of the id`,
+        ambiguous: true,
+      }
+    : { ok: false, reason: `There is no ${kind} "${ref}"`, ambiguous: false };
+}
+
+/**
+ * The gates a new task must pass (ADR-0025): every department whose review gate applies to one of
+ * its kinds, plus the departments named, sorted. Named departments must exist.
+ */
+export function resolveTaskGates(
+  definition: CompanyDefinition,
+  org: OrgState,
+  kinds: readonly string[],
+  named: readonly string[],
+):
+  | { readonly ok: true; readonly gates: string[] }
+  | { readonly ok: false; readonly reason: string } {
+  const unknown = named.filter((gate) => !org.departments[gate]);
+  if (unknown.length > 0) {
+    return { ok: false, reason: `There is no department "${unknown.join('", "')}"` };
+  }
+  const matched = definition.departments
+    .filter((d) => org.departments[d.config.id])
+    .filter((d) => d.config.review_gate?.applies_to.some((kind) => kinds.includes(kind)))
+    .map((d) => d.config.id);
+  return { ok: true, gates: [...new Set([...matched, ...named])].sort() };
+}
+
+/**
+ * Who a blocked task escalates to: its creator, or the Board if the Board created it. If the
+ * creator is the assignee or not active, the sponsor of the assignee's department, then the CEO,
+ * then the Board.
+ */
+export function blockedEscalationTarget(org: OrgState, task: TaskRecord): string {
+  if (task.createdBy === 'board') return 'board';
+  const department = org.agents[task.assignee]?.department ?? null;
+  const candidates = [task.createdBy, department ? sponsorOf(org, department) : null, ceoOf(org)];
+  return candidates.find((c) => c !== task.assignee && isActive(org, c)) ?? 'board';
 }
 
 function setGoal(state: WorkState, org: OrgState, event: SignedEvent): WorkResult {

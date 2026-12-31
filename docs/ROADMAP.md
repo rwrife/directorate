@@ -46,12 +46,12 @@ Deferred from Phase 2 to the phase that needs them:
 
 ### Phase 3: Work engine (in progress)
 
-Design: [ADR-0025](adr/0025-work-engine-goals-tasks-review-gates-and-stalls.md). Planned pull requests, in order:
+Design: [ADR-0025](adr/0025-work-engine-goals-tasks-review-gates-and-stalls.md). Pull requests, in order:
 
-1. Work records: goals, initiatives and tasks in the ledger, with their state machines, review rounds, audits and permissions, in the company model.
-2. The Board's view: set goals, read the work tree and tasks, sign off goals and cancel items, in the API and CLI.
-3. Planning and doing: the `goal.plan`, `task.assign` and `task.update` tools, work triggers, and a **Your work** section in the agent's context.
-4. Reviews and audits: the `review.request`, `review.submit` and `work.audit` tools, gate resolution from department files, and acceptance reviews.
+1. ✅ Work records: goals, initiatives and tasks in the ledger, with their state machines, review rounds, audits and permissions, in the company model.
+2. ✅ The Board's view: set goals, read the work tree and tasks, sign off goals and cancel items, in the API and CLI.
+3. ✅ Planning and doing, in two pull requests: first work notices, work triggers and a **Your work** section in the agent's context; then the `goal.plan`, `task.assign` (with gate resolution from department files) and `task.update` tools, a blocker escalating to the task's creator.
+4. Reviews and audits: the `review.request`, `review.submit` and `work.audit` tools, and the thrash escalation.
 5. Heartbeats, stall detection and escalation.
 6. An offline simulation in CI: the `software-studio` company completes a goal end to end on scripted models.
 

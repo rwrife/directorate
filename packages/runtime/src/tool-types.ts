@@ -1,0 +1,43 @@
+import type { CompanyDefinition, CompanyModel, OrgIndexEntry, ToolSpec } from '@directorate/core';
+import type { EventDraft, IdSource, JsonValue, SignedEvent } from '@directorate/shared';
+
+/** What a tool call acts on: the company as it is now, and who is acting. */
+export interface ToolRun {
+  readonly model: CompanyModel;
+  readonly definition: CompanyDefinition;
+  readonly agent: OrgIndexEntry;
+  /** This office. */
+  readonly office: string;
+  readonly now: number;
+  readonly ids: IdSource;
+  /** The hop count for a message the tool posts. */
+  readonly hops: number;
+  /** The wake's `agent.woke` entry. */
+  readonly causationId: string | null;
+  readonly correlationId: string;
+}
+
+/** A refusal, or the entries to write and what to tell the model once they are written. */
+export type ToolPlan =
+  | { readonly error: string }
+  | {
+      readonly drafts: readonly EventDraft[];
+      readonly reply: (events: readonly SignedEvent[]) => { readonly [key: string]: JsonValue };
+    };
+
+/**
+ * A tool the runtime implements. Planning checks the call against the current state and writes
+ * nothing, so a refused call leaves only its `tool.called` entry.
+ */
+export interface Tool {
+  readonly spec: ToolSpec;
+  readonly plan: (args: unknown, run: ToolRun) => ToolPlan;
+}
+
+/** A tool's refusal of arguments that fail their schema, from `parsePayload`'s reason. */
+export function argumentsError(reason: string): { readonly error: string } {
+  const detail = reason.replace(/^Invalid payload(?: at ([^:]+))?: /, (_match, path?: string) =>
+    path ? `${path}: ` : '',
+  );
+  return { error: `Invalid arguments: ${detail}` };
+}

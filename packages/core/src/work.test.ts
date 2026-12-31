@@ -9,7 +9,16 @@ import {
 } from '@directorate/shared';
 import { describe, expect, it } from 'vitest';
 import { appendChecked, foundTestCompany, gatedTemplateFiles, seededIds } from './testing/index.js';
-import { auditorOf, missedHeartbeats, reviewerOf, workDenial } from './work.js';
+import {
+  auditorOf,
+  blockedEscalationTarget,
+  missedHeartbeats,
+  resolveTaskGates,
+  resolveWorkRef,
+  reviewerOf,
+  type TaskRecord,
+  workDenial,
+} from './work.js';
 
 type AgentId = `agt_${string}`;
 
@@ -575,5 +584,50 @@ describe('notices', () => {
     expect(await reasons(c, agents.ceo)).toEqual(['goal_set', 'goal_rejected']);
     await c.ok('board', EVENT_TYPES.workCancelled, { item: goal, reason: 'Enough.' });
     expect((await c.work()).notices).toEqual({});
+  });
+});
+
+describe('tool helpers', () => {
+  it('finds who unblocks a task and resolves id prefixes', async () => {
+    const c = await company();
+    const { agents } = c;
+    const goal = await c.goal();
+    const initiative = await c.initiative(goal);
+    const fromHead = await c.task(initiative);
+    // The head assigns itself; the eng sponsor, the CTO, unblocks it.
+    const own = await c.task(initiative, { assignee: agents.head });
+    const fromBoard = await c.task(initiative, {}, 'board');
+    const { org, work } = await c.test.model();
+    const target = (id: string) => blockedEscalationTarget(org, work.tasks[id] as TaskRecord);
+    expect([target(fromHead), target(own), target(fromBoard)]).toEqual([
+      agents.head,
+      agents.cto,
+      'board',
+    ]);
+
+    expect(resolveWorkRef(work, 'goal', goal)).toEqual({ ok: true, id: goal });
+    expect(resolveWorkRef(work, 'goal', goal.slice(0, 12))).toEqual({ ok: true, id: goal });
+    expect(resolveWorkRef(work, 'goal', goal.slice(0, 7))).toMatchObject({
+      ok: false,
+      ambiguous: false,
+    });
+    // Ids from the same millisecond share a long prefix.
+    expect(resolveWorkRef(work, 'task', fromHead.slice(0, 10))).toEqual({
+      ok: false,
+      reason: `"${fromHead.slice(0, 10)}" matches 3 tasks; use more of the id`,
+      ambiguous: true,
+    });
+    expect(resolveWorkRef(work, 'initiative', goal)).toMatchObject({ ok: false });
+  });
+
+  it('resolves review gates from kinds and named departments', async () => {
+    const test = await foundTestCompany({ files: gatedTemplateFiles() });
+    const { org } = await test.model();
+    const gates = (kinds: string[], named: string[] = []) =>
+      resolveTaskGates(test.definition, org, kinds, named);
+    expect(gates(['code', 'docs'])).toEqual({ ok: true, gates: ['qa'] });
+    expect(gates(['docs'], ['qa', 'eng'])).toEqual({ ok: true, gates: ['eng', 'qa'] });
+    expect(gates([])).toEqual({ ok: true, gates: [] });
+    expect(gates([], ['ops'])).toEqual({ ok: false, reason: 'There is no department "ops"' });
   });
 });
