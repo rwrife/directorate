@@ -6,4 +6,5 @@ export * from './fixtures.js';
 export * from './invariants.js';
 export * from './model-provider-contract.js';
 export * from './network.js';
+export * from './relay.js';
 export * from './text-index-contract.js';

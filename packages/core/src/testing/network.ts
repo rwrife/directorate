@@ -6,7 +6,9 @@ import type { KeyDirectory } from '../key-directory.js';
 import type { OfficeKeys } from '../keys.js';
 import type { Ledger } from '../ledger.js';
 import { MemoryEventStore } from '../memory-event-store.js';
+import { type BoxKeys, generateBoxKeys } from '../mesh-message.js';
 import type { ProjectionRunner } from '../projection.js';
+import { emptyRelayMemory, type RelayMemory, type RelayReport, runRelayRound } from '../relay.js';
 import {
   type Frontier,
   ledgerPeer,
@@ -19,6 +21,7 @@ import {
   type WriteResult,
 } from '../sync.js';
 import { TEST_EPOCH_MS, testBoardKeys, testOfficeKeys } from './fixtures.js';
+import { MemoryRelay } from './relay.js';
 
 /** Small, fast, seedable PRNG (mulberry32) so simulations are reproducible. */
 export function seededRandom(seed: number): () => number {
@@ -38,6 +41,10 @@ export interface SimulatedOffice {
   readonly keys: OfficeKeys;
   /** Its Board key, enrolled when the network is made, if it has one (ADR-0030). */
   readonly boardKeys: OfficeKeys | null;
+  /** Its box keys, which relay bundles are sealed to (ADR-0034). */
+  readonly box: BoxKeys;
+  /** What it remembers between rounds with the relay, and the box keys it has learned. */
+  readonly relay: { readonly memory: RelayMemory; readonly boxKeys: Map<string, string> };
   readonly clock: VirtualClock;
   readonly store: MemoryEventStore;
   readonly ledger: Ledger;
@@ -92,6 +99,10 @@ export class SimulatedNetwork {
   readonly random: () => number;
   /** Syncs a dropped link cut short. */
   interruptions = 0;
+  /** A relay every office can push to and fetch from, unless it is in `offRelay` (ADR-0034). */
+  readonly relay = new MemoryRelay();
+  /** Offices that cannot reach the relay. */
+  readonly offRelay = new Set<number>();
   #groups: number[] | null = null;
 
   private constructor(company: string, offices: SimulatedOffice[], random: () => number) {
@@ -125,6 +136,8 @@ export class SimulatedNetwork {
         name: `office-${index + 1}`,
         keys: keys[index] as OfficeKeys,
         boardKeys: boardKeys[index] ?? null,
+        box: generateBoxKeys(),
+        relay: { memory: emptyRelayMemory(), boxKeys: new Map() },
         clock: clocks[index] as VirtualClock,
         store,
         ledger: opened.ledger,
@@ -228,6 +241,8 @@ export class SimulatedNetwork {
       name: `${original.name} (restored)`,
       keys: original.keys,
       boardKeys: original.boardKeys,
+      box: original.box,
+      relay: { memory: emptyRelayMemory(), boxKeys: new Map() },
       clock,
       store,
       ledger: opened.ledger,
@@ -321,6 +336,34 @@ export class SimulatedNetwork {
       throw error;
     } finally {
       await Promise.all([this.office(to).runner.idle(), this.office(from).runner.idle()]);
+    }
+  }
+
+  /**
+   * One round of an office with the relay: it takes what is sealed to it and pushes what others
+   * lack. Returns null if it cannot reach the relay.
+   */
+  async relayRound(
+    index: number,
+    options: { bundleSize?: number } = {},
+  ): Promise<RelayReport | null> {
+    if (this.offRelay.has(index)) return null;
+    const office = this.office(index);
+    try {
+      return await runRelayRound({
+        ledger: office.ledger,
+        keys: office.keys,
+        box: office.box,
+        store: this.relay.store(office.keys.officeId),
+        memory: office.relay.memory,
+        boxKeys: office.relay.boxKeys,
+        offices: () => office.runner.state.offices,
+        idle: () => office.runner.idle(),
+        now: office.clock.now(),
+        ...options,
+      });
+    } finally {
+      await office.runner.idle();
     }
   }
 

@@ -229,6 +229,63 @@ export async function syncWith(
   return report;
 }
 
+/**
+ * The entries this office holds that an office whose frontier is `theirs` lacks, worked out as a
+ * sync's push works them out but without asking the other office, as for a relay (ADR-0034): each
+ * office's log after the other's head, and every branch of a forked office from before the fork,
+ * or from the start when the heads differ and neither side knows where the logs part.
+ * `heads` and `forks` are this office's, as of when the caller took them; an unforked office's log
+ * is read no further than its head there.
+ */
+export async function entriesBeyond(
+  ledger: Ledger,
+  theirs: Frontier,
+  options: {
+    heads?: ReadonlyMap<string, OfficeHead>;
+    forks?: ReadonlyMap<string, LedgerFork>;
+    pageSize?: number;
+  } = {},
+): Promise<SignedEvent[]> {
+  const heads = options.heads ?? ledger.frontier();
+  const ours = options.forks ?? (await ledger.forks());
+  const pageSize = options.pageSize ?? DEFAULT_SYNC_PAGE_SIZE;
+  const forkAt = new Map<string, number>();
+  const suspect = (office: string, seq: number) =>
+    forkAt.set(office, Math.min(seq, forkAt.get(office) ?? seq));
+  for (const [office, fork] of ours) suspect(office, fork.forkedAt);
+  for (const [office, head] of Object.entries(theirs)) {
+    if (head.forkedAt !== undefined) suspect(office, head.forkedAt);
+    const differs = await differsAt(ledger, office, head, heads.get(office));
+    // Where two logs part is known only to a side that holds both branches. Without an answer
+    // to say what still waits, as a sync has, the other office gets the whole log once.
+    if (differs !== null) suspect(office, forkAt.has(office) ? differs : 1);
+  }
+
+  const lacking: SignedEvent[] = [];
+  const offices = [...heads]
+    .map(([office, head]) => ({ office, head, fork: forkAt.get(office) }))
+    .sort((x, y) => Number(x.fork !== undefined) - Number(y.fork !== undefined));
+  for (const { office, head, fork } of offices) {
+    const theirHead = theirs[office];
+    const after = Math.min(theirHead?.officeSeq ?? 0, (fork ?? Number.POSITIVE_INFINITY) - 1);
+    const ourTips = ours.get(office)?.tips ?? [head.id];
+    if (fork === undefined ? head.officeSeq <= after : sameTips(ourTips, theirHead)) continue;
+    let position: { seq: number; id?: string } = { seq: after };
+    for (;;) {
+      const page = ours.has(office)
+        ? await ledger.store.readBranches(office, position.seq, pageSize, position.id)
+        : (await ledger.store.readOffice(office, position.seq, pageSize)).filter(
+            (e) => e.officeSeq <= head.officeSeq,
+          );
+      lacking.push(...page);
+      const last = page.at(-1);
+      if (!last || page.length < pageSize) break;
+      position = { seq: last.officeSeq, id: last.id };
+    }
+  }
+  return lacking;
+}
+
 /** Serves this office's ledger to a peer. Transports wrap it on the receiving side. */
 export function ledgerPeer(ledger: Ledger): MeshPeer {
   return {

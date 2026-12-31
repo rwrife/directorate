@@ -195,6 +195,57 @@ export const meshPresenceSchema = z.strictObject({
 });
 export type MeshPresence = z.infer<typeof meshPresenceSchema>;
 
+/**
+ * The files offices push to a git relay (ADR-0034), on a ref of their own: `office.json`, as
+ * `GET /mesh/v1/office` answers; `state.sealed`, the office's frontier; and sealed bundles of
+ * entries, named by when they were made and a hash.
+ */
+export const RELAY_FORMAT = 1;
+export const RELAY_OFFICE_FILE = 'office.json';
+export const RELAY_STATE_FILE = 'state.sealed';
+export const RELAY_BUNDLE_REGEX = /^bundles\/\d{13}-[A-Za-z0-9_-]{22}\.sealed$/;
+/** Entries in one bundle. */
+export const RELAY_BUNDLE_MAX = 1000;
+/** Offices one file is sealed to. */
+export const RELAY_RECIPIENTS_MAX = 256;
+
+/**
+ * A sealed file: its payload encrypted once under a fresh content key, that key wrapped for each
+ * recipient's box key, and the office's signature over all of it.
+ */
+export const relaySealedSchema = z.strictObject({
+  v: z.literal(RELAY_FORMAT),
+  company: z.string().min(1).max(64),
+  /** The office that sealed it, whose ref holds it. */
+  office: officeId,
+  /** Its name on that ref. */
+  name: z.string().min(1).max(100),
+  /** A fresh X25519 key, raw and base64url; its secret with each recipient's box key wraps the content key. */
+  box: base64url(43),
+  /** The content key wrapped for each recipient: a nonce, the key and the tag (60 bytes). */
+  keys: z
+    .array(z.strictObject({ to: officeId, key: base64url(80) }))
+    .min(1)
+    .max(RELAY_RECIPIENTS_MAX),
+  nonce: base64url(16),
+  body: z
+    .string()
+    .max(MESH_BODY_MAX)
+    .regex(/^[A-Za-z0-9_-]*$/, 'Expected base64url'),
+  /** The office's Ed25519 signature over everything above. */
+  sig: base64url(86),
+});
+export type RelaySealed = z.infer<typeof relaySealedSchema>;
+
+/** What `state.sealed` holds: the office's frontier, and when it wrote it by its clock. */
+export const relayStateSchema = z.strictObject({ at: count, frontier: meshFrontierSchema });
+export type RelayState = z.infer<typeof relayStateSchema>;
+
+/** What a bundle holds. */
+export const relayBundleSchema = z.strictObject({
+  entries: z.array(z.unknown()).max(RELAY_BUNDLE_MAX),
+});
+
 /** A refusal, sealed when the request opened and plain when it did not. */
 export const meshErrorSchema = z.strictObject({
   error: z.strictObject({ code: z.string().max(40), message: z.string().max(2000) }),

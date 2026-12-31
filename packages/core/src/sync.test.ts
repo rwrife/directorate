@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { VirtualClock } from './clock.js';
 import { Ledger } from './ledger.js';
 import { MemoryEventStore } from './memory-event-store.js';
-import { ledgerPeer, type MeshPeer, syncWith, toFrontier } from './sync.js';
+import { entriesBeyond, ledgerPeer, type MeshPeer, syncWith, toFrontier } from './sync.js';
 import {
   buildChain,
   staticTrust,
@@ -225,5 +225,40 @@ describe('syncWith', () => {
     await expect(syncWith(await office(A), peer)).rejects.toThrow(
       'The peer sent a malformed frontier',
     );
+  });
+});
+
+const ids = (entries: readonly SignedEvent[]) => entries.map((e) => e.id);
+
+describe('entriesBeyond', () => {
+  it('works out what an office at a frontier lacks, as a sync would', async () => {
+    const chain = buildChain(C, 5);
+    const a = await office(A, ...chain);
+    const heads = a.frontier();
+    const own = await a.append([noted(1), noted(2)]);
+    const at2 = { [C.officeId]: { officeSeq: 2, id: chain[1]?.id ?? '' } };
+    expect(ids(await entriesBeyond(a, at2))).toEqual(ids([...chain.slice(2), ...own]));
+    // As of a frontier taken before its own entries, it reads no further.
+    expect(ids(await entriesBeyond(a, at2, { heads }))).toEqual(ids(chain.slice(2)));
+    expect(await entriesBeyond(a, toFrontier(a.frontier()))).toEqual([]);
+  });
+
+  it('gives every branch of a forked office from before the fork', async () => {
+    const ours = buildChain(C, 6);
+    const branch = buildChain(C, 3, { after: ours[1], startMs: TEST_EPOCH_MS + 500 });
+    const a = await office(A, ...ours, ...branch);
+    const atFive = { [C.officeId]: { officeSeq: 5, id: ours[4]?.id ?? '' } };
+    expect(new Set(ids(await entriesBeyond(a, atFive)))).toEqual(
+      new Set(ids([...ours.slice(2), ...branch])),
+    );
+    expect(await entriesBeyond(a, toFrontier(a.frontier(), await a.forks()))).toEqual([]);
+
+    // Neither side knows where the logs part, so the office whose head differs gets all of it.
+    const b = await office(B, ...ours);
+    const onBranch = { [C.officeId]: { officeSeq: 4, id: branch[1]?.id ?? '' } };
+    expect(ids(await entriesBeyond(b, onBranch))).toEqual(ids(ours));
+    const c = await office(C, ...ours.slice(0, 2), ...branch.slice(0, 2));
+    await c.ingest(await entriesBeyond(b, onBranch));
+    expect((await c.forks()).get(C.officeId)?.forkedAt).toBe(3);
   });
 });

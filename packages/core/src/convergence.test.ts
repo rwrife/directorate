@@ -279,16 +279,21 @@ function show(office: SimulatedOffice): EventDraft[] | null {
 /** What each owner waits to be shown, which offices holding the same entries agree on. */
 const notices = (state: CompanyModel) => AGENTS.map((agent) => conflictNoticesFor(state, agent));
 
-async function expectConverged(network: SimulatedNetwork): Promise<void> {
+/** Checks that the offices, every one unless named, hold the same entries and agree on the state. */
+async function expectConverged(
+  network: SimulatedNetwork,
+  among: readonly number[] = network.offices.map((o) => o.index),
+  options: { pending?: boolean } = {},
+): Promise<void> {
   const orders = await Promise.all(
     network.offices.map(async (o) => (await o.store.readOrdered(null, 100_000)).map((e) => e.id)),
   );
   const states = network.offices.map((o) => o.runner.state);
-  for (const office of network.offices) {
+  for (const office of among.map((i) => network.office(i))) {
     expect(orders[office.index]).toEqual(orders[0]);
     expect(states[office.index]).toEqual(states[0]);
     expect(notices(office.runner.state)).toEqual(notices(network.office(0).runner.state));
-    expect(office.ledger.pendingCount).toBe(0);
+    if (options.pending !== false) expect(office.ledger.pendingCount).toBe(0);
   }
   // Incremental updates with rewinds must match a fold from scratch.
   const fresh = companyModelRunner(network.office(0).store);
@@ -815,5 +820,151 @@ describe('spending while apart (simulated)', () => {
     expect(spentApart).toBeGreaterThan(0);
     expect(heldByShares).toBeGreaterThan(0);
     expect(clippedByShares).toBeGreaterThan(0);
+  });
+});
+
+describe('the git relay (simulated)', () => {
+  /** Ways the direct links split, besides cutting every one. */
+  const LINKS = [
+    [[0, 1], [2], [3]],
+    [[0], [1, 2], [3]],
+    [
+      [0, 2],
+      [1, 3],
+    ],
+  ];
+  let bundles = 0;
+  let taken = 0;
+  let viaRelayOnly = 0;
+  let revoked = 0;
+  let restored = 0;
+  let skipped = 0;
+  let resent = 0;
+
+  it.each(Array.from({ length: 12 }, (_, i) => i + 1))(
+    'seed %i: offices that reach each other only through the relay, or partly, converge',
+    async (seed) => {
+      const network = await SimulatedNetwork.create({
+        offices: 4,
+        seed,
+        skewMs: [0, 1500, -2000, 700],
+      });
+      await network.append(0, hires(network));
+      await network.append(0, pageDraft({}));
+      await network.syncAll();
+      const random = network.random;
+      network.partition([0], [1], [2], [3]);
+      let backup: SignedEvent[] | null = null;
+      let revokedAt: number | null = null;
+      for (let step = 0; step < 120; step++) {
+        const roll = random();
+        const index = Math.floor(random() * network.offices.length);
+        const at = network.office(index);
+        if (roll < 0.2) {
+          at.clock.advance(Math.floor(random() * 40));
+          const count = 1 + Math.floor(random() * 3);
+          await network.append(
+            index,
+            Array.from({ length: count }, (_, n) => noted(n)),
+          );
+        } else if (roll < 0.3) {
+          at.clock.advance(Math.floor(random() * 40));
+          await network.append(index, fileEdit(at, random, step));
+        } else if (roll < 0.38) {
+          at.clock.advance(Math.floor(random() * 40));
+          const edit = pageEdit(at, random, step);
+          if (edit) await network.append(index, edit);
+        } else if (roll < 0.43) {
+          at.clock.advance(Math.floor(random() * 40));
+          const settled = settle(at, random, step);
+          if (settled.length > 0) await network.append(index, settled);
+        } else if (roll < 0.48) {
+          const sides = LINKS[Math.floor(random() * (LINKS.length + 1))];
+          network.partition(...(sides ?? network.offices.map((o) => [o.index])));
+        } else if (roll < 0.52) {
+          // An office loses the relay, or gets it back; one always keeps it.
+          if (network.offRelay.has(index)) network.offRelay.delete(index);
+          else if (network.offRelay.size < network.offices.length - 1) network.offRelay.add(index);
+        } else if (roll < 0.535 && step > 30 && revokedAt === null) {
+          // The Board at the founding office revokes the fourth.
+          const office = network.office(3).keys.officeId;
+          await network.append(0, {
+            type: EVENT_TYPES.officeRevoked,
+            actor: 'board',
+            subject: office,
+            payload: { office, reason: 'simulated loss' },
+          });
+          revokedAt = step;
+          revoked++;
+        } else if (roll < 0.55) {
+          // A device restored from an older backup of the fourth office writes on beside it.
+          if (backup && network.offices.length < 5) {
+            await network.restore(3, backup);
+            restored++;
+          } else {
+            backup = await network.backup(3);
+          }
+        } else if (roll < 0.65) {
+          await network.gossip({ dropRate: 0.1, interruptRate: 0.1 });
+        } else {
+          const report = await network.relayRound(index, {
+            bundleSize: 1 + Math.floor(random() * 5),
+          });
+          bundles += report?.pushed.bundles ?? 0;
+          taken += report?.took.accepted ?? 0;
+          skipped += report?.skipped.length ?? 0;
+          resent += report?.took.duplicates ?? 0;
+        }
+        if (step % 20 === 19) expect(await meshViolations(network)).toEqual([]);
+      }
+
+      // From here the offices reach each other only through the relay.
+      const before = await network.office(0).store.readOrdered(null, 100_000);
+      network.offRelay.clear();
+      network.partition(...network.offices.map((o) => [o.index]));
+      for (let cycle = 0; ; cycle++) {
+        expect(cycle).toBeLessThan(30);
+        let moved = 0;
+        for (const office of network.offices) {
+          const report = await network.relayRound(office.index);
+          moved += (report?.took.accepted ?? 0) + (report?.pushed.bundles ?? 0);
+          bundles += report?.pushed.bundles ?? 0;
+          taken += report?.took.accepted ?? 0;
+          skipped += report?.skipped.length ?? 0;
+        }
+        if (moved === 0) break;
+      }
+      const after = await network.office(0).store.readOrdered(null, 100_000);
+      viaRelayOnly += after.length - before.length;
+      // The fourth office may be revoked or forked, and is then left out; the others converge.
+      const fourth = network.office(3).keys.officeId;
+      const state = network.office(0).runner.state;
+      const cutOff =
+        state.offices[fourth]?.status !== 'enrolled' ||
+        (await network.office(0).ledger.forks()).has(fourth);
+      if (!cutOff) {
+        await expectConverged(network);
+        return;
+      }
+      await expectConverged(network, [0, 1, 2], { pending: false });
+      // Entries of the fourth office that only it held never come, so later ones may wait.
+      for (const index of [0, 1, 2]) {
+        const { deferred } = await network.office(index).ledger.ingest([]);
+        for (const entry of deferred) {
+          expect(entry).toMatchObject({ needsPrevious: true });
+          expect(entry.reason).toContain(fourth);
+        }
+      }
+    },
+  );
+
+  it('exercised bundles, revocations, restores and offices that only had the relay', () => {
+    expect(bundles).toBeGreaterThan(0);
+    expect(taken).toBeGreaterThan(0);
+    expect(viaRelayOnly).toBeGreaterThan(0);
+    expect(revoked).toBeGreaterThan(0);
+    expect(restored).toBeGreaterThan(0);
+    expect(skipped).toBeGreaterThan(0);
+    expect(resent).toBeGreaterThan(0);
   });
 });

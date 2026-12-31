@@ -32,6 +32,7 @@ export * from './policy.js';
 export * from './presence.js';
 export * from './projection.js';
 export * from './questions.js';
+export * from './relay.js';
 export * from './search.js';
 export * from './suggest.js';
 export * from './sync.js';
