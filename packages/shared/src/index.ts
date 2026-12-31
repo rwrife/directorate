@@ -7,3 +7,4 @@ export * from './events.js';
 export * from './ids.js';
 export * from './messaging.js';
 export * from './org.js';
+export * from './wake.js';

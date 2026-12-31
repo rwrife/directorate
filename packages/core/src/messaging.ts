@@ -1,5 +1,6 @@
 import {
   type Actor,
+  agentSleptPayloadSchema,
   type ChannelRef,
   COMPANY_CHANNEL,
   type DmMember,
@@ -30,6 +31,8 @@ export interface MessageRecord {
   readonly mentions: readonly string[];
   readonly replyTo: string | null;
   readonly hops: number;
+  /** The conversation it belongs to, carried by everything it causes. */
+  readonly correlationId: string | null;
   /** Wall-clock time the author's office wrote it, in epoch milliseconds. */
   readonly ts: number;
   readonly office: string;
@@ -62,6 +65,11 @@ export function applyMessagingEvent(
   org: OrgState,
   event: SignedEvent,
 ): MessagingResult {
+  if (event.type === EVENT_TYPES.agentSlept) {
+    // Already checked by the wake reducer.
+    const slept = parsePayload(agentSleptPayloadSchema, event.payload);
+    return slept.ok ? markRead(state, event.actor, slept.value.read) : state;
+  }
   if (event.type !== EVENT_TYPES.messagePosted) return state;
   const parsed = parsePayload(messagePostedPayloadSchema, event.payload);
   if (!parsed.ok) return { reject: parsed.reason };
@@ -89,6 +97,7 @@ export function applyMessagingEvent(
     mentions: payload.mentions,
     replyTo: payload.replyTo,
     hops: payload.hops,
+    correlationId: event.correlationId,
     ts: event.ts,
     office: event.office,
   };
@@ -199,6 +208,15 @@ export function inboxOf(
     if (message && message.author !== agentId && !read[id]) inbox.push(message);
   }
   return inbox.sort((a, b) => a.seq - b.seq);
+}
+
+/** Messages in a channel whose id starts with `prefix`, for replies given a short id. */
+export function messagesWithPrefix(
+  messaging: MessagingState,
+  channel: string,
+  prefix: string,
+): string[] {
+  return (messaging.channels[channel] ?? []).filter((id) => id.startsWith(prefix));
 }
 
 /**

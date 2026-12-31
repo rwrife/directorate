@@ -68,9 +68,10 @@ node apps/cli/dist/main.js company create "Test Co" --home .directorate-dev
 | Path | What it holds |
 |---|---|
 | `packages/shared` | Schemas and types shared by everything: ids, the signed event envelope, event payloads, company file formats and the `/v1` API contract. |
-| `packages/core` | Domain logic with no I/O: hybrid logical clock, office keys, the ledger, projections, company definitions and the LLM port. Test helpers live in `@directorate/core/testing`. |
+| `packages/core` | Domain logic with no I/O: hybrid logical clock, office keys, the ledger, projections (company, org, messaging, wakes), company definitions and the LLM port. Test helpers live in `@directorate/core/testing`. |
 | `packages/storage-sqlite` | The SQLite event store (`better-sqlite3`). |
 | `packages/providers` | LLM provider adapters; currently the deterministic mock. |
+| `packages/runtime` | The native agent loop: context assembly, tools and the bounded wake. |
 | `packages/daemon` | `directoratd`: the composition root, HTTP and WebSocket API. |
 | `apps/cli` | `directorate`: the command-line client and a typed API client. |
 | `templates/` | Company templates; see [templates/README.md](templates/README.md). |

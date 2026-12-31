@@ -16,6 +16,7 @@ export const ID_PREFIXES = [
   'msg', // message
   'apr', // approval
   'req', // request / idempotency key
+  'wak', // wake: one run of an agent's loop
 ] as const;
 
 export type IdPrefix = (typeof ID_PREFIXES)[number];

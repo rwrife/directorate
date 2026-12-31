@@ -51,8 +51,55 @@ export const companyDefaultsSchema = z.strictObject({
       path: ['warn_at'],
     }),
   concurrency: z.strictObject({ max_active_agents: z.int().min(1).max(64) }),
+  /** Overrides of the agent runtime's loop guards (ADR-0023). Anything left out uses the default. */
+  runtime: z
+    .strictObject({
+      max_model_calls_per_wake: z.int().min(1).max(64).optional(),
+      max_tokens_per_wake: z.int().min(1000).max(10_000_000).optional(),
+      max_seconds_per_wake: z.int().min(5).max(3600).optional(),
+      context_tokens: z.int().min(2000).max(1_000_000).optional(),
+      max_hops: z.int().min(1).max(100).optional(),
+      max_wakes_per_hour: z.int().min(1).max(10_000).optional(),
+    })
+    .optional(),
 });
 export type CompanyDefaults = z.infer<typeof companyDefaultsSchema>;
+
+/** The agent runtime's loop guards, after company overrides. */
+export interface RuntimeLimits {
+  readonly maxModelCallsPerWake: number;
+  readonly maxTokensPerWake: number;
+  readonly maxSecondsPerWake: number;
+  /** Input token budget for the context of each model call. */
+  readonly contextTokens: number;
+  /** Messages with at least this many hops wake no one. */
+  readonly maxHops: number;
+  readonly maxWakesPerHour: number;
+  readonly maxActiveAgents: number;
+}
+
+export const DEFAULT_RUNTIME_LIMITS: Omit<RuntimeLimits, 'maxActiveAgents'> = {
+  maxModelCallsPerWake: 8,
+  maxTokensPerWake: 32_000,
+  maxSecondsPerWake: 120,
+  contextTokens: 12_000,
+  maxHops: 6,
+  maxWakesPerHour: 30,
+};
+
+export function runtimeLimits(config: CompanyDefaults): RuntimeLimits {
+  const r = config.runtime ?? {};
+  const d = DEFAULT_RUNTIME_LIMITS;
+  return {
+    maxModelCallsPerWake: r.max_model_calls_per_wake ?? d.maxModelCallsPerWake,
+    maxTokensPerWake: r.max_tokens_per_wake ?? d.maxTokensPerWake,
+    maxSecondsPerWake: r.max_seconds_per_wake ?? d.maxSecondsPerWake,
+    contextTokens: r.context_tokens ?? d.contextTokens,
+    maxHops: r.max_hops ?? d.maxHops,
+    maxWakesPerHour: r.max_wakes_per_hour ?? d.maxWakesPerHour,
+    maxActiveAgents: config.concurrency.max_active_agents,
+  };
+}
 
 /** `company.yaml` in a company repo. */
 export const companyConfigSchema = companyDefaultsSchema.extend({

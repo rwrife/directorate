@@ -71,6 +71,19 @@ importers:
         specifier: workspace:*
         version: link:../shared
 
+  packages/runtime:
+    dependencies:
+      '@directorate/core':
+        specifier: workspace:*
+        version: link:../core
+      '@directorate/shared':
+        specifier: workspace:*
+        version: link:../shared
+    devDependencies:
+      '@directorate/providers':
+        specifier: workspace:*
+        version: link:../providers
+
   packages/shared:
     dependencies:
       yaml:

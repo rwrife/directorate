@@ -1,6 +1,48 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { insertYamlKeys, parseYaml, splitFrontmatter, validate } from './company-files.js';
+import {
+  companyDefaultsSchema,
+  DEFAULT_RUNTIME_LIMITS,
+  insertYamlKeys,
+  parseYaml,
+  runtimeLimits,
+  splitFrontmatter,
+  validate,
+} from './company-files.js';
+
+describe('runtimeLimits', () => {
+  const base = {
+    schema: 1,
+    autonomy: 'balanced',
+    models: { default: 'mock/scripted' },
+    budget: { tokens_per_month: null, warn_at: 0.8, pause_at: 1 },
+    concurrency: { max_active_agents: 3 },
+  };
+
+  it('uses the defaults unless company.yaml overrides them', () => {
+    const plain = validate(companyDefaultsSchema, base);
+    if (!plain.ok) throw new Error(plain.reason);
+    expect(runtimeLimits(plain.value)).toEqual({ ...DEFAULT_RUNTIME_LIMITS, maxActiveAgents: 3 });
+
+    const custom = validate(companyDefaultsSchema, {
+      ...base,
+      runtime: { max_model_calls_per_wake: 4, max_hops: 2 },
+    });
+    if (!custom.ok) throw new Error(custom.reason);
+    expect(runtimeLimits(custom.value)).toMatchObject({
+      maxModelCallsPerWake: 4,
+      maxHops: 2,
+      maxWakesPerHour: 30,
+    });
+
+    const invalid = validate(companyDefaultsSchema, { ...base, runtime: { max_hops: 0 } });
+    expect(invalid).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining('runtime.max_hops'),
+    });
+    expect(validate(companyDefaultsSchema, { ...base, runtime: { typo: 1 } }).ok).toBe(false);
+  });
+});
 
 describe('splitFrontmatter', () => {
   it('splits frontmatter from the body, with LF or CRLF line endings', () => {
