@@ -32,6 +32,8 @@ import {
   type OfficeInfo,
   type PageDetail,
   type PageSummary,
+  type PolicyRuleInfo,
+  type PolicyRuleRequestInput,
   type PostMessageRequest,
   type QuestionDetail,
   type QuestionSummary,
@@ -202,6 +204,35 @@ export class DaemonClient {
   /** The Board hires an individual contributor. */
   hire(slug: string, request: HireRequestInput): Promise<MutationResponse<AgentDetail>> {
     return this.#request('POST', `/companies/${enc(slug)}/agents`, request, randomUUID());
+  }
+
+  /** The security rules in force. */
+  async policy(slug: string): Promise<PolicyRuleInfo[]> {
+    return (
+      await this.#request<DataResponse<PolicyRuleInfo[]>>('GET', `/companies/${enc(slug)}/policy`)
+    ).data;
+  }
+
+  /** The Board adds a security rule. */
+  addPolicyRule(
+    slug: string,
+    request: PolicyRuleRequestInput,
+  ): Promise<MutationResponse<PolicyRuleInfo>> {
+    return this.#request('POST', `/companies/${enc(slug)}/policy`, request, randomUUID());
+  }
+
+  /** The Board removes a security rule; `rule` is its id or a unique prefix of one. */
+  removePolicyRule(
+    slug: string,
+    rule: string,
+    reason: string,
+  ): Promise<MutationResponse<PolicyRuleInfo>> {
+    return this.#request(
+      'POST',
+      `/companies/${enc(slug)}/policy/${enc(rule)}/remove`,
+      { reason },
+      randomUUID(),
+    );
   }
 
   /** The Board pauses an agent, so it does not wake, or resumes it. */

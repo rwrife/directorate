@@ -121,6 +121,18 @@ export function financeTemplateFiles(): Map<string, string> {
   return files;
 }
 
+/** The mini template plus a CISO who reports to the CEO and writes security rules. */
+export function securityTemplateFiles(): Map<string, string> {
+  const files = miniTemplateFiles();
+  files.set(
+    'agents/ciso.md',
+    agentFile(
+      'handle: ciso\nname: CISO\nrole: ciso\ntier: 1\ndepartment: null\nreports_to: ceo\ntools: [policy.manage, approval.request]',
+    ),
+  );
+  return files;
+}
+
 /** Gives every agent in template files these tools on top of its own. */
 export function withTools(
   files: Map<string, string>,

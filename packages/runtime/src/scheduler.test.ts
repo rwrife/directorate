@@ -5,6 +5,7 @@ import {
   financeTemplateFiles,
   foundTestCompany,
   miniTemplateFiles,
+  securityTemplateFiles,
   seededIds,
   seedWork,
   type TestCompany,
@@ -1260,5 +1261,126 @@ describe('the scheduler, pausing and offboarding', () => {
       /Handed over from @dev to @eng-head when the Board offboarded @dev at \S+\. Handoff note:\nHalf done; see the notes\./,
     );
     expect((await test.model()).work.notices[ids.head] ?? []).toEqual([]);
+  });
+});
+
+describe('the scheduler and security rules', () => {
+  const policy = (args: Record<string, JsonValue>): Answer => ({
+    content: 'Tightening up.',
+    toolCalls: [{ id: 'call_1', name: 'policy.manage', arguments: args }],
+  });
+
+  it('refuses or gates calls by the rules the CISO writes, and removes one once the Board approves', async () => {
+    const queue: Record<string, Answer[]> = {};
+    const { test, ids, provider, scheduler } = await setup({
+      files: securityTemplateFiles(),
+      automatic: false,
+      script: (agent) => queue[agent]?.shift() ?? null,
+    });
+    const ciso = (await test.model()).org.handles.ciso as string;
+    const wake = async (handle: string, answer: Answer) => {
+      queue[handle] = [answer];
+      await scheduler.wake((await test.model()).org.handles[handle] as string);
+      await scheduler.idle();
+      const last = provider.requests.filter((r) => r.metadata?.agent === handle).at(-1);
+      return last?.messages.at(-1)?.content ?? '';
+    };
+    await scheduler.start();
+
+    const added = await wake(
+      'ciso',
+      policy({
+        action: 'add',
+        effect: 'deny',
+        tools: ['message.send'],
+        agent: '@dev',
+        reason: 'Quiet period.',
+      }),
+    );
+    const [deny] = Object.values((await test.model()).governance.rules);
+    expect(deny).toMatchObject({ addedBy: ciso, agent: ids.dev, effect: 'deny' });
+    expect(JSON.parse(added)).toEqual({
+      ok: true,
+      rule: deny?.id,
+      effect: 'deny',
+      applies: '@dev may not use message.send',
+    });
+
+    expect(await wake('dev', send('#eng', 'Hello.'))).toBe(
+      `Error: Quiet period. (security rule ${deny?.id})`,
+    );
+    const system = (handle: string) =>
+      provider.requests.filter((r) => r.metadata?.agent === handle).at(-1)?.messages[0]?.content;
+    expect(system('dev')).not.toContain('# Security rules in force');
+    expect((await entries(test, EVENT_TYPES.toolDenied)).map((e) => e.payload)).toMatchObject([
+      { tool: 'message.send', reason: `Quiet period. (security rule ${deny?.id})` },
+    ]);
+
+    await wake(
+      'ciso',
+      policy({
+        action: 'add',
+        effect: 'review',
+        tools: ['message.send'],
+        agent: 'eng-head',
+        reason: 'Check posts.',
+      }),
+    );
+    const review = Object.values((await test.model()).governance.rules).find(
+      (r) => r.effect === 'review',
+    );
+    await wake('ciso', { content: 'Nothing else.' });
+    expect(system('ciso')).toContain(
+      `# Security rules in force\n\n- ${deny?.id}: @dev may not use message.send. Quiet period.\n- ${review?.id}: @eng-head needs the CISO's review to use message.send. Check posts.`,
+    );
+    expect(JSON.parse(await wake('eng-head', send('#eng', 'Standup at ten.')))).toMatchObject({
+      pending: true,
+      waits_for: '@ciso',
+    });
+    let model = await test.model();
+    const [gated] = Object.values(model.governance.approvals);
+    expect(gated).toMatchObject({
+      requester: ids.head,
+      tool: 'message.send',
+      reviewers: [ciso],
+      rule: `rule:${review?.id}`,
+    });
+    await appendChecked(test, {
+      type: EVENT_TYPES.approvalDecided,
+      actor: ciso as Actor,
+      payload: { approval: gated?.id as string, verdict: 'approved', note: 'Fine.' },
+    });
+    await scheduler.idle();
+    model = await test.model();
+    expect(model.governance.approvals[gated?.id as string]?.executed?.ok).toBe(true);
+    expect(Object.values(model.messaging.messages).map((m) => m.body)).toContain('Standup at ten.');
+
+    expect(
+      JSON.parse(
+        await wake('ciso', policy({ action: 'remove', rule: deny?.id as string, reason: 'Over.' })),
+      ),
+    ).toMatchObject({ pending: true, waits_for: 'the Board' });
+    model = await test.model();
+    const removal = Object.values(model.governance.approvals).find((a) => a.id !== gated?.id);
+    expect(removal).toMatchObject({
+      tool: 'policy.manage',
+      class: 'policy',
+      rule: 'class:policy',
+      reviewers: ['board'],
+      summary: `Remove security rule ${deny?.id}: @dev may not use message.send`,
+    });
+    expect(model.governance.rules[deny?.id as string]).toBeDefined();
+    await appendChecked(test, {
+      type: EVENT_TYPES.approvalDecided,
+      actor: 'board',
+      payload: { approval: removal?.id as string, verdict: 'approved', note: '' },
+    });
+    await scheduler.idle();
+    model = await test.model();
+    expect(Object.keys(model.governance.rules)).toEqual([review?.id]);
+    expect((await entries(test, EVENT_TYPES.policyRuleRemoved))[0]).toMatchObject({
+      actor: ciso,
+      payload: { rule: deny?.id, reason: 'Over.', approval: removal?.id },
+    });
   });
 });

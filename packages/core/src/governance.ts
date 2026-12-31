@@ -12,15 +12,19 @@ import {
   cfoOf,
   emptyBudget,
 } from './budgets.js';
+import { applyPolicyRuleEvent, type PolicyRules } from './policy.js';
 
-/** Governance (ADR-0027): budgets and approvals so far; security rules join them. */
+/** Governance (ADR-0027): budgets, approvals and security rules. */
 
 export interface GovernanceState extends ApprovalState {
   readonly budget: BudgetState;
+  /** Security rules in force, by id. */
+  readonly rules: PolicyRules;
 }
 
 export const emptyGovernance = (): GovernanceState => ({
   budget: emptyBudget(),
+  rules: {},
   ...emptyApprovals(),
 });
 
@@ -36,6 +40,9 @@ export function applyGovernanceEvent(
   const budget = applyBudgetEvent(state.budget, context, event, state.approvals);
   if ('reject' in budget) return budget;
   let next = budget === state.budget ? state : { ...state, budget };
+  const ruled = applyPolicyRuleEvent(state.rules, context.org, state.approvals, event);
+  if ('reject' in ruled) return ruled;
+  if (ruled.rules !== state.rules) next = { ...next, rules: ruled.rules };
   // A crossing recorded for the first time tells the CFO.
   const cfo = cfoOf(context.org);
   if (event.type === EVENT_TYPES.budgetThresholdCrossed && next !== state && cfo) {

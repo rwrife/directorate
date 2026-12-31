@@ -15,6 +15,7 @@ export const ID_PREFIXES = [
   'tsk', // task
   'msg', // message
   'apr', // approval
+  'pol', // security rule
   'req', // request / idempotency key
   'wak', // wake: one run of an agent's loop
   'pag', // wiki page

@@ -52,6 +52,8 @@ export const EVENT_TYPES = {
   approvalRequested: 'approval.requested',
   approvalDecided: 'approval.decided',
   approvalExecuted: 'approval.executed',
+  policyRuleAdded: 'policy.rule_added',
+  policyRuleRemoved: 'policy.rule_removed',
 } as const;
 
 export const AUTONOMY_LEVELS = ['supervised', 'balanced', 'autonomous'] as const;

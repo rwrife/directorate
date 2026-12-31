@@ -4,6 +4,7 @@ import {
   type CompanyModel,
   curatorOf,
   departmentChannelsOf,
+  describePolicyRule,
   estimateRequestTokens,
   type GovernanceNotice,
   isCurationNotice,
@@ -216,8 +217,23 @@ function systemMessage(input: ContextInput, dropped: readonly string[]): string 
     const standards = departmentOf(input)?.standards.trim() ?? '';
     sections.push(`# Standards of your department\n\n${demoteHeadings(standards)}`);
   }
+  if (input.tools.some((t) => t.name === 'policy.manage')) sections.push(securityRules(input));
   sections.push(rules(input));
   return sections.join('\n\n');
+}
+
+/** Security rules listed for whoever manages them. */
+export const SECURITY_RULES_MAX = 30;
+
+function securityRules(input: ContextInput): string {
+  const { org, governance } = input.model;
+  const rules = Object.values(governance.rules).sort((a, b) => a.addedAt - b.addedAt);
+  const lines = rules
+    .slice(0, SECURITY_RULES_MAX)
+    .map((r) => `- ${r.id}: ${describePolicyRule(org, r)}. ${r.reason}`);
+  if (rules.length > SECURITY_RULES_MAX)
+    lines.push(`- and ${rules.length - SECURITY_RULES_MAX} more`);
+  return `# Security rules in force\n\n${lines.length > 0 ? lines.join('\n') : 'None yet: every call is governed by the autonomy level alone.'}`;
 }
 
 function directory(input: ContextInput): string {
@@ -280,6 +296,11 @@ function rules(input: ContextInput): string {
   if (tools.includes('budget.manage')) {
     knowledge.push(
       "- You manage budgets: you are woken when a cap's warning or pause level is reached. Set department, agent and goal caps with budget.manage. The company's cap is the Board's, so changing it becomes a request they decide.",
+    );
+  }
+  if (tools.includes('policy.manage')) {
+    knowledge.push(
+      '- You own the security rules: add one with policy.manage to deny a tool, or to send its calls to you or the Board first, for everyone, a department or an agent. Removing a rule loosens security, so the Board decides it.',
     );
   }
   if (tools.includes('knowledge.answer')) {

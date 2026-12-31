@@ -225,6 +225,10 @@ A request for a decision by the Board, and by the CISO first when a review is ne
 | `status` | `pending` &#124; `approved` &#124; `denied` |
 | `executed` | for an action: whether it ran when approved, and why not |
 
+### Security rule
+
+Written by the CISO or the Board (`policy.rule_added`) to tighten what the autonomy level allows ([ADR-0027](adr/0027-governance-policy-approvals-budgets-and-hiring.md)): `effect` (`deny` refuses matching calls, `review` sends them to the CISO first, `approval` to the Board), `tools[]`, and optionally a `department` or an `agent` it is narrowed to, with a `reason`. The Board removes rules (`policy.rule_removed`); the CISO removes one only with the Board's approval.
+
 ### Budget and ledger
 
 - **Budget:** `scope` (company, department, goal, agent), `limit` in tokens per calendar month (per goal: over its life), `warn_at` (0.8), `pause_at` (1.0), `status` (`ok` &#124; `warning` &#124; `paused`). Caps are `budget.set` entries ([ADR-0027](adr/0027-governance-policy-approvals-budgets-and-hiring.md)); money estimates come later.
@@ -308,7 +312,7 @@ Names are `<entity>.<past-tense-verb>` and are a starting point, not a contract.
 | Review | `review.submitted` |
 | Comms | `message.posted`, `meeting.started`, `meeting.closed`, `memo.proposed`, `memo.resolved`, `announcement.posted` |
 | Knowledge ([ADR-0026](adr/0026-knowledge-wiki-search-questions-and-curation.md)) | `wiki.page_written`, `wiki.page_reviewed`, `wiki.page_archived`, `knowledge.candidate_proposed`, `knowledge.rejected`, `knowledge.review_requested`, `knowledge.marked_stale`, `question.asked`, `question.answered`, `question.escalated` |
-| Governance ([ADR-0027](adr/0027-governance-policy-approvals-budgets-and-hiring.md)) | `approval.requested`, `approval.decided`, `approval.executed`, `budget.set`, `budget.threshold_crossed` |
+| Governance ([ADR-0027](adr/0027-governance-policy-approvals-budgets-and-hiring.md)) | `approval.requested`, `approval.decided`, `approval.executed`, `budget.set`, `budget.threshold_crossed`, `policy.rule_added`, `policy.rule_removed` |
 | Runtime | `agent.woke`, `agent.slept`, `model.called`, `tool.called`, `tool.denied`, `wake.limit_reached`, `trigger.dropped` |
 | Rituals | `standup.compiled`, `retro.completed`, `planning.completed`, `postmortem.completed` |
 | Mesh: membership | `office.enrolled`, `office.revoked`, `office.retired`, `office.capabilities_advertised`, `board_key.enrolled`, `key_epoch.rotated`, `mesh.protocol_floor_raised` |

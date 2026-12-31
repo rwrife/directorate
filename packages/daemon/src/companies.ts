@@ -146,6 +146,11 @@ export class CompanyService {
     return this.#options.clock;
   }
 
+  /** This office's id: the office that writes the Board's entries. */
+  get officeId(): string {
+    return this.#options.office.keys.officeId;
+  }
+
   get(slug: string): HostedCompany | undefined {
     return this.#companies.get(slug);
   }
@@ -334,7 +339,7 @@ export class CompanyService {
   ): Promise<{ agent: string; events: SignedEvent[] }> {
     if (!drafted.ok) throw refusal(drafted.reason);
     const denied = modelDenial(company.runner.state, drafted.draft, {
-      office: this.#options.office.keys.officeId,
+      office: this.officeId,
       ts: this.#options.clock.now(),
     });
     if (denied) throw refusal(denied);
@@ -939,7 +944,7 @@ export function agentDetail(company: HostedCompany, entry: OrgIndexEntry): Agent
 }
 
 /** The API error for a request the company's rules refuse. */
-function refusal(reason: string): ApiError {
+export function refusal(reason: string): ApiError {
   if (/^There is no/.test(reason)) return new ApiError('not_found', reason);
   if (/already|taken|not paused|was offboarded|cannot be offboarded yet/.test(reason)) {
     return new ApiError('conflict', reason);
