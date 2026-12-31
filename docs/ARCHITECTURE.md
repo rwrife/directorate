@@ -408,7 +408,7 @@ flowchart LR
     A --> O["Onboarding packet<br/>on its first wake"]
 ```
 
-Only directors and the Board can hire. Offboarding **archives** the agent: its memories and authored knowledge stay, and a **handoff note** is required before its work is reassigned.
+Only directors and the Board can hire. The Board pauses and resumes agents (`agent pause`, `agent resume`): a paused agent does not wake, its work stalls and escalates as any other work does, and once resumed it wakes for whatever reached it meanwhile. Offboarding (`agent offboard`) **archives** the agent: a **handoff note** is required, its open tasks move to a successor (its manager by default, or an active colleague in its department) who wakes with the note, its handle is freed and its file moves to `agents/archived/`, committed as the Board; what it wrote stays attributed to it. Department heads, sponsors and managers cannot be offboarded until they can be replaced at runtime.
 
 ### Security architecture (summary)
 

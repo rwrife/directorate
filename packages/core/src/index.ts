@@ -15,6 +15,7 @@ export * from './keys.js';
 export * from './knowledge.js';
 export * from './knowledge-refs.js';
 export * from './ledger.js';
+export * from './lifecycle.js';
 export * from './llm.js';
 export * from './memory-event-store.js';
 export * from './messaging.js';

@@ -473,6 +473,64 @@ const COMMANDS: readonly Command[] = [
       return 0;
     },
   },
+  ...(['pause', 'resume'] as const).map(
+    (action): Command => ({
+      name: ['agent', action],
+      args: ['<slug>', '<agent>'],
+      summary:
+        action === 'pause'
+          ? 'Pause an agent: it does not wake until you resume it'
+          : 'Resume a paused agent, which wakes for what is waiting',
+      options: { reason: { type: 'string' } },
+      optionHelp: [['--reason <text>', 'Why, for the record']],
+      run: async (ctx) => {
+        const [slug, ref] = ctx.args as [string, string];
+        const { client } = await discover(ctx.home);
+        const reason = (ctx.values.reason as string | undefined) ?? '';
+        const { data } = await client.setAgentStatus(slug, ref, action, reason);
+        if (ctx.json) ctx.print(data);
+        else ctx.out(`@${data.handle} is ${data.status}`);
+        return 0;
+      },
+    }),
+  ),
+  {
+    name: ['agent', 'offboard'],
+    args: ['<slug>', '<agent>'],
+    summary: 'Offboard an agent, handing its open tasks to a successor',
+    options: {
+      handoff: { type: 'string' },
+      file: { type: 'string' },
+      successor: { type: 'string' },
+    },
+    optionHelp: [
+      ['--handoff <text>', 'What the successor needs to know (required)'],
+      ['--file <path>', 'Or read the handoff note from a file'],
+      ['--successor <agent>', 'Who takes over its work: its manager (default) or a colleague'],
+    ],
+    run: async (ctx) => {
+      const [slug, ref] = ctx.args as [string, string];
+      const handoff = ctx.values.handoff as string | undefined;
+      const file = ctx.values.file as string | undefined;
+      if (handoff !== undefined && file !== undefined) {
+        throw new UsageError('Give --handoff or --file, not both');
+      }
+      const note = file === undefined ? handoff : await readFile(file, 'utf8');
+      if (!note?.trim()) throw new UsageError('Give a handoff note with --handoff or --file');
+      const successor = ctx.values.successor as string | undefined;
+      const { client } = await discover(ctx.home);
+      const { data } = await client.offboard(slug, ref, {
+        handoff: note,
+        ...(successor ? { successor } : {}),
+      });
+      if (ctx.json) ctx.print(data);
+      else {
+        const to = data.statusChange?.successor?.name ?? 'its successor';
+        ctx.out(`Offboarded @${data.handle}; its open tasks went to ${to}`);
+      }
+      return 0;
+    },
+  },
   {
     name: ['agent', 'wake'],
     args: ['<slug>', '<agent>'],

@@ -4,6 +4,7 @@ import {
   type AgentsPage,
   API_PREFIX,
   type ApiErrorBody,
+  agentStatusRequestSchema,
   answerQuestionRequestSchema,
   archivePageRequestSchema,
   cancelWorkRequestSchema,
@@ -17,6 +18,7 @@ import {
   hireRequestSchema,
   MESSAGES_PAGE_DEFAULT,
   MESSAGES_PAGE_MAX,
+  offboardRequestSchema,
   postMessageRequestSchema,
   rejectCandidatesRequestSchema,
   reviewPageRequestSchema,
@@ -215,6 +217,36 @@ export function createApiHandler(
         const company = companies.require(params.slug as string);
         await company.runner.idle();
         return ok({ data: agentDetail(company, findAgent(company, params.ref as string)) });
+      },
+    }),
+    ...(
+      [
+        ['pause', 'paused'],
+        ['resume', 'active'],
+      ] as const
+    ).map(([action, status]) =>
+      route(`/companies/:slug/agents/:ref/${action}`, {
+        POST: async (request) => {
+          const input = request.body(agentStatusRequestSchema);
+          const { company, agent, events } = await companies.setAgentStatus(
+            request.params.slug as string,
+            request.params.ref as string,
+            status,
+            input.reason,
+          );
+          return ok({ data: agentDetail(company, findAgent(company, agent)), events });
+        },
+      }),
+    ),
+    route('/companies/:slug/agents/:ref/offboard', {
+      POST: async (request) => {
+        const input = request.body(offboardRequestSchema);
+        const { company, agent, events } = await companies.offboard(
+          request.params.slug as string,
+          request.params.ref as string,
+          input,
+        );
+        return ok({ data: agentDetail(company, findAgent(company, agent)), events });
       },
     }),
     route('/companies/:slug/agents/:ref/wake', {

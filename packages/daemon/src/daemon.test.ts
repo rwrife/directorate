@@ -2587,6 +2587,80 @@ describe('company repo versioning', () => {
     }
   });
 
+  it('pauses, resumes and offboards agents for the Board, archiving their files', async () => {
+    const daemon = await start({ git: true });
+    await createCompany(daemon, { name: 'Acme' });
+    const dir = join(homePaths(home).companiesDir, 'acme');
+    const company = daemon.companies.require('acme');
+    const post = (path: string, body: unknown) =>
+      api<MutationResponse<AgentDetail>>(daemon, `/v1/companies/acme/agents/${path}`, {
+        method: 'POST',
+        body,
+      });
+    const paused = await post('software-engineer/pause', { reason: 'On leave.' });
+    expect(paused.status).toBe(200);
+    expect(paused.body.data).toMatchObject({
+      status: 'paused',
+      statusChange: { status: 'paused', note: 'On leave.', successor: null },
+    });
+    expect((await post('software-engineer/pause', {})).status).toBe(409);
+    expect((await post('@software-engineer/resume', {})).body.data.status).toBe('active');
+    expect((await post('ghost/pause', {})).status).toBe(404);
+
+    expect((await post('eng-head/offboard', { handoff: 'Notes.' })).status).toBe(409);
+    expect((await post('software-engineer/offboard', {})).status).toBe(400);
+    const stranger = await post('software-engineer/offboard', {
+      handoff: 'Notes.',
+      successor: 'cfo',
+    });
+    expect(stranger.status).toBe(400);
+    expect(company.runner.state.rejected).toEqual([]);
+
+    const { handles, agents } = company.runner.state.org;
+    const engineer = handles['software-engineer'] as string;
+    const offboarded = await post('software-engineer/offboard', { handoff: 'See the notes.' });
+    expect(offboarded.status).toBe(200);
+    expect(offboarded.body.data).toMatchObject({
+      id: engineer,
+      status: 'archived',
+      definitionPath: null,
+      statusChange: {
+        status: 'archived',
+        note: 'See the notes.',
+        successor: { id: handles['eng-head'], name: '@eng-head' },
+      },
+    });
+    expect(git(dir, 'log', '-1', '--format=%an%x09%s')).toBe(
+      `Board\tOffboard @software-engineer (${agents[engineer]?.name})`,
+    );
+    expect(git(dir, 'show', '--format=', '--name-status', 'HEAD')).toMatch(
+      /^R\d+\tagents\/software-engineer\.md\tagents\/archived\/software-engineer\.md$/,
+    );
+    expect(git(dir, 'status', '--porcelain')).toBe('');
+    expect((await api(daemon, '/v1/companies/acme/agents/software-engineer')).status).toBe(404);
+    expect((await api(daemon, `/v1/companies/acme/agents/${engineer}`)).status).toBe(200);
+
+    // The handle is free for a new hire, and the company has no problems after a restart.
+    const hired = await api(daemon, '/v1/companies/acme/agents', {
+      method: 'POST',
+      body: {
+        handle: 'software-engineer',
+        name: 'New Engineer',
+        department: 'engineering',
+        reason: 'Replacing an engineer.',
+        role: 'software-engineer',
+        tools: ['message.send'],
+        persona: 'You build.',
+      },
+    });
+    expect(hired.status).toBe(201);
+    await stop(daemon);
+    const again = await start({ git: true });
+    const detail = await api<DataResponse<CompanyDetail>>(again, '/v1/companies/acme');
+    expect(detail.body.data.orgProblems).toEqual([]);
+    expect(git(dir, 'status', '--porcelain')).toBe('');
+  });
+
   it('adopts unversioned companies and records outside edits when it starts', async () => {
     const unversioned = await start({ git: false });
     const created = await createCompany(unversioned, { name: 'Acme' });

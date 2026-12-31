@@ -303,12 +303,12 @@ Names are `<entity>.<past-tense-verb>` and are a starting point, not a contract.
 | Area | Events |
 |---|---|
 | Company | `company.created`, `company.config_changed`, `autonomy.changed` |
-| Org | `agent.proposed`, `agent.hired`, `agent.onboarded`, `agent.paused`, `agent.archived`, `department.config_loaded` |
+| Org ([ADR-0027](adr/0027-governance-policy-approvals-budgets-and-hiring.md)) | `agent.hired`, `agent.paused`, `agent.resumed`, `agent.offboarded`, `department.config_loaded` |
 | Work | `goal.set`, `initiative.created`, `task.created`, `task.updated`, `task.submitted`, `work.audited`, `goal.signed_off`, `work.cancelled`, `task.stalled`, `task.escalated` ([ADR-0025](adr/0025-work-engine-goals-tasks-review-gates-and-stalls.md)) |
 | Review | `review.submitted` |
 | Comms | `message.posted`, `meeting.started`, `meeting.closed`, `memo.proposed`, `memo.resolved`, `announcement.posted` |
 | Knowledge ([ADR-0026](adr/0026-knowledge-wiki-search-questions-and-curation.md)) | `wiki.page_written`, `wiki.page_reviewed`, `wiki.page_archived`, `knowledge.candidate_proposed`, `knowledge.rejected`, `knowledge.review_requested`, `knowledge.marked_stale`, `question.asked`, `question.answered`, `question.escalated` |
-| Governance | `approval.requested`, `approval.resolved`, `policy.denied`, `budget.warning`, `budget.paused`, `budget.raised` |
+| Governance ([ADR-0027](adr/0027-governance-policy-approvals-budgets-and-hiring.md)) | `approval.requested`, `approval.decided`, `approval.executed`, `budget.set`, `budget.threshold_crossed` |
 | Runtime | `agent.woke`, `agent.slept`, `model.called`, `tool.called`, `tool.denied`, `wake.limit_reached`, `trigger.dropped` |
 | Rituals | `standup.compiled`, `retro.completed`, `planning.completed`, `postmortem.completed` |
 | Mesh: membership | `office.enrolled`, `office.revoked`, `office.retired`, `office.capabilities_advertised`, `board_key.enrolled`, `key_epoch.rotated`, `mesh.protocol_floor_raised` |

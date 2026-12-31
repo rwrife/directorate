@@ -90,6 +90,7 @@ function nextStep(reason: string, item: WorkItem, people: readonly Member[]): De
   };
   if (
     reason.includes('you were assigned a task') ||
+    reason.includes('handed over to you') ||
     reason.includes('requested changes') ||
     reason.includes('nobody has worked')
   ) {

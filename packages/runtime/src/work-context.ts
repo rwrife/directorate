@@ -36,6 +36,7 @@ const REASONS: Record<WorkNoticeReason, string> = {
   review_requested: 'a task was submitted for your review',
   task_stalled: 'nobody has worked on your task for a while',
   task_escalated: 'a task was escalated to you',
+  task_handed_over: 'a task was handed over to you',
 };
 
 const NEXT: Record<WorkNoticeReason, { readonly text: string; readonly tool: string }> = {
@@ -86,6 +87,10 @@ const NEXT: Record<WorkNoticeReason, { readonly text: string; readonly tool: str
   task_escalated: {
     text: 'Help unblock it: answer the assignee, or plan follow-up work with task.assign.',
     tool: 'message.send',
+  },
+  task_handed_over: {
+    text: 'Read the handoff note and carry the task on: record where it stands with task.update, then do the work and submit it with review.request.',
+    tool: 'task.update',
   },
 };
 
@@ -286,6 +291,13 @@ function taskCard(model: CompanyModel, task: TaskRecord, reason: WorkNoticeReaso
     );
   }
   if (reason === 'task_stalled') lines.push(`No activity since ${time(task.lastActivityAt)}.`);
+  const handoff = task.handoffs.at(-1);
+  if (handoff) {
+    lines.push(
+      `Handed over from ${actorName(org, handoff.from)} to ${actorName(org, handoff.to)} when the Board offboarded ${actorName(org, handoff.from)} at ${time(handoff.at)}. Handoff note:`,
+      handoff.note,
+    );
+  }
   const escalation = task.escalations.at(-1);
   if (escalation) {
     lines.push(
