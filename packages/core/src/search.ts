@@ -1,5 +1,6 @@
 import { type Actor, parseChannel, slugify } from '@directorate/shared';
 import type { CompanyModel } from './company-model.js';
+import { sha256Hex } from './keys.js';
 import {
   type Audience,
   aclAudience,
@@ -9,8 +10,10 @@ import {
   messageAudience,
   questionAudience,
 } from './knowledge.js';
+import type { EmbeddingRequest, EmbeddingResponse } from './llm.js';
 import type { OrgState } from './org.js';
 import { bm25Scores, type TextIndex, words } from './text-index.js';
+import { cosineSimilarity, type VectorStore } from './vectors.js';
 import { type AuditRecord, actorName, type Cancellation } from './work.js';
 
 /** Where a search result comes from. */
@@ -29,6 +32,19 @@ export const STALE_WEIGHT = 0.5;
 export const MESSAGE_DAYS_DEFAULT = 90;
 export const SEARCH_LIMIT_DEFAULT = 10;
 export const SNIPPET_MAX = 200;
+/** Texts per embedding request. */
+export const EMBED_BATCH = 32;
+/** Characters of a document embedded: its title and the start of its text. */
+export const EMBED_CHARS = 8000;
+/** How long a search waits for its query's embedding before going on with keywords alone. */
+export const QUERY_TIMEOUT_MS = 2000;
+/** After a query fails to embed, searches use keywords alone for this long. */
+export const QUERY_RETRY_MS = 60_000;
+/** Reciprocal rank fusion's constant: a result's share is 1 / (RRF_K + its rank). */
+export const RRF_K = 60;
+/** The most semantic matches fused with keyword matches, at least the results asked for. */
+export const SEMANTIC_CANDIDATES = 20;
+const QUERY_CACHE = 64;
 
 const DAY_MS = 86_400_000;
 
@@ -266,9 +282,28 @@ function channelName(org: OrgState, channel: string): string {
   return ref.members.map((m) => actorName(org, m)).join(' + ');
 }
 
+/** Semantic search (ADR-0026): what embeds text, and where its vectors are kept. */
+export interface SemanticSearchOptions {
+  /** The embedding model, as `<provider>/<model>`. */
+  readonly model: string;
+  readonly embed: (request: EmbeddingRequest) => Promise<EmbeddingResponse>;
+  /** Closed with the search. */
+  readonly store: VectorStore;
+  /**
+   * Also embed what not everyone may read (restricted pages, department and direct questions)
+   * and messages. Off by default: an embedding endpoint is not trusted with private text unless
+   * a company says so.
+   */
+  readonly restricted?: boolean;
+  /** Default {@link QUERY_TIMEOUT_MS}. */
+  readonly queryTimeoutMs?: number;
+}
+
 export interface KnowledgeSearchOptions {
   readonly now: () => number;
   readonly messageDays?: number;
+  /** Adds semantic search to keyword search. */
+  readonly semantic?: SemanticSearchOptions;
 }
 
 export interface SearchRequest {
@@ -281,11 +316,24 @@ export interface SearchRequest {
  * A company's search (ADR-0026): keeps a text index in step with the company model, and ranks
  * matches with BM25 over the documents the viewer may see, weighted by source. Hidden documents
  * do not even shift the order of visible ones.
+ *
+ * With semantic search, documents are also embedded in the background (`embedPending`) and a
+ * query embedded ahead of searching (`prepare`) is matched by cosine over the visible embedded
+ * documents too, the two rankings fused by reciprocal rank fusion. Searching itself never waits:
+ * a query not prepared, or documents not yet embedded, are matched by keywords alone.
  */
 export class KnowledgeSearch {
   readonly #index: TextIndex;
   readonly #options: KnowledgeSearchOptions;
+  readonly #semantic: SemanticSearchOptions | undefined;
   #documents = new Map<string, SearchDocument>();
+  /** The text hash of each document semantic search embeds, by ref. */
+  #hashes = new Map<string, string>();
+  /** Vectors by text hash, loaded from the store on first use. */
+  #vectors: Map<string, Float32Array> | null = null;
+  /** Embedded queries, least recently used first. */
+  readonly #queries = new Map<string, Float32Array>();
+  #queryRetryAt = Number.NEGATIVE_INFINITY;
   #model: CompanyModel | null = null;
   /** When the oldest message in the corpus leaves the window. */
   #expires = Number.POSITIVE_INFINITY;
@@ -293,6 +341,12 @@ export class KnowledgeSearch {
   constructor(index: TextIndex, options: KnowledgeSearchOptions) {
     this.#index = index;
     this.#options = options;
+    this.#semantic = options.semantic;
+  }
+
+  /** The embedding model, when semantic search is on. */
+  get embeddingModel(): string | null {
+    return this.#semantic?.model ?? null;
   }
 
   /** Brings the index up to date. Cheap when the model is unchanged and no message has aged out. */
@@ -315,6 +369,17 @@ export class KnowledgeSearch {
     if (changed.length > 0) {
       this.#index.put(changed.map((d) => ({ id: d.ref, text: `${d.title}\n\n${d.text}` })));
     }
+    if (this.#semantic) {
+      const restricted = this.#semantic.restricted ?? false;
+      const fresh = new Set(changed.map((d) => d.ref));
+      const hashes = new Map<string, string>();
+      for (const d of documents) {
+        if (!restricted && (d.source === 'message' || d.audience.kind !== 'everyone')) continue;
+        const kept = fresh.has(d.ref) ? undefined : this.#hashes.get(d.ref);
+        hashes.set(d.ref, kept ?? sha256Hex(embeddedText(d)));
+      }
+      this.#hashes = hashes;
+    }
     this.#documents = next;
     this.#model = model;
     let oldest = Number.POSITIVE_INFINITY;
@@ -323,12 +388,99 @@ export class KnowledgeSearch {
     this.#expires = oldest + (this.#options.messageDays ?? MESSAGE_DAYS_DEFAULT) * DAY_MS;
   }
 
+  /**
+   * Embeds the documents semantic search covers that have no vector yet, and forgets vectors of
+   * text no longer in the corpus. Returns how many texts it embedded. Throws if the embedding
+   * model fails; what was embedded before the failure is kept.
+   */
+  async embedPending(model: CompanyModel, signal?: AbortSignal): Promise<number> {
+    const semantic = this.#semantic;
+    if (!semantic) return 0;
+    this.refresh(model);
+    const vectors = this.#loadVectors(semantic);
+    const pending = new Map<string, string>();
+    for (const [ref, hash] of this.#hashes) {
+      const doc = this.#documents.get(ref);
+      if (doc && !vectors.has(hash)) pending.set(hash, embeddedText(doc));
+    }
+    const batches = [...pending];
+    let embedded = 0;
+    for (let i = 0; i < batches.length; i += EMBED_BATCH) {
+      signal?.throwIfAborted();
+      const batch = batches.slice(i, i + EMBED_BATCH);
+      const response = await semantic.embed({
+        model: semantic.model,
+        input: batch.map(([, text]) => text),
+        ...(signal ? { signal } : {}),
+      });
+      if (response.vectors.length !== batch.length) {
+        throw new Error(
+          `${semantic.model} embedded ${response.vectors.length} of ${batch.length} texts`,
+        );
+      }
+      const fresh = new Map(batch.map(([hash], j) => [hash, response.vectors[j] as Float32Array]));
+      semantic.store.put(semantic.model, fresh);
+      for (const [hash, vector] of fresh) vectors.set(hash, vector);
+      embedded += fresh.size;
+    }
+    const keep = new Set(this.#hashes.values());
+    if ([...vectors.keys()].some((hash) => !keep.has(hash))) {
+      for (const hash of [...vectors.keys()]) if (!keep.has(hash)) vectors.delete(hash);
+      semantic.store.prune(semantic.model, keep);
+    }
+    return embedded;
+  }
+
+  /**
+   * Embeds a query so that searches for it are semantic too. Waits at most the query timeout;
+   * resolves false, never throws, when semantic search is off or the query could not be embedded.
+   */
+  async prepare(query: string): Promise<boolean> {
+    const semantic = this.#semantic;
+    const key = query.trim();
+    if (!semantic || !key) return false;
+    const cached = this.#queries.get(key);
+    if (cached) {
+      this.#queries.delete(key);
+      this.#queries.set(key, cached);
+      return true;
+    }
+    if (this.#options.now() < this.#queryRetryAt) return false;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(new Error('timed out'));
+      }, semantic.queryTimeoutMs ?? QUERY_TIMEOUT_MS);
+    });
+    try {
+      const response = await Promise.race([
+        semantic.embed({ model: semantic.model, input: [key], signal: controller.signal }),
+        timeout,
+      ]);
+      const vector = response.vectors[0];
+      if (!vector) throw new Error('no vector');
+      this.#queries.set(key, vector);
+      if (this.#queries.size > QUERY_CACHE) {
+        this.#queries.delete(this.#queries.keys().next().value as string);
+      }
+      return true;
+    } catch {
+      this.#queryRetryAt = this.#options.now() + QUERY_RETRY_MS;
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   /** The best matches a viewer may see, best first. */
   search(model: CompanyModel, request: SearchRequest): SearchHit[] {
     this.refresh(model);
     const limit = request.limit ?? SEARCH_LIMIT_DEFAULT;
     const terms = this.#index.terms(request.query);
-    if (terms.length === 0 || limit <= 0) return [];
+    const query = this.#semantic ? this.#queries.get(request.query.trim()) : undefined;
+    if ((terms.length === 0 && !query) || limit <= 0) return [];
 
     const { org } = model;
     const all = request.viewer === 'board' || request.viewer === curatorOf(org);
@@ -336,33 +488,71 @@ export class KnowledgeSearch {
     for (const doc of this.#documents.values()) {
       if (all || inAudience(org, doc.audience, request.viewer)) visible.add(doc.ref);
     }
-    const scores = bm25Scores(this.#index, terms, visible);
+    const keyword = this.#ranked(bm25Scores(this.#index, terms, visible), true);
+    let scored = keyword;
+    if (query) {
+      const semantic = this.#ranked(this.#cosines(query, visible), false).slice(
+        0,
+        Math.max(limit, SEMANTIC_CANDIDATES),
+      );
+      const fused = new Map<string, number>();
+      for (const ranking of [keyword, semantic]) {
+        for (const [rank, { doc }] of ranking.entries()) {
+          fused.set(doc.ref, (fused.get(doc.ref) ?? 0) + 1 / (RRF_K + rank + 1));
+        }
+      }
+      scored = sortScored(
+        [...fused].map(([ref, score]) => ({
+          doc: this.#documents.get(ref) as SearchDocument,
+          score,
+        })),
+      );
+    }
+    const precision = query ? 10_000 : 1000;
+    return scored.slice(0, limit).map(({ doc, score }) => ({
+      ref: doc.ref,
+      source: doc.source,
+      title: doc.title,
+      snippet: snippetOf(doc.text, request.query),
+      score: Math.round(score * precision) / precision,
+      stale: doc.stale,
+      updatedAt: doc.updatedAt,
+    }));
+  }
 
-    const hits: SearchHit[] = [];
-    for (const [ref, bm25] of scores) {
+  /**
+   * Documents by score, best first. Keyword scores are weighted by source; semantic ones only
+   * halved for stale pages, as similarities are too close together to bear the source weights.
+   */
+  #ranked(scores: ReadonlyMap<string, number>, bySource: boolean): Scored[] {
+    const scored: Scored[] = [];
+    for (const [ref, score] of scores) {
       const doc = this.#documents.get(ref);
       if (!doc) continue;
-      const score = bm25 * SEARCH_WEIGHTS[doc.source] * (doc.stale ? STALE_WEIGHT : 1);
-      hits.push({
-        ref,
-        source: doc.source,
-        title: doc.title,
-        snippet: '',
-        score: Math.round(score * 1000) / 1000,
-        stale: doc.stale,
-        updatedAt: doc.updatedAt,
-      });
+      const weight = (bySource ? SEARCH_WEIGHTS[doc.source] : 1) * (doc.stale ? STALE_WEIGHT : 1);
+      scored.push({ doc, score: score * weight });
     }
-    hits.sort(
-      (a, b) =>
-        b.score - a.score ||
-        b.updatedAt - a.updatedAt ||
-        (a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0),
-    );
-    return hits.slice(0, limit).map((hit) => ({
-      ...hit,
-      snippet: snippetOf(this.#documents.get(hit.ref)?.text ?? '', request.query),
-    }));
+    return sortScored(scored);
+  }
+
+  /** Cosine similarity to the query of each visible embedded document, where positive. */
+  #cosines(query: Float32Array, visible: ReadonlySet<string>): Map<string, number> {
+    const scores = new Map<string, number>();
+    const semantic = this.#semantic;
+    if (!semantic) return scores;
+    const vectors = this.#loadVectors(semantic);
+    for (const [ref, hash] of this.#hashes) {
+      if (!visible.has(ref)) continue;
+      const vector = vectors.get(hash);
+      const similarity = vector ? cosineSimilarity(query, vector) : 0;
+      if (similarity > 0) scores.set(ref, similarity);
+    }
+    return scores;
+  }
+
+  #loadVectors(semantic: SemanticSearchOptions): Map<string, Float32Array> {
+    this.#vectors ??= semantic.store.load(semantic.model);
+    return this.#vectors;
   }
 
   /** The indexed document a ref names, if any. */
@@ -372,9 +562,33 @@ export class KnowledgeSearch {
 
   close(): void {
     this.#index.close();
+    this.#semantic?.store.close();
     this.#documents.clear();
+    this.#hashes.clear();
+    this.#vectors = null;
+    this.#queries.clear();
     this.#model = null;
   }
+}
+
+interface Scored {
+  readonly doc: SearchDocument;
+  readonly score: number;
+}
+
+/** Best first; ties go to the most recently updated, then by ref. */
+function sortScored(scored: Scored[]): Scored[] {
+  return scored.sort(
+    (a, b) =>
+      b.score - a.score ||
+      b.doc.updatedAt - a.doc.updatedAt ||
+      (a.doc.ref < b.doc.ref ? -1 : a.doc.ref > b.doc.ref ? 1 : 0),
+  );
+}
+
+/** What semantic search embeds of a document. */
+function embeddedText(doc: SearchDocument): string {
+  return `${doc.title}\n\n${doc.text}`.slice(0, EMBED_CHARS);
 }
 
 /**

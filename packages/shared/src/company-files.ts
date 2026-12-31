@@ -75,6 +75,12 @@ export const companyDefaultsSchema = z.strictObject({
       review_hours: z.int().min(1).max(8760).optional(),
       /** Days a published page may go without a review or a new revision before it is stale. */
       stale_days: z.int().min(1).max(3650).optional(),
+      /** Days of messages that search covers. */
+      message_days: z.int().min(1).max(3650).optional(),
+      /** Turns on semantic search with this embedding model, such as `ollama/nomic-embed-text`. */
+      embedding_model: modelRef.optional(),
+      /** Also embeds restricted pages, department and direct questions, and messages. */
+      embed_restricted: z.boolean().optional(),
     })
     .optional(),
 });
@@ -90,6 +96,12 @@ export interface KnowledgeSettings {
   readonly reviewHours: number;
   /** Days a published page may go without a review or a new revision before it is stale. */
   readonly staleDays: number;
+  /** Days of messages that search covers. */
+  readonly messageDays: number;
+  /** The embedding model for semantic search, or null for keyword search alone. */
+  readonly embeddingModel: string | null;
+  /** Whether semantic search may embed what not everyone may read, and messages. */
+  readonly embedRestricted: boolean;
 }
 
 export const DEFAULT_KNOWLEDGE_SETTINGS: KnowledgeSettings = {
@@ -97,6 +109,9 @@ export const DEFAULT_KNOWLEDGE_SETTINGS: KnowledgeSettings = {
   reviewBatch: 5,
   reviewHours: 24,
   staleDays: 90,
+  messageDays: 90,
+  embeddingModel: null,
+  embedRestricted: false,
 };
 
 export function knowledgeSettings(config: CompanyDefaults): KnowledgeSettings {
@@ -107,6 +122,9 @@ export function knowledgeSettings(config: CompanyDefaults): KnowledgeSettings {
     reviewBatch: k.review_batch ?? d.reviewBatch,
     reviewHours: k.review_hours ?? d.reviewHours,
     staleDays: k.stale_days ?? d.staleDays,
+    messageDays: k.message_days ?? d.messageDays,
+    embeddingModel: k.embedding_model ?? d.embeddingModel,
+    embedRestricted: k.embed_restricted ?? d.embedRestricted,
   };
 }
 

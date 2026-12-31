@@ -249,8 +249,14 @@ The first build follows [ADR-0026](adr/0026-knowledge-wiki-search-questions-and-
 - **Curation comes in batches.** The curator's home office asks it to review candidates once `knowledge.review_batch` (default 5) are waiting or the oldest has waited `knowledge.review_hours` (default 24), up to 10 at a time, and marks up to 10 published pages stale once nobody has reviewed or revised them for `knowledge.stale_days` (default 90). Neither happens again until the curator has dealt with the last batch or mark, so its backlog stays bounded.
   - These, and every goal that closes, leave notices in the curator's queue, which belongs to the role: a new curator inherits it. They wake the curator with the `knowledge` trigger, and the wake leads with everything waiting as summaries (each candidate's title, size, opening lines and whether the page it changes has moved on; each stale page's path, version and opening lines; each closed goal's outcome and work), at most 10 of each, with what to do: promote or reject candidates, review or revise stale pages, and write each closed goal up as a summary page citing its work.
   - The offline demo model leaves curation to a real model, so placeholders never reach the wiki.
+- **Optional semantic search.** Setting `knowledge.embedding_model` (for example `ollama/nomic-embed-text`) in `company.yaml` adds semantic search to keyword search for the Board, for `knowledge.search` and `knowledge.ask`, and for every wake's knowledge.
+  - Providers embed text through the OpenAI-compatible `/embeddings` endpoint. The built-in `mock` provider embeds offline with hashed character trigrams, so `mock/hash` tries the feature without a model server, though it knows nothing of meaning.
+  - The daemon embeds in the background, shortly after each batch of entries, and retries with a growing wait (from a minute up to 15) while the model fails. Vectors are kept in `.directorate/embeddings.db` by model and text hash, so each text is embedded once and a restart re-embeds nothing; vectors whose text leaves the corpus are pruned.
+  - Only what everyone may read is embedded (unrestricted pages, questions for the experts and work) unless `knowledge.embed_restricted` is set, which adds restricted pages, department and direct questions, and messages.
+  - A query is embedded before searching, waiting at most 2 seconds; after a failure, searches stay keyword-only for a minute. Search then ranks the visible embedded documents by cosine similarity (an exact scan, halving stale pages) and fuses that with the keyword ranking by reciprocal rank fusion, so a result both agree on leads and one worded differently is still found. Until a query or a document is embedded, it is matched by keyword alone.
+  - `knowledge.message_days` (default 90) sets how many days of messages search covers.
 
-Optional semantic search and an offline simulation of the knowledge loop come next.
+An offline simulation of the knowledge loop comes next.
 
 ### Layers
 

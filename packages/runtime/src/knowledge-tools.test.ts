@@ -1,5 +1,9 @@
 import {
   draftMessage,
+  type EmbeddingRequest,
+  KnowledgeSearch,
+  MemoryTextIndex,
+  MemoryVectorStore,
   type ModelRequest,
   type ModelResponse,
   type ToolCall,
@@ -84,9 +88,11 @@ async function wakeWith(
   agent: string,
   calls: Omit<ToolCall, 'id'>[],
   trigger: WakeTrigger = { kind: 'manual', message: null },
+  search?: KnowledgeSearch,
 ) {
   const requests: ModelRequest[] = [];
   const result = await runWake({
+    ...(search ? { search } : {}),
     ledger: test.ledger,
     state: test.model,
     definition: test.definition,
@@ -418,5 +424,51 @@ describe('knowledge tools', () => {
       '- You are the curator: wiki.write publishes pages directly.',
     );
     expect(curator.requests[0]?.messages[1]?.content).not.toContain('# From the knowledge base');
+  });
+
+  it('match by meaning too when the company has an embedding model', async () => {
+    const { test, agents } = await setup();
+    const schedule = await publish(test, {
+      title: 'Release schedule',
+      body: 'We ship on Fridays.',
+      path: 'wiki/faq/release-schedule.md',
+    });
+    // A fake model that knows "launch", "rollout", "ship" and "release" mean much the same.
+    const embedded: string[] = [];
+    const search = new KnowledgeSearch(new MemoryTextIndex(), {
+      now: () => test.clock.now(),
+      semantic: {
+        model: 'mock/concepts',
+        store: new MemoryVectorStore(),
+        embed: async (request: EmbeddingRequest) => {
+          embedded.push(...request.input);
+          return {
+            model: request.model,
+            vectors: request.input.map((text) =>
+              Float32Array.of(/launch|rollout|ship|release/i.test(text) ? 1 : 0),
+            ),
+            usage: { inputTokens: 0 },
+            latencyMs: 0,
+          };
+        },
+      },
+    });
+    await search.embedPending(await test.model());
+
+    // Neither the trigger nor the search shares a word with the page.
+    const trigger = await post(test, '@dev', 'When is the next launch?');
+    const { requests, replies } = await wakeWith(
+      test,
+      agents.dev,
+      [{ name: 'knowledge.search', arguments: { query: 'rollout' } }],
+      { kind: 'message', message: trigger },
+      search,
+    );
+    expect(requests[0]?.messages[1]?.content).toContain(
+      `<knowledge ref="${schedule.id}" source="wiki" title="Release schedule">`,
+    );
+    expect(replies[0].results.map((r: { ref: string }) => r.ref)).toEqual([schedule.id]);
+    expect(embedded.slice(1)).toEqual(['When is the next launch?', 'rollout']);
+    search.close();
   });
 });

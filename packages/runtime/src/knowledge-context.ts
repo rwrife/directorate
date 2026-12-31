@@ -17,9 +17,10 @@ export const CONTEXT_CHARS = 1500;
 /**
  * What the knowledge base holds about what woke an agent (ADR-0026): the best results it may read
  * for the triggering message, work item or question, leaving out that item, the items above it and
- * the messages the context shows anyway. A manual wake has nothing to search for.
+ * the messages the context shows anyway. A manual wake has nothing to search for. With semantic
+ * search, the query is embedded first, waiting no longer than the search's query timeout.
  */
-export function wakeKnowledge(
+export async function wakeKnowledge(
   search: KnowledgeSearch,
   model: CompanyModel,
   input: {
@@ -29,7 +30,7 @@ export function wakeKnowledge(
     readonly knowledge?: KnowledgeNotice | null;
     readonly inbox: readonly MessageRecord[];
   },
-): KnowledgeExcerpt[] {
+): Promise<KnowledgeExcerpt[]> {
   const { query, items } = triggerQuery(
     model,
     input.trigger,
@@ -38,6 +39,7 @@ export function wakeKnowledge(
   );
   const text = query.trim().slice(0, SEARCH_QUERY_MAX);
   if (!text) return [];
+  await search.prepare(text);
   const exclude = new Set([...items, ...input.inbox.map((m) => m.id)]);
   const hits = search
     .search(model, {
