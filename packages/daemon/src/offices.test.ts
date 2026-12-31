@@ -2,13 +2,15 @@ import { cp, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { type AddressInfo, connect, createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { draftHire } from '@directorate/core';
+import { type BoxKeys, draftHire, openMeshMessage } from '@directorate/core';
 import {
   type Actor,
   type CompanyDetail,
   type DataResponse,
+  EVENT_TYPES,
   type InviteResponse,
   type JoinResponse,
+  type MeshHeader,
   type MeshView,
   type MessageInfo,
   type MessagesPage,
@@ -22,12 +24,15 @@ import { silentLogger } from './logger.js';
 
 /**
  * Several offices of one company, each a whole daemon with its own home, syncing over HTTP
- * (ADR-0029, step 7). Each office advertises a link that the test can cut and heal, as a network
- * partition would, and rounds run when a test asks for them as well as after every change.
+ * (ADR-0029, step 7), and the trust between them (ADR-0030, step 7). Each office advertises a link
+ * that the test can cut and heal, as a network partition would, and that records what passes
+ * through it. Rounds run when a test asks for them as well as after every change.
  */
 
 /** The way to one office's mesh listener, which a test cuts and heals. */
 class Link {
+  /** What passed through each connection, toward the office and back. */
+  readonly heard: { toward: Buffer[]; back: Buffer[] }[] = [];
   readonly #server: Server = createServer((socket) => this.#connect(socket));
   readonly #sockets = new Set<Socket>();
   #port = 0;
@@ -68,6 +73,10 @@ class Link {
       return;
     }
     const upstream = connect(this.#port, '127.0.0.1');
+    const heard = { toward: [] as Buffer[], back: [] as Buffer[] };
+    this.heard.push(heard);
+    socket.on('data', (chunk: Buffer) => heard.toward.push(chunk));
+    upstream.on('data', (chunk: Buffer) => heard.back.push(chunk));
     for (const end of [socket, upstream]) {
       this.#sockets.add(end);
       end.on('error', () => end.destroy());
@@ -87,6 +96,8 @@ interface Office {
   readonly home: string;
   readonly link: Link;
   readonly agents: boolean;
+  /** The protocol it speaks in the ledger, if not the current one: an upgraded or older release. */
+  protocol: number | undefined;
   daemon: RunningDaemon;
 }
 
@@ -112,6 +123,7 @@ async function launch(office: Omit<Office, 'daemon'>): Promise<RunningDaemon> {
     officeName: office.name,
     git: false,
     agents: office.agents,
+    ...(office.protocol ? { protocol: office.protocol } : {}),
     // A long interval: rounds run after changes, and when a test syncs.
     mesh: { listen: '127.0.0.1:0', advertise: [office.link.url], peers: [], sync_seconds: 3600 },
   });
@@ -121,7 +133,8 @@ async function launch(office: Omit<Office, 'daemon'>): Promise<RunningDaemon> {
 
 async function open(name: string, options: { agents?: boolean } = {}): Promise<Office> {
   const link = await new Link().open();
-  const office = { name, home: join(root, name.toLowerCase()), link, agents: !!options.agents };
+  const home = join(root, name.toLowerCase());
+  const office = { name, home, link, agents: !!options.agents, protocol: undefined };
   const opened: Office = { ...office, daemon: await launch(office) };
   offices.push(opened);
   return opened;
@@ -190,6 +203,41 @@ async function converge(all: Office[]): Promise<number> {
     }
   }
   throw new Error('The offices did not converge');
+}
+
+/** Starts an office again on another release, which speaks `protocol` in the ledger. */
+async function upgrade(office: Office, protocol: number): Promise<void> {
+  office.protocol = protocol;
+  await restart(office, async () => {});
+}
+
+const revoke = (by: Office, office: Office) =>
+  api(by, `/companies/acme/offices/${office.name}/revoke`, {});
+
+const bodies = async (office: Office) => (await messages(office, '#company')).map((m) => m.body);
+
+/** The sealed mesh messages in what passed one way through a connection. */
+function envelopes(chunks: Buffer[]): { header: MeshHeader }[] {
+  const text = Buffer.concat(chunks).toString('utf8');
+  const found: { header: MeshHeader }[] = [];
+  const marker = '{"header":';
+  for (let start = text.indexOf(marker); start !== -1; start = text.indexOf(marker, start + 1)) {
+    let depth = 0;
+    let quoted = false;
+    for (let i = start; i < text.length; i++) {
+      const c = text[i];
+      if (quoted) {
+        if (c === '\\') i++;
+        else if (c === '"') quoted = false;
+      } else if (c === '"') quoted = true;
+      else if (c === '{') depth++;
+      else if (c === '}' && --depth === 0) {
+        found.push(JSON.parse(text.slice(start, i + 1)));
+        break;
+      }
+    }
+  }
+  return found;
 }
 
 const read = (office: Office, path: string) => readFile(join(company(office).dir, path), 'utf8');
@@ -509,6 +557,178 @@ describe('offices of one company', () => {
       expect((await messages(office, '#company')).map((m) => m.body)).not.toContain(
         'From the restored copy',
       );
+    }
+  });
+
+  it('count nothing a revoked office wrote that the one revoking it had not seen, however it is dated', async () => {
+    const desk = await open('Desk');
+    const laptop = await open('Laptop');
+    const server = await open('Server');
+    await api(desk, '/companies', { name: 'Acme' });
+    await pair(desk, laptop);
+    await pair(desk, server);
+    await post(laptop, '#company', 'Before the laptop was lost');
+    await converge([desk, laptop, server]);
+
+    // Lost, the laptop writes on and reaches only the server, which answers.
+    desk.link.cut();
+    laptop.link.cut();
+    await post(laptop, '#company', 'Written once it was lost');
+    await sync(laptop);
+    await vi.waitFor(async () =>
+      expect(await bodies(server)).toContain('Written once it was lost'),
+    );
+    await post(server, '#company', 'The server answers');
+
+    // The desk revokes it without having seen that, so the revocation is dated after it.
+    await revoke(desk, laptop);
+    desk.link.heal();
+    await converge([desk, server]);
+    const ledger = (await company(desk).store.readSince(0, 100_000)).map((s) => s.event);
+    const lost = (await messages(laptop, '#company')).find(
+      (m) => m.body === 'Written once it was lost',
+    );
+    const written = ledger.find((e) => e.id === lost?.id);
+    const revocation = ledger.find((e) => e.type === EVENT_TYPES.officeRevoked);
+    expect(written && revocation && written.hlc < revocation.hlc).toBe(true);
+    for (const office of [desk, server]) {
+      expect(await bodies(office)).toEqual(['Before the laptop was lost', 'The server answers']);
+      const { rejected } = company(office).runner.state;
+      expect(rejected.map((r) => r.id)).toContain(written?.id);
+      expect(new Set(rejected.map((r) => r.reason))).toEqual(
+        new Set(['Written by Laptop after it was revoked']),
+      );
+    }
+
+    // Nor can it bring in more: both refuse it.
+    laptop.link.heal();
+    const refused = await sync(laptop);
+    for (const name of ['Desk', 'Server']) {
+      expect(refused.offices.find((o) => o.name === name)?.lastError).not.toBeNull();
+    }
+  });
+
+  it('seal what they exchange to the office that receives it, so a revoked one cannot open it', async () => {
+    const desk = await open('Desk');
+    const laptop = await open('Laptop');
+    const server = await open('Server');
+    await api(desk, '/companies', { name: 'Acme' });
+    await pair(desk, laptop);
+    await pair(desk, server);
+    await converge([desk, laptop, server]);
+    await revoke(desk, laptop);
+    await converge([desk, server]);
+
+    // The laptop keeps the company key and its own keys, and here sees all that the others send.
+    for (const heard of [...desk.link.heard, ...server.link.heard]) {
+      // Connections are kept open between rounds, so forget what they carried, not them.
+      heard.toward.splice(0);
+      heard.back.splice(0);
+    }
+    await post(desk, '#company', 'The launch code is 4471');
+    await converge([desk, server]);
+
+    const everyone = [desk, laptop, server];
+    const opened: string[] = [];
+    let requests = 0;
+    for (const receiver of [desk, server]) {
+      const self = receiver.daemon.office.keys.officeId;
+      for (const heard of receiver.link.heard) {
+        expect(Buffer.concat([...heard.toward, ...heard.back]).toString()).not.toContain('4471');
+        const responses = envelopes(heard.back);
+        for (const request of envelopes(heard.toward)) {
+          const { header } = request;
+          const as = (box: BoxKeys) =>
+            openMeshMessage(request, {
+              company: header.company,
+              self,
+              publicKeyFor: (id) =>
+                everyone.find((o) => o.daemon.office.keys.officeId === id)?.daemon.office.keys
+                  .publicKey,
+              now: Date.now(),
+              expect: { kind: 'request', method: header.method, path: header.path, box },
+            });
+          requests++;
+          expect(as(laptop.daemon.office.boxKeys)).toMatchObject({ ok: false });
+          const mine = as(receiver.daemon.office.boxKeys);
+          if (!mine.ok) throw new Error(mine.reason);
+          opened.push(JSON.stringify(mine.body));
+          const response = responses.find((r) => r.header.re === header.id);
+          if (!response) continue;
+          const answer = openMeshMessage(response, {
+            company: header.company,
+            self: header.from,
+            publicKeyFor: () => receiver.daemon.office.keys.publicKey,
+            now: Date.now(),
+            expect: { kind: 'response', request: header, secret: mine.secret },
+          });
+          if (!answer.ok) throw new Error(answer.reason);
+          opened.push(JSON.stringify(answer.body));
+        }
+      }
+    }
+    expect(requests).toBeGreaterThan(0);
+    expect(opened.some((text) => text.includes('The launch code is 4471'))).toBe(true);
+  });
+
+  it('turn an office that speaks less than the protocol floor read-only, until it is upgraded', async () => {
+    const desk = await open('Desk');
+    const laptop = await open('Laptop');
+    await api(desk, '/companies', { name: 'Acme' });
+    await pair(desk, laptop);
+    const raise = (floor: number) => api(desk, '/companies/acme/board/floor', { floor });
+    const view = async (office: Office) =>
+      (await api<DataResponse<MeshView>>(office, '/companies/acme/mesh')).data;
+
+    // The Board raises the floor only once every office speaks it.
+    await upgrade(desk, 3);
+    await converge([desk, laptop]);
+    await expect(raise(3)).rejects.toThrow(
+      '409 Not every office speaks protocol 3 yet: Laptop (speaks 2)',
+    );
+    await upgrade(laptop, 3);
+    await converge([desk, laptop]);
+
+    // Apart, the desk raises it while the laptop goes back to an older release and writes.
+    desk.link.cut();
+    laptop.link.cut();
+    await raise(3);
+    await upgrade(laptop, 2);
+    await post(laptop, '#company', 'Written before the laptop heard of the floor');
+    desk.link.heal();
+    laptop.link.heal();
+    await converge([desk, laptop]);
+
+    // What it wrote before it heard counts. From then on it only reads, and both offices say so.
+    const needs = 'This company needs Directorate protocol 3; upgrade this office';
+    for (const office of [desk, laptop]) {
+      expect(await bodies(office)).toEqual(['Written before the laptop heard of the floor']);
+      expect(company(office).runner.state.rejected).toEqual([]);
+      const offices = (await view(office)).offices.map((o) => [o.name, o.protocol, o.behind]);
+      expect(offices.sort()).toEqual([
+        ['Desk', 3, false],
+        ['Laptop', 2, true],
+      ]);
+    }
+    expect(await view(laptop)).toMatchObject({ floor: 3, protocol: 2, readOnly: needs });
+    expect(await view(desk)).toMatchObject({ floor: 3, protocol: 3, readOnly: null });
+    await expect(post(laptop, '#company', 'Hello')).rejects.toThrow(`403 ${needs}`);
+    await post(desk, '#company', 'Written while the laptop was behind');
+    await converge([desk, laptop]);
+    expect(await bodies(laptop)).toContain('Written while the laptop was behind');
+
+    // An office that speaks less cannot join either.
+    const old = await open('Old');
+    await expect(pair(desk, old)).rejects.toThrow(needs);
+
+    // Upgraded, the laptop says so and writes again.
+    await upgrade(laptop, 3);
+    await post(laptop, '#company', 'Upgraded');
+    await converge([desk, laptop]);
+    for (const office of [desk, laptop]) {
+      expect(await bodies(office)).toContain('Upgraded');
+      expect(company(office).runner.state.rejected).toEqual([]);
+      expect((await view(office)).offices.some((o) => o.behind)).toBe(false);
     }
   });
 });

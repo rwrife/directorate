@@ -122,6 +122,7 @@ The Board is the human. It acts through devices, and a server is not one of them
   - A revoked office cannot open traffic between the others.
   - A forking office is cut off at the fork at every office.
   - An office below the floor turns read-only.
+- **As built,** the daemon tests run whole daemons that reach each other through links a test can cut. A revoked laptop's entries written before its revocation but unseen by the revoking office are void at both other offices, though one of them took them before it heard of the revocation. The bytes between two offices are captured and opened: the receiving office's box key opens each request and its response, and the revoked office's keys open none. An office can be started speaking another protocol in the ledger (`protocol` in the daemon's options, for tests only; the mesh's messages still use `MESH_PROTOCOL`), standing for an upgraded or older release: an office rolled back while the floor is raised elsewhere keeps what it wrote before it heard, then only reads until it is upgraded.
 
 ### Phase 7, part 2 plan
 
