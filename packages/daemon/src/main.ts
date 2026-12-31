@@ -15,6 +15,7 @@ Options:
   --office-name <name>  Name for this office when it is first created (default: host name)
   --templates <dir>     Folder of company templates
   --no-git              Do not version company repos with git
+  --no-agents           Do not wake agents for messages; the Board can still wake them
   --log-level <level>   debug, info, warn or error (default: info)
   -v, --version         Print the version
   -h, --help            Print this help
@@ -29,6 +30,7 @@ async function main(): Promise<number> {
       'office-name': { type: 'string' },
       templates: { type: 'string' },
       'no-git': { type: 'boolean' },
+      'no-agents': { type: 'boolean' },
       'log-level': { type: 'string' },
       version: { type: 'boolean', short: 'v' },
       help: { type: 'boolean', short: 'h' },
@@ -59,6 +61,7 @@ async function main(): Promise<number> {
     ...(values['office-name'] ? { officeName: values['office-name'] } : {}),
     ...(values.templates ? { templatesDir: values.templates } : {}),
     ...(values['no-git'] ? { git: false } : {}),
+    ...(values['no-agents'] ? { agents: false } : {}),
     logger,
   });
   await new Promise<void>((resolve) => {

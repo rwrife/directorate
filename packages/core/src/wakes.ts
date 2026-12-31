@@ -9,6 +9,7 @@ import {
   type SignedEvent,
   toolCalledPayloadSchema,
   toolDeniedPayloadSchema,
+  triggerDroppedPayloadSchema,
   type WakeOutcome,
   type WakeTriggerKind,
   wakeLimitReachedPayloadSchema,
@@ -119,6 +120,13 @@ export function applyWakeEvent(state: WakeState, org: OrgState, event: SignedEve
         },
       },
     };
+  }
+
+  if (event.type === EVENT_TYPES.triggerDropped) {
+    const parsed = parsePayload(triggerDroppedPayloadSchema, event.payload);
+    if (!parsed.ok) return { reject: parsed.reason };
+    if (event.actor !== 'system') return { reject: 'Only the system drops triggers' };
+    return state;
   }
 
   if (event.type === EVENT_TYPES.agentSlept) {

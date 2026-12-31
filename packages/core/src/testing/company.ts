@@ -5,6 +5,7 @@ import { type CompanyDefinition, instantiateTemplate } from '../company-definiti
 import { type CompanyModel, companyModelProjection } from '../company-model.js';
 import type { OfficeKeys } from '../keys.js';
 import { MemoryEventStore } from '../memory-event-store.js';
+import { draftMessage, type MessageRecord } from '../messaging.js';
 import { orgSeedDrafts } from '../org.js';
 import { ProjectionRunner } from '../projection.js';
 import { TEST_EPOCH_MS, testOfficeKeys } from './fixtures.js';
@@ -54,6 +55,25 @@ export function miniTemplateFiles(): Map<string, string> {
       ),
     ],
   ]);
+}
+
+/** Gives every agent in template files these tools on top of its own. */
+export function withTools(
+  files: Map<string, string>,
+  tools: readonly string[],
+): Map<string, string> {
+  const result = new Map(files);
+  const list = tools.join(', ');
+  for (const [path, text] of result) {
+    if (!path.startsWith('agents/')) continue;
+    result.set(
+      path,
+      text.includes('tools: [')
+        ? text.replace('tools: [', `tools: [${list}, `)
+        : text.replace(/^reports_to: .*$/m, `$&\ntools: [${list}]`),
+    );
+  }
+  return result;
 }
 
 export interface TestCompany extends CompanyLedger {
@@ -113,4 +133,20 @@ export async function foundTestCompany(
     return runner.state;
   };
   return { ...founded, keys, store, clock, definition, seed, runner, model };
+}
+
+/** Posts a message as the Board and returns it as stored; throws if it is refused. */
+export async function boardPost(
+  test: TestCompany,
+  to: string,
+  body: string,
+  hops = 0,
+): Promise<MessageRecord> {
+  const model = await test.model();
+  const drafted = draftMessage(model.org, model.messaging, { author: 'board', to, body, hops });
+  if (!drafted.ok) throw new Error(drafted.reason);
+  const [event] = await test.ledger.append(drafted.draft);
+  const message = (await test.model()).messaging.messages[event?.id ?? ''];
+  if (!message) throw new Error('The message was rejected');
+  return message;
 }

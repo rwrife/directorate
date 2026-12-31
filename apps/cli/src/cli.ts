@@ -22,6 +22,7 @@ import {
   messageLines,
   orgProblems,
   table,
+  wakeLines,
 } from './format.js';
 import { type SpawnDaemon, spawnDaemon } from './spawn.js';
 import { VERSION } from './version.js';
@@ -94,6 +95,7 @@ const COMMANDS: readonly Command[] = [
       'office-name': { type: 'string' },
       templates: { type: 'string' },
       'no-git': { type: 'boolean' },
+      'no-agents': { type: 'boolean' },
       'log-level': { type: 'string' },
     },
     optionHelp: [
@@ -102,6 +104,7 @@ const COMMANDS: readonly Command[] = [
       ['--office-name <name>', 'Name for this office when it is first created'],
       ['--templates <dir>', 'Folder of company templates'],
       ['--no-git', 'Do not version company repos with git'],
+      ['--no-agents', 'Do not wake agents for messages; `agent wake` still works'],
       ['--log-level <level>', 'debug, info, warn or error'],
     ],
     run: daemonStart,
@@ -264,6 +267,19 @@ const COMMANDS: readonly Command[] = [
       if (ctx.json) ctx.print(agent);
       else ctx.out(agentCard(agent));
       return 0;
+    },
+  },
+  {
+    name: ['agent', 'wake'],
+    args: ['<slug>', '<agent>'],
+    summary: 'Wake an agent to check its messages, and wait until it is done',
+    run: async (ctx) => {
+      const [slug, ref] = ctx.args as [string, string];
+      const { client } = await discover(ctx.home);
+      const { data } = await client.wake(slug, ref);
+      if (ctx.json) ctx.print(data);
+      else ctx.out(wakeLines(data));
+      return data.outcome === 'failed' ? 1 : 0;
     },
   },
   {
@@ -471,6 +487,7 @@ async function daemonStart(ctx: Context): Promise<number> {
     if (v[name] !== undefined) args.push(`--${name}`, v[name] as string);
   }
   if (ctx.values['no-git']) args.push('--no-git');
+  if (ctx.values['no-agents']) args.push('--no-agents');
   const spawn = ctx.io.spawnDaemon ?? spawnDaemon;
 
   if (!ctx.values.detach) {

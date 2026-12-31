@@ -1,7 +1,6 @@
 import { type Actor, EVENT_TYPES, type EventDraft } from '@directorate/shared';
 import { describe, expect, it } from 'vitest';
-import { draftMessage } from './messaging.js';
-import { foundTestCompany, type TestCompany } from './testing/index.js';
+import { foundTestCompany, boardPost as post, type TestCompany } from './testing/index.js';
 import { wakesInLastHour } from './wakes.js';
 
 const WAKE = 'wak_01ARYZ6S41TSV4RRFFQ69G5FAV';
@@ -47,11 +46,7 @@ const called = (actor: Actor, wake = WAKE): EventDraft => ({
 });
 
 async function boardPost(test: TestCompany, to: string, body: string): Promise<string> {
-  const model = await test.model();
-  const drafted = draftMessage(model.org, model.messaging, { author: 'board', to, body, hops: 0 });
-  if (!drafted.ok) throw new Error(drafted.reason);
-  const [event] = await test.ledger.append(drafted.draft);
-  return event?.id as string;
+  return (await post(test, to, body)).id;
 }
 
 describe('wakes', () => {
@@ -110,5 +105,20 @@ describe('wakes', () => {
     expect(model.wakes.agents[dev]?.wakes).toBe(2);
     expect(wakesInLastHour(model.wakes, dev, test.clock.now())).toBe(1);
     expect(wakesInLastHour(model.wakes, dev, test.clock.now() - 20 * 60_000)).toBe(2);
+  });
+
+  it('accepts dropped triggers only from the system, without changing who is awake', async () => {
+    const { test, dev } = await setup();
+    const message = await boardPost(test, '@dev', 'Hello');
+    const dropped = (actor: Actor): EventDraft => ({
+      type: EVENT_TYPES.triggerDropped,
+      actor,
+      payload: { agent: dev, trigger: { kind: 'message', message }, reason: 'rate_limit' },
+    });
+    const before = (await test.model()).wakes;
+    await test.ledger.append([dropped('system'), dropped(dev)]);
+    const model = await test.model();
+    expect(model.rejected.map((r) => r.reason)).toEqual(['Only the system drops triggers']);
+    expect(model.wakes).toEqual(before);
   });
 });

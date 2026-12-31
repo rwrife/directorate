@@ -30,6 +30,7 @@ import type { Logger } from './logger.js';
 import { agentInbox, channelMessages, listChannels, postBoardMessage } from './messages.js';
 import { type Office, officeInfo } from './office.js';
 import type { TemplateLibrary } from './templates.js';
+import { wakeAgent } from './wakes.js';
 
 export const MAX_BODY_BYTES = 1024 * 1024;
 const IDEMPOTENCY_CACHE_SIZE = 512;
@@ -145,7 +146,7 @@ export function createApiHandler(
         await company.runner.idle();
         const index = orgIndex(company);
         const page: AgentsPage = {
-          data: index.agents.map(agentSummary),
+          data: index.agents.map((entry) => agentSummary(company, entry)),
           problems: [...index.problems],
         };
         return ok(page);
@@ -155,7 +156,14 @@ export function createApiHandler(
       GET: async ({ params }) => {
         const company = companies.require(params.slug as string);
         await company.runner.idle();
-        return ok({ data: agentDetail(findAgent(company, params.ref as string)) });
+        return ok({ data: agentDetail(company, findAgent(company, params.ref as string)) });
+      },
+    }),
+    route('/companies/:slug/agents/:ref/wake', {
+      POST: async ({ params }) => {
+        const company = companies.require(params.slug as string);
+        const { summary, events } = await wakeAgent(company, params.ref as string);
+        return ok({ data: summary, events });
       },
     }),
     route('/companies/:slug/agents/:ref/inbox', {

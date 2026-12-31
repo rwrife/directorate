@@ -20,6 +20,7 @@ import {
   type StreamMessage,
   type TemplateSummary,
   type UpdateCompanyRequest,
+  type WakeSummary,
 } from '@directorate/shared';
 import WebSocket from 'ws';
 
@@ -55,6 +56,12 @@ export interface FollowOptions {
   signal?: AbortSignal;
   onMessage: (message: StreamMessage) => void;
 }
+
+/**
+ * How long `wake` waits by default: under the 300 s Node's fetch allows for response headers. A
+ * wake that takes longer goes on in the daemon.
+ */
+export const WAKE_TIMEOUT_MS = 280_000;
 
 /** Typed client for the daemon's `/v1` API. Clients only ever talk to the daemon through this. */
 export class DaemonClient {
@@ -155,6 +162,31 @@ export class DaemonClient {
     ).data;
   }
 
+  /** The Board wakes an agent; resolves once it is asleep again. */
+  async wake(
+    slug: string,
+    ref: string,
+    options: { timeoutMs?: number } = {},
+  ): Promise<MutationResponse<WakeSummary>> {
+    const timeoutMs = options.timeoutMs ?? WAKE_TIMEOUT_MS;
+    try {
+      return await this.#request(
+        'POST',
+        `/companies/${enc(slug)}/agents/${enc(ref)}/wake`,
+        undefined,
+        randomUUID(),
+        timeoutMs,
+      );
+    } catch (error) {
+      if (error instanceof DaemonUnreachableError && isTimeout(error.cause)) {
+        throw new Error(
+          `Stopped waiting after ${Math.round(timeoutMs / 1000)}s; the wake goes on in the daemon`,
+        );
+      }
+      throw error;
+    }
+  }
+
   async shutdown(): Promise<ShutdownResponse> {
     return (await this.#request<DataResponse<ShutdownResponse>>('POST', '/daemon/shutdown')).data;
   }
@@ -211,6 +243,7 @@ export class DaemonClient {
     path: string,
     body?: unknown,
     idempotencyKey?: string,
+    timeoutMs = this.#timeoutMs,
   ): Promise<T> {
     const headers: Record<string, string> = {
       authorization: `Bearer ${this.#endpoint.token}`,
@@ -223,7 +256,7 @@ export class DaemonClient {
       response = await fetch(`${this.#endpoint.url}${API_PREFIX}${path}`, {
         method,
         headers,
-        signal: AbortSignal.timeout(this.#timeoutMs),
+        signal: AbortSignal.timeout(timeoutMs),
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
     } catch (error) {
@@ -233,6 +266,10 @@ export class DaemonClient {
     if (!response.ok) throw toApiError(response.status, bytes);
     return JSON.parse(bytes.toString('utf8')) as T;
   }
+}
+
+function isTimeout(error: unknown): boolean {
+  return error instanceof Error && error.name === 'TimeoutError';
 }
 
 function enc(segment: string): string {

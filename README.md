@@ -5,7 +5,7 @@
 ![Status: early development](https://img.shields.io/badge/status-early%20development-orange)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 
-**Status: early development.** Phase 1, the walking skeleton, is done: a local daemon and CLI that create a company from the starter template and record its history in a signed, per-office ledger. **Agents do not run yet.** Most of this README describes what Directorate *will* be; [Try it](#try-it) shows what works today, and the [roadmap](docs/ROADMAP.md) shows what comes next.
+**Status: early development.** Phase 1, the walking skeleton, is done: a local daemon and CLI that create a company from the starter template and record its history in a signed, per-office ledger. Phase 2 is under way: **agents now wake and answer direct messages and mentions**, though until real model providers arrive they answer with a scripted offline demo model. Most of this README describes what Directorate *will* be; [Try it](#try-it) shows what works today, and the [roadmap](docs/ROADMAP.md) shows what comes next.
 
 ## What is Directorate?
 
@@ -92,7 +92,7 @@ A company on a single machine is simply a mesh of one. See [MESH](docs/MESH.md) 
 
 ## Try it
 
-What works today: run the daemon, create a company from the `software-studio` template (its files are versioned with git and its org is recorded in the ledger), inspect its departments and agents, post messages as the Board and read channels and agent inboxes, change its autonomy level, and watch its event log. Agents do not answer yet: the agent runtime is next. You need **Node.js 24 or later** and **pnpm** (`npm install -g pnpm`).
+What works today: run the daemon, create a company from the `software-studio` template (its files are versioned with git and its org is recorded in the ledger), inspect its departments and agents, post messages as the Board and read channels and agent inboxes, change its autonomy level, and watch its event log. Agents wake by themselves when they get a direct message or are mentioned, and the Board can wake one with `agent wake`; start the daemon with `--no-agents` to leave them asleep until you do. Until real model providers land (next), every agent uses the offline demo model `mock/scripted`, which answers with a short scripted note. You need **Node.js 24 or later** and **pnpm** (`npm install -g pnpm`).
 
 ```text
 git clone https://github.com/rwrife/directorate.git
@@ -106,8 +106,10 @@ node apps/cli/dist/main.js company show acme-studio
 node apps/cli/dist/main.js agent list acme-studio
 node apps/cli/dist/main.js agent show acme-studio ceo
 node apps/cli/dist/main.js message post acme-studio ceo "What should we build first? Ask @cto."
-node apps/cli/dist/main.js messages acme-studio ceo
-node apps/cli/dist/main.js agent inbox acme-studio cto
+node apps/cli/dist/main.js messages acme-studio ceo         # the CEO's reply arrives in a moment
+node apps/cli/dist/main.js message post acme-studio "#company" "Welcome aboard, everyone."
+node apps/cli/dist/main.js agent inbox acme-studio cfo
+node apps/cli/dist/main.js agent wake acme-studio cfo
 node apps/cli/dist/main.js company autonomy acme-studio supervised
 node apps/cli/dist/main.js events acme-studio --follow     # Ctrl+C to stop
 node apps/cli/dist/main.js daemon stop

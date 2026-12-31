@@ -22,6 +22,7 @@ export const EVENT_TYPES = {
   toolDenied: 'tool.denied',
   wakeLimitReached: 'wake.limit_reached',
   agentSlept: 'agent.slept',
+  triggerDropped: 'trigger.dropped',
 } as const;
 
 export const AUTONOMY_LEVELS = ['supervised', 'balanced', 'autonomous'] as const;

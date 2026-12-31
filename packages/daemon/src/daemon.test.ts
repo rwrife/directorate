@@ -17,6 +17,7 @@ import type {
   MessagesPage,
   MutationResponse,
   StreamMessage,
+  WakeSummary,
 } from '@directorate/shared';
 import { SqliteEventStore } from '@directorate/storage-sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -47,14 +48,18 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true });
 });
 
-/** Git is off unless a test is about versioning: spawning git is slow, especially on Windows. */
-async function start(options: { git?: boolean } = {}): Promise<RunningDaemon> {
+/**
+ * Git is off unless a test is about versioning: spawning git is slow, especially on Windows.
+ * Agents only wake when the Board wakes them, unless a test is about them answering by themselves.
+ */
+async function start(options: { git?: boolean; agents?: boolean } = {}): Promise<RunningDaemon> {
   const daemon = await startDaemon({
     home,
     port: 0,
     logger: silentLogger,
     officeName: 'Test Office',
     git: false,
+    agents: false,
     ...options,
   });
   daemons.push(daemon);
@@ -687,6 +692,95 @@ describe('messaging', () => {
       'New palette.',
     ]);
     expect((await api(daemon, '/v1/companies/acme/agents/ghost/inbox')).status).toBe(404);
+  });
+});
+
+describe('agents at work', () => {
+  const post = (daemon: RunningDaemon, body: unknown) =>
+    api<MutationResponse<MessageInfo>>(daemon, '/v1/companies/acme/messages', {
+      method: 'POST',
+      body,
+    });
+  const messages = async (daemon: RunningDaemon, channel: string) =>
+    (
+      await api<MessagesPage>(
+        daemon,
+        `/v1/companies/acme/channels/${encodeURIComponent(channel)}/messages`,
+      )
+    ).body.data;
+
+  it('wakes an agent for the Board and reports what it did', async () => {
+    const daemon = await start();
+    await createCompany(daemon, { name: 'Acme' });
+    await post(daemon, { to: '@ceo', body: 'How is it going?' });
+    const before = await api<DataResponse<AgentDetail>>(daemon, '/v1/companies/acme/agents/ceo');
+    expect(before.body.data).toMatchObject({
+      awake: false,
+      activity: { wakes: 0, modelCalls: 0, lastWokeAt: null, lastOutcome: null },
+    });
+
+    const woke = await api<MutationResponse<WakeSummary>>(
+      daemon,
+      '/v1/companies/acme/agents/ceo/wake',
+      { method: 'POST' },
+    );
+    expect(woke.status).toBe(200);
+    expect(woke.body.data).toMatchObject({
+      handle: 'ceo',
+      outcome: 'completed',
+      limit: null,
+      error: null,
+      modelCalls: 2,
+      read: 1,
+      posted: [
+        {
+          channelName: '@ceo + board',
+          authorName: '@ceo',
+          hops: 1,
+          body: expect.stringContaining('offline demo model'),
+        },
+      ],
+    });
+    expect(woke.body.events.map((e) => e.type)).toEqual([
+      'agent.woke',
+      'model.called',
+      'message.posted',
+      'tool.called',
+      'model.called',
+      'agent.slept',
+    ]);
+
+    const after = await api<DataResponse<AgentDetail>>(daemon, '/v1/companies/acme/agents/ceo');
+    expect(after.body.data).toMatchObject({
+      awake: false,
+      activity: { wakes: 1, modelCalls: 2, lastOutcome: 'completed' },
+    });
+    expect(after.body.data.activity.lastWokeAt).toMatch(/^\d{4}-/);
+    const inbox = await api<DataResponse<MessageInfo[]>>(
+      daemon,
+      '/v1/companies/acme/agents/ceo/inbox',
+    );
+    expect(inbox.body.data).toEqual([]);
+    const ghost = await api(daemon, '/v1/companies/acme/agents/ghost/wake', { method: 'POST' });
+    expect(ghost.status).toBe(404);
+  });
+
+  it('answers direct messages and mentions by itself when agents are on', async () => {
+    const daemon = await start({ agents: true });
+    await createCompany(daemon, { name: 'Acme' });
+    await post(daemon, { to: '@ceo', body: 'Hello?' });
+    const question = await post(daemon, { to: '#engineering', body: '@eng-head status?' });
+    await daemon.companies.require('acme').scheduler.idle();
+
+    expect((await messages(daemon, '@ceo')).map((m) => m.authorName)).toEqual(['board', '@ceo']);
+    const engineering = await messages(daemon, '#engineering');
+    expect(engineering.map((m) => [m.authorName, m.replyTo])).toEqual([
+      ['board', null],
+      ['@eng-head', question.body.data.id],
+    ]);
+    // Replies mention no one, so nobody else woke.
+    const cto = await api<DataResponse<AgentDetail>>(daemon, '/v1/companies/acme/agents/cto');
+    expect(cto.body.data.activity.wakes).toBe(0);
   });
 });
 

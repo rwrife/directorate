@@ -35,6 +35,7 @@ async function startInProcess(): Promise<RunningDaemon> {
     logger: silentLogger,
     officeName: 'Test Office',
     git: false,
+    agents: false,
   });
   return daemon;
 }
@@ -181,11 +182,13 @@ describe('daemon commands', () => {
   });
 
   it('runs a foreground daemon until it exits', async () => {
-    const spawnDaemon: SpawnDaemon = (_args, options) => {
-      expect(options.detached).toBe(false);
+    const spawned: { args: readonly string[]; detached: boolean }[] = [];
+    const spawnDaemon: SpawnDaemon = (args, options) => {
+      spawned.push({ args, detached: options.detached });
       return { pid: 1, exited: Promise.resolve(0), unref() {} };
     };
-    expect((await cli(['daemon', 'start'], { spawnDaemon })).code).toBe(0);
+    expect((await cli(['daemon', 'start', '--no-agents'], { spawnDaemon })).code).toBe(0);
+    expect(spawned).toEqual([{ args: ['--home', home, '--no-agents'], detached: false }]);
   });
 });
 
@@ -289,6 +292,7 @@ describe('agent commands', () => {
     expect(show.stdout).toMatch(/^\s+tools\s+.*org\.propose_hire/m);
     expect(show.stdout).toMatch(/^\s+file\s+agents\/ceo\.md$/m);
     expect(show.stdout).toMatch(/^\s+hired\s+from the template \([0-9a-f]{12}\)$/m);
+    expect(show.stdout).toMatch(/^\s+activity\s+never woken$/m);
 
     const agents = JSON.parse(
       (await cli(['agent', 'list', 'acme', '--json'])).stdout,
@@ -298,6 +302,27 @@ describe('agent commands', () => {
       (await cli(['agent', 'show', 'acme', id, '--json'])).stdout,
     ) as AgentDetail;
     expect(byId).toMatchObject({ id, handle: 'ceo', source: 'template' });
+  });
+
+  it('wakes an agent and shows what it did', async () => {
+    await cli(['message', 'post', 'acme', '@ceo', 'Status?']);
+    const woke = await cli(['agent', 'wake', 'acme', '@ceo']);
+    expect(woke.stderr).toBe('');
+    expect(woke.code).toBe(0);
+    expect(woke.stdout).toMatch(
+      /^@ceo woke and went back to sleep \(done\): 2 model calls, [\d,]+ tokens, read 1 message\.$/m,
+    );
+    expect(woke.stdout).toMatch(/@ceo \+ board\s+@ceo\s+This is ceo, answering with the offline/);
+
+    const show = await cli(['agent', 'show', 'acme', 'ceo']);
+    expect(show.stdout).toMatch(
+      /^\s+activity\s+1 wake, 2 model calls, [\d,]+ tokens; last woke \S+ \S+ \(completed\)$/m,
+    );
+    expect((await cli(['agent', 'list', 'acme'])).stdout).toMatch(/^ceo\s.+\sactive\s/m);
+    expect(await cli(['agent', 'wake', 'acme', 'ghost'])).toMatchObject({
+      code: 1,
+      stderr: 'error: No agent "ghost" in acme\n',
+    });
   });
 
   it('reports unknown agents and companies', async () => {
