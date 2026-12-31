@@ -16,6 +16,7 @@ import { GitVersioning } from './git.js';
 import { createApiHandler } from './http.js';
 import { createLogger, type Logger } from './logger.js';
 import { createMeshHandler } from './mesh-server.js';
+import { MeshPeers } from './mesh-sync.js';
 import { loadOrCreateOffice, type Office } from './office.js';
 import { type HomePaths, homePaths, resolveHome } from './paths.js';
 import { loadInstallConfig, ProviderHost } from './providers.js';
@@ -132,6 +133,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     provider,
     knownProviders,
     agents: options.agents,
+    syncSeconds: mesh?.sync_seconds,
+    peers: new MeshPeers(mesh?.peers ?? [], { clock }),
   });
   await companies.openAll();
   providers?.watch(options.configCheckMs);
@@ -175,7 +178,14 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
   try {
     await listen(server, options.port ?? DEFAULT_DAEMON_PORT, host);
     if (mesh?.listen) {
-      meshServer = createServer(createMeshHandler({ companies, office, clock, logger }));
+      meshServer = createServer(
+        createMeshHandler({
+          keys: office.keys,
+          clock,
+          logger,
+          company: (id) => companies.meshCompany(id),
+        }),
+      );
       meshServer.requestTimeout = 60_000;
       meshServer.headersTimeout = 15_000;
       const { host: meshHost, port: meshPort } = splitHostPort(mesh.listen);
@@ -203,7 +213,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       if (!valid) logger.warn('Not advertising an address other offices cannot use', { address });
       return valid;
     });
-    await companies.setMeshAddresses(meshAddresses);
+    await companies.setMeshListener({ url: meshUrl, addresses: meshAddresses });
     logger.info('Mesh listening', { url: meshUrl, advertised: meshAddresses });
   }
   const port = (server.address() as AddressInfo).port;

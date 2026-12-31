@@ -438,6 +438,20 @@ describe('company commands', () => {
     const office = await cli(['office', '--json']);
     expect(JSON.parse(office.stdout)).toMatchObject({ name: 'Test Office' });
   });
+
+  it("lists a company's offices and syncs it", async () => {
+    await cli(['company', 'create', 'Acme']);
+    const list = await cli(['office', 'list', 'acme']);
+    expect(list.code).toBe(0);
+    expect(list.stdout).toMatch(
+      /^The mesh listener is off; syncs every 30s with offices it can reach\n/,
+    );
+    expect(list.stdout).toMatch(/^NAME\s+ID\s+STATUS\s+AGENTS\s+LAST SYNC\s+REACHED AT$/m);
+    expect(list.stdout).toMatch(/^Test Office\s+ofc_\w+\s+this office\s+12\s+-\s+-$/m);
+    const synced = await cli(['office', 'sync', 'acme', '--json']);
+    expect(JSON.parse(synced.stdout)).toMatchObject({ canSync: true, listening: null });
+    expect(await cli(['office', 'list', 'nope'])).toMatchObject({ code: 1 });
+  });
 });
 
 describe('agent commands', () => {

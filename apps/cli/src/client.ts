@@ -26,6 +26,7 @@ import {
   type HealthResponse,
   type HireRequestInput,
   type InitiativeDetail,
+  type MeshView,
   type MessageInfo,
   type MessagesPage,
   type MutationResponse,
@@ -171,6 +172,17 @@ export class DaemonClient {
         undefined,
         PROVIDER_TEST_TIMEOUT_MS,
       )
+    ).data;
+  }
+
+  async mesh(slug: string): Promise<MeshView> {
+    return (await this.#request<DataResponse<MeshView>>('GET', `/companies/${enc(slug)}/mesh`))
+      .data;
+  }
+
+  async syncMesh(slug: string): Promise<MeshView> {
+    return (
+      await this.#request<DataResponse<MeshView>>('POST', `/companies/${enc(slug)}/mesh/sync`)
     ).data;
   }
 

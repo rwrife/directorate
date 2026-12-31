@@ -51,6 +51,8 @@ export interface HttpMeshPeerOptions {
   readonly publicKeyFor: (office: string) => string | undefined;
   readonly clock: Clock;
   readonly timeoutMs?: number;
+  /** Cancels requests in flight, as when the daemon stops. */
+  readonly signal?: AbortSignal;
 }
 
 export const MESH_TIMEOUT_MS = 30_000;
@@ -75,7 +77,7 @@ export function httpMeshPeer(options: HttpMeshPeerOptions): MeshPeer {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(sealMeshMessage(header, body, key, keys)),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: withTimeout(timeoutMs, options.signal),
     });
     const plain = meshErrorSchema.safeParse(answer);
     if (plain.success) {
@@ -128,16 +130,22 @@ export function httpMeshPeer(options: HttpMeshPeerOptions): MeshPeer {
 export async function fetchOfficeInfo(
   url: string,
   timeoutMs: number = MESH_TIMEOUT_MS,
+  signal?: AbortSignal,
 ): Promise<MeshOfficeInfo> {
   const { status, answer } = await exchange(url, MESH_PATHS.office, {
     method: 'GET',
-    signal: AbortSignal.timeout(timeoutMs),
+    signal: withTimeout(timeoutMs, signal),
   });
   const parsed = meshOfficeInfoSchema.safeParse(answer);
   if (!parsed.success) {
     throw new MeshRequestError(`${url} does not answer as a Directorate office`, status, false);
   }
   return parsed.data;
+}
+
+function withTimeout(timeoutMs: number, signal: AbortSignal | undefined): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  return signal ? AbortSignal.any([timeout, signal]) : timeout;
 }
 
 async function exchange(
@@ -150,10 +158,13 @@ async function exchange(
     response = await fetch(new URL(path, url), init);
   } catch (error) {
     const cause = (error as { cause?: { code?: string } }).cause?.code;
+    const name = error instanceof Error ? error.name : '';
     const reason =
-      error instanceof Error && error.name === 'TimeoutError'
+      name === 'TimeoutError'
         ? 'timed out'
-        : (cause ?? (error as Error).message);
+        : name === 'AbortError'
+          ? 'cancelled'
+          : (cause ?? (error as Error).message);
     throw new MeshRequestError(`Could not reach ${url}: ${reason}`, null, false);
   }
   const text = await readLimited(response, ANSWER_MAX);

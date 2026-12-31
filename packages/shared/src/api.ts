@@ -216,6 +216,47 @@ export interface CompanyDetail extends CompanySummary {
   fileConflicts: number;
 }
 
+/** How this office syncs a company with its other offices (ADR-0029). */
+export interface MeshView {
+  /** Where this office's mesh listener is, or null when it is off. */
+  listening: string | null;
+  /** Where this office tells the company's other offices to reach it. */
+  advertised: string[];
+  syncSeconds: number;
+  /** Whether this office holds the company key, without which it cannot sync. */
+  canSync: boolean;
+  offices: MeshOfficeView[];
+  /** Entries from other offices that wait for an earlier entry to arrive. */
+  deferred: number;
+  fileConflicts: number;
+  definitionProblem: string | null;
+}
+
+export interface MeshOfficeView {
+  id: string;
+  name: string;
+  status: string;
+  /** Whether this is the office answering. */
+  self: boolean;
+  /** Where it says it can be reached. */
+  addresses: string[];
+  protocol: number | null;
+  /** Agents that work from it, not counting archived ones. */
+  agents: number;
+  /** The address that answered last. */
+  address: string | null;
+  lastSynced: string | null;
+  lastAttempt: string | null;
+  lastError: string | null;
+  /** When the next attempt is due; null while there is no address to try. */
+  nextAttempt: string | null;
+  /** Attempts that failed in a row. */
+  failures: number;
+  /** Entries taken from it and given to it since the daemon started. */
+  pulled: number;
+  pushed: number;
+}
+
 export interface AgentSummary {
   id: string;
   handle: string;

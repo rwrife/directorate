@@ -218,6 +218,19 @@ export function createApiHandler(
         return ok({ data: describe(company), events });
       },
     }),
+    route('/companies/:slug/mesh', {
+      GET: async ({ params }) => {
+        const company = companies.require(params.slug as string);
+        await company.runner.idle();
+        return ok({ data: companies.meshView(company) });
+      },
+    }),
+    route('/companies/:slug/mesh/sync', {
+      POST: async ({ params }) => {
+        const company = await companies.syncNow(params.slug as string);
+        return ok({ data: companies.meshView(company) });
+      },
+    }),
     route('/companies/:slug/model', {
       POST: async (request) => {
         const input = request.body(setModelRequestSchema);

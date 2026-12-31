@@ -50,6 +50,7 @@ import {
   insertYamlKeys,
   knowledgeSettings,
   MESH_PROTOCOL,
+  type MeshView,
   type OffboardRequest,
   runtimeLimits,
   type SetModelRequest,
@@ -65,6 +66,8 @@ import { ApiError } from './errors.js';
 import { FilesMirror } from './files-mirror.js';
 import { actorIdentity, BOARD_IDENTITY, type GitIdentity, type GitVersioning } from './git.js';
 import type { Logger } from './logger.js';
+import type { MeshCompany } from './mesh-server.js';
+import { MeshPeers, MeshSync } from './mesh-sync.js';
 import { createCompanyKey, type Office, readCompanyKey } from './office.js';
 import { companyPaths } from './paths.js';
 import { SearchEmbedder } from './search-embedder.js';
@@ -104,6 +107,8 @@ export interface HostedCompany {
   readonly lastSynced: Map<string, number>;
   /** The key that seals messages to the company's other offices; null if this office has none. */
   companyKey: CompanyKey | null;
+  /** Syncs the company with its other offices; null without the company key. */
+  sync: MeshSync | null;
 }
 
 export interface CompanyServiceOptions {
@@ -120,9 +125,13 @@ export interface CompanyServiceOptions {
   knownProviders?: () => readonly string[];
   /** Wake agents for messages and mentions; when false only the Board wakes them. Default true. */
   agents?: boolean | undefined;
+  /** How often to sync with each office, in seconds (`mesh.sync_seconds`). Default 30. */
+  syncSeconds?: number | undefined;
+  /** The addresses in `mesh.peers`. */
+  peers?: MeshPeers | undefined;
 }
 
-/** How often offices sync, in seconds (ADR-0029); `mesh.sync_seconds` sets it once offices sync. */
+/** How often offices sync by default, in seconds (ADR-0029). */
 export const SYNC_SECONDS = 30;
 
 const STATE_DIRS = new Set(['.directorate', '.git']);
@@ -138,9 +147,12 @@ export class CompanyService {
   readonly #fileWrites = new Map<string, Promise<void>>();
   /** Where other offices reach this one, once the mesh listens (ADR-0029). */
   #meshAddresses: readonly string[] | null = null;
+  #meshUrl: string | null = null;
+  readonly #peers: MeshPeers;
 
   constructor(options: CompanyServiceOptions) {
     this.#options = options;
+    this.#peers = options.peers ?? new MeshPeers([], { clock: options.clock });
   }
 
   /** Opens every company in the companies folder. Companies that fail to open are logged and skipped. */
@@ -191,13 +203,108 @@ export class CompanyService {
     return undefined;
   }
 
+  get syncSeconds(): number {
+    return this.#options.syncSeconds ?? SYNC_SECONDS;
+  }
+
   /**
    * Records where other offices reach this one in each company it can sync, now and as companies
    * are created or opened, unless the ledger already says so (ADR-0029).
    */
-  async setMeshAddresses(addresses: readonly string[]): Promise<void> {
-    this.#meshAddresses = [...addresses];
+  async setMeshListener(listener: { url: string; addresses: readonly string[] }): Promise<void> {
+    this.#meshUrl = listener.url;
+    this.#meshAddresses = [...listener.addresses];
     for (const company of this.#companies.values()) await this.#advertise(company);
+  }
+
+  /** What the mesh listener needs to answer for a company, if this office syncs it. */
+  meshCompany(id: string): MeshCompany | undefined {
+    const company = this.byId(id);
+    if (!company?.companyKey) return undefined;
+    return {
+      id: company.id,
+      slug: company.slug,
+      key: company.companyKey,
+      ledger: company.ledger,
+      publicKeyFor: enrolledKey(company),
+    };
+  }
+
+  /** How the company syncs with its other offices. */
+  meshView(company: HostedCompany): MeshView {
+    const state = company.runner.state;
+    const self = this.officeId;
+    const links = new Map((company.sync?.status() ?? []).map((link) => [link.office, link]));
+    const time = (ms: number | null | undefined) =>
+      ms === null || ms === undefined ? null : new Date(ms).toISOString();
+    const agents = Object.values(state.org.agents).filter((a) => a.status !== 'archived');
+    return {
+      listening: this.#meshUrl,
+      advertised: [...(this.#meshAddresses ?? [])],
+      syncSeconds: this.syncSeconds,
+      canSync: company.companyKey !== null,
+      offices: Object.values(state.offices).map((office) => {
+        const link = links.get(office.id);
+        return {
+          id: office.id,
+          name: office.name,
+          status: office.status,
+          self: office.id === self,
+          addresses: [...office.addresses],
+          protocol: office.protocol,
+          agents: agents.filter((a) => a.homeOffice === office.id).length,
+          address: link?.address ?? null,
+          lastSynced: time(link?.lastSynced ?? company.lastSynced.get(office.id)),
+          lastAttempt: time(link?.lastAttempt),
+          lastError: link?.lastError ?? null,
+          nextAttempt: office.status === 'enrolled' ? time(link?.nextAttempt) : null,
+          failures: link?.failures ?? 0,
+          pulled: link?.pulled ?? 0,
+          pushed: link?.pushed ?? 0,
+        };
+      }),
+      deferred: company.ledger.pendingCount,
+      fileConflicts: state.files.conflicts.length,
+      definitionProblem: company.definitionProblem,
+    };
+  }
+
+  /** Syncs a company with every office that can be reached now. */
+  async syncNow(slug: string): Promise<HostedCompany> {
+    const company = this.require(slug);
+    if (!company.sync) {
+      throw new ApiError(
+        'conflict',
+        'This office has no key for the company, so it cannot sync it',
+      );
+    }
+    await company.sync.syncNow();
+    await company.runner.idle();
+    return company;
+  }
+
+  #startSync(company: HostedCompany): void {
+    if (!company.companyKey || company.sync) return;
+    const { office, clock, logger } = this.#options;
+    company.sync = new MeshSync({
+      company: {
+        id: company.id,
+        slug: company.slug,
+        ledger: company.ledger,
+        state: () => company.runner.state,
+        idle: () => company.runner.idle(),
+        lastSynced: company.lastSynced,
+      },
+      key: company.companyKey,
+      keys: office.keys,
+      publicKeyFor: enrolledKey(company),
+      clock,
+      logger,
+      syncSeconds: this.syncSeconds,
+      peers: this.#peers,
+      beforeRound: () => company.files.sync(),
+    });
+    company.sync.start();
   }
 
   async #advertise(company: HostedCompany): Promise<void> {
@@ -296,6 +403,7 @@ export class CompanyService {
         const company = await this.#host(slug, paths.dir, store, founded, instance.value.company);
         company.companyKey = await createCompanyKey(office, founded.company);
         await this.#advertise(company);
+        this.#startSync(company);
         await saveDefinition(paths.stateDir, instance.value.files);
         await this.#commit(
           company,
@@ -320,6 +428,7 @@ export class CompanyService {
       } catch (error) {
         const hosted = this.#companies.get(slug);
         if (hosted) {
+          await hosted.sync?.close();
           await hosted.scheduler.stop();
           hosted.files.close();
           await hosted.wiki.close();
@@ -505,7 +614,10 @@ export class CompanyService {
     const home = drafted.ok ? drafted.agent.homeOffice : this.officeId;
     if (drafted.ok && home !== this.officeId && !request.force) {
       const synced = company.lastSynced.get(home);
-      if (synced === undefined || this.#options.clock.now() - synced > SYNC_SECONDS * 4 * 1000) {
+      if (
+        synced === undefined ||
+        this.#options.clock.now() - synced > this.syncSeconds * 4 * 1000
+      ) {
         const office = state.offices[home]?.name ?? home;
         const when = synced === undefined ? 'yet' : 'lately';
         throw new ApiError(
@@ -773,7 +885,9 @@ export class CompanyService {
   }
 
   async close(): Promise<void> {
+    this.#peers.close();
     for (const company of this.#companies.values()) {
+      await company.sync?.close();
       await company.scheduler.stop();
       company.files.close();
       await company.wiki.close();
@@ -822,6 +936,7 @@ export class CompanyService {
       await this.#seedOrg(company);
       company.companyKey = await this.#companyKey(company);
       await this.#advertise(company);
+      this.#startSync(company);
       const hosted = company;
       // Record edits made while the daemon was down, including to the budget and autonomy, and
       // write what other offices changed (ADR-0029).
@@ -837,6 +952,7 @@ export class CompanyService {
       company.embedder.start();
     } catch (error) {
       if (company) {
+        await company.sync?.close();
         await company.scheduler.stop();
         company.files.close();
         await company.wiki.close();
@@ -1103,6 +1219,7 @@ export class CompanyService {
       head: (await git?.head(dir)) ?? null,
       lastSynced: new Map(),
       companyKey: null,
+      sync: null,
     };
     this.#companies.set(slug, company);
     return company;

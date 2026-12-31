@@ -1,8 +1,11 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   type Clock,
+  type CompanyKey,
+  type Ledger,
   ledgerPeer,
   meshResponseHeader,
+  type OfficeKeys,
   openMeshMessage,
   sealMeshMessage,
 } from '@directorate/core';
@@ -15,9 +18,7 @@ import {
   meshWriteRequestSchema,
   type SignedEvent,
 } from '@directorate/shared';
-import { type CompanyService, enrolledKey } from './companies.js';
 import type { Logger } from './logger.js';
-import type { Office } from './office.js';
 
 /**
  * The mesh listener's routes (ADR-0029), served apart from the Board's API. Which office listens
@@ -25,11 +26,24 @@ import type { Office } from './office.js';
  * answered.
  */
 
+/** A company this office syncs: what the listener needs to answer for it. */
+export interface MeshCompany {
+  readonly id: string;
+  /** How logs name it. */
+  readonly slug: string;
+  readonly key: CompanyKey;
+  readonly ledger: Ledger;
+  /** The public key of an office enrolled in it. */
+  readonly publicKeyFor: (office: string) => string | undefined;
+}
+
 export interface MeshHandlerOptions {
-  readonly companies: CompanyService;
-  readonly office: Office;
+  /** This office's keys. */
+  readonly keys: OfficeKeys;
   readonly clock: Clock;
   readonly logger: Logger;
+  /** The company with this id, if this office syncs it. */
+  readonly company: (id: string) => MeshCompany | undefined;
 }
 
 const COMPANY_ROUTE = /^\/mesh\/v1\/companies\/([A-Za-z0-9_]{1,64})\/(frontier|read|write)$/;
@@ -56,19 +70,18 @@ async function handle(
   request: IncomingMessage,
   response: ServerResponse,
 ): Promise<void> {
-  const { companies, office, clock, logger } = options;
+  const { keys, clock, logger } = options;
   const path = request.url ?? '/';
   if (path === MESH_PATHS.office) {
     if (request.method !== 'GET') return refuse(response, 405, 'method_not_allowed', 'Use GET');
-    const info: MeshOfficeInfo = { office: office.keys.officeId, protocol: MESH_PROTOCOL };
+    const info: MeshOfficeInfo = { office: keys.officeId, protocol: MESH_PROTOCOL };
     return send(response, 200, info);
   }
   const route = COMPANY_ROUTE.exec(path);
   if (!route) return refuse(response, 404, 'not_found', 'There is no such mesh route');
   if (request.method !== 'POST') return refuse(response, 405, 'method_not_allowed', 'Use POST');
-  const company = companies.byId(route[1] as string);
-  const key = company?.companyKey;
-  if (!company || !key) {
+  const company = options.company(route[1] as string);
+  if (!company) {
     request.resume();
     return refuse(response, 404, 'not_found', 'This office does not sync that company');
   }
@@ -82,9 +95,9 @@ async function handle(
   }
   const opened = openMeshMessage(envelope, {
     company: company.id,
-    self: office.keys.officeId,
-    key,
-    publicKeyFor: enrolledKey(company),
+    self: keys.officeId,
+    key: company.key,
+    publicKeyFor: company.publicKeyFor,
     now: clock.now(),
     expect: { kind: 'request', method: 'POST', path },
   });
@@ -120,7 +133,7 @@ async function handle(
     }
   }
   const header = meshResponseHeader(opened.header, status, clock.now());
-  send(response, status, sealMeshMessage(header, body, key, office.keys));
+  send(response, status, sealMeshMessage(header, body, company.key, keys));
 }
 
 /** The request body, or null if it is larger than `max` bytes. */
