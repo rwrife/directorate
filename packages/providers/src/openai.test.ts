@@ -42,6 +42,80 @@ const request: ModelRequest = {
 
 describeModelProviderContract('openai-compatible', () => provider(), request);
 
+describe('OpenAI-compatible embeddings', () => {
+  it('posts the texts and returns their vectors in input order', async () => {
+    server.reply({
+      body: {
+        data: [
+          { index: 1, embedding: [0, 1] },
+          { index: 0, embedding: [0.5, -0.25] },
+        ],
+        usage: { prompt_tokens: 12 },
+      },
+    });
+    const response = await provider('sk-test').embed({
+      model: 'local/nomic-embed-text',
+      input: ['deploys', 'design tokens'],
+    });
+    expect(response.vectors.map((v) => [...v])).toEqual([
+      [0.5, -0.25],
+      [0, 1],
+    ]);
+    expect(response).toMatchObject({ model: 'local/nomic-embed-text', usage: { inputTokens: 12 } });
+    const [sent] = server.requests;
+    expect(sent).toMatchObject({
+      method: 'POST',
+      path: '/v1/embeddings',
+      body: { model: 'nomic-embed-text', input: ['deploys', 'design tokens'] },
+    });
+    expect(sent?.headers.authorization).toBe('Bearer sk-test');
+  });
+
+  it('sends nothing for no texts', async () => {
+    const response = await provider().embed({ model: 'local/m', input: [] });
+    expect(response.vectors).toEqual([]);
+    expect(server.requests).toHaveLength(0);
+  });
+
+  it.each([
+    ['too few embeddings', { data: [{ embedding: [1] }] }, 'with 1 embeddings for 2 texts'],
+    ['no data', { error: null }, 'with no embeddings for 2 texts'],
+    ['a bad number', { data: [{ embedding: [1] }, { embedding: ['x'] }] }, 'a bad embedding'],
+    [
+      'a repeated index',
+      {
+        data: [
+          { index: 0, embedding: [1] },
+          { index: 0, embedding: [2] },
+        ],
+      },
+      'a bad embedding',
+    ],
+    [
+      'different lengths',
+      { data: [{ embedding: [1] }, { embedding: [1, 2] }] },
+      'embeddings of different lengths',
+    ],
+  ])('fails on %s', async (_, body, message) => {
+    server.reply({ body });
+    await expect(provider().embed({ model: 'local/m', input: ['a', 'b'] })).rejects.toMatchObject({
+      kind: 'unavailable',
+      message: expect.stringContaining(message),
+    });
+  });
+
+  it('maps HTTP errors as for chat', async () => {
+    server.reply({ status: 404, body: { error: { message: 'model "m" not found' } } });
+    await expect(provider().embed({ model: 'local/m', input: ['a'] })).rejects.toMatchObject({
+      kind: 'unknown_model',
+      message: 'local/m was not found (HTTP 404): model "m" not found',
+    });
+    await expect(provider().embed({ model: 'other/m', input: ['a'] })).rejects.toMatchObject({
+      kind: 'unknown_model',
+    });
+  });
+});
+
 describe('the OpenAI-compatible provider', () => {
   it('sends the conversation and tools, and maps tool calls back', async () => {
     server.reply({
