@@ -1,6 +1,6 @@
 # Roadmap
 
-Directorate is in **early development**: the design is written down, Phase 1 (the walking skeleton) is built, Phase 2 has agents waking to answer direct messages and mentions on the offline demo model or any OpenAI-compatible server, and Phase 3 puts them to work: the CEO plans the goals the Board sets, heads assign tasks, and work passes review gates and director audits, escalating when it stalls. This roadmap is a plan, not a promise; phases may be reordered as the design firms up.
+Directorate is in **early development**: the design is written down, Phase 1 (the walking skeleton) is built, Phase 2 has agents waking to answer direct messages and mentions on the offline demo model or any OpenAI-compatible server, Phase 3 puts them to work: the CEO plans the goals the Board sets, heads assign tasks, and work passes review gates and director audits, escalating when it stalls. Phase 4 gives them a shared wiki, search and questions routed to whoever knows most, and Phase 5 governs them: approvals, security rules, token budgets, and hiring and offboarding. This roadmap is a plan, not a promise; phases may be reordered as the design firms up.
 
 ## Phases
 
@@ -78,12 +78,12 @@ Design: [ADR-0026](adr/0026-knowledge-wiki-search-questions-and-curation.md) (#7
 
 Deferred from Phase 4 to later phases:
 
-- Delegated reviewers to share the curator's load: Phase 5, with the policy engine. Until then the CKO curates, the CEO stands in without one, and the Board can curate too.
+- Delegated reviewers to share the curator's load: deferred again by ADR-0027 until a real company shows the curator to be a bottleneck. Until then the CKO curates, the CEO stands in without one, and the Board can curate too.
 - A persistent search index: the keyword index is rebuilt in memory whenever a company opens, which is fast at a solo company's scale.
 - `sqlite-vec` as the vector backend, once it supports every platform we do: until then semantic search scans every vector.
 - Measuring knowledge reuse with a real model, for the v0.1 definition of done: the offline test shows the loop working, not how well a model uses it.
 
-### Phase 5: Governance
+### Phase 5: Governance ✅
 
 Design: [ADR-0027](adr/0027-governance-policy-approvals-budgets-and-hiring.md). Every tool call is evaluated by its action class against the autonomy dial and the CISO's rules; a gated call becomes an approval, and approved actions run by themselves. Budgets are token caps per company, department, agent and goal, recorded in the ledger, that pause work without losing it. Directors hire individual contributors whose definitions travel in the ledger, with a buddy and an onboarding packet; the Board pauses and offboards with a handoff note.
 
@@ -96,7 +96,12 @@ Design: [ADR-0027](adr/0027-governance-policy-approvals-budgets-and-hiring.md). 
 7. Security review: security rules in the policy engine, `policy.manage`, the Board's `policy` commands, `approval.review` and review of tool grants. ✅ (#101, #102)
 8. An offline simulation: the demo model hires through an approval, and a budget pauses work until the Board raises it. ✅ (#103)
 
-Sandboxed execution moves to the workspaces design, with the file, shell and outbound tools it protects: nothing runs outside the ledger yet.
+Deferred from Phase 5:
+
+- Sandboxed execution moves to the workspaces design, with the file, shell and outbound tools it protects: nothing runs outside the ledger yet. Their action classes are set, so they are gated when they land, and hires granting them already get the CISO's review.
+- Money: estimates from provider price tables, and caps in money rather than tokens.
+- Hiring heads and directors at runtime, and replacing or re-prompting directors (open question 14), which need department heads recorded in the ledger.
+- Per-office allowances, approval expiry and notification batching.
 
 ### Phase 6: MVP release (v0.1), "Slice A"
 
@@ -106,7 +111,7 @@ Sandboxed execution moves to the workspaces design, with the file, shell and out
 
 - A scripted simulation of the `software-studio` company completes a goal offline in CI. ✅ (#76, on the demo model)
 - The same scenario runs against one real provider.
-- Budgets pause work at 100%, approvals gate the listed actions, stalled tasks escalate.
+- Budgets pause work at 100%, approvals gate the listed actions, stalled tasks escalate. ✅ (#75, #94, #96; shown offline on the demo model in #103)
 - Agents measurably reuse wiki knowledge instead of re-asking. Shown offline on the demo model (#90); measuring it with a real provider remains.
 
 ### Phase 7: Roaming (mesh), after v0.1
@@ -173,7 +178,7 @@ These are open on purpose. Raise answers or alternatives in issues and discussio
 11. How are **review gates** matched to work kinds, and who reviews when a department is busy or paused? *A task's kinds are matched against each department's `review_gate.applies_to`; the department's sponsor reviews when its head is the assignee or not active ([ADR-0025](adr/0025-work-engine-goals-tasks-review-gates-and-stalls.md)).*
 12. Where do **cost estimates** come from (provider price tables, user-supplied) and how are local models costed? *Budgets are token caps, which treat hosted and local models alike; money estimates from provider price tables come later ([ADR-0027](adr/0027-governance-policy-approvals-budgets-and-hiring.md)).*
 13. How does the **Board** get notified and reach approvals across CLI, TUI, web and chat gateways? *First cut: an approval queue in the API and CLI, counted in the company's status and carried by the event stream that later clients and gateways subscribe to ([ADR-0027](adr/0027-governance-policy-approvals-budgets-and-hiring.md)).*
-14. Can directors be **replaced or re-prompted** by the Board, and how does that interact with their memory?
+14. Can directors be **replaced or re-prompted** by the Board, and how does that interact with their memory? *Deferred by [ADR-0027](adr/0027-governance-policy-approvals-budgets-and-hiring.md): until department heads are recorded in the ledger, the Board edits agent files, and re-prompting is editing the persona.*
 
 **Platform**
 
