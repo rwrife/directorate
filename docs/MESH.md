@@ -504,7 +504,7 @@ A mesh is only trustworthy if its failure modes are testable offline, so the tes
   1. No entry is accepted without a valid signature from a trusted key.
   2. History at or before a final checkpoint never changes (once checkpoints exist).
   3. A task is never counted `done` twice.
-  4. Spend never exceeds allowances plus in-flight reservations.
+  4. Offices that separate holding the same entries, and spend only as their shares allow, spend no more than each capped scope's pause point between them ([ADR-0033](adr/0033-roaming-part-5-spending-while-apart.md); checked by a simulation of its own, as the general one does not spend).
   5. After a merge, at most one claim per `(scope, epoch)` is effective.
   6. A revoked office's post-frontier entries are never applied.
   7. A forked office's entries from its fork on, on any branch, are never applied.

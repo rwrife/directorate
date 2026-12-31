@@ -7,6 +7,7 @@ import {
   type SignedEvent,
 } from '@directorate/shared';
 import { describe, expect, it } from 'vitest';
+import { apartHeadroom, budgetHeadroom, periodOf, scopesOf, spentIn } from './budgets.js';
 import { type CompanyModel, companyModelRunner } from './company-model.js';
 import {
   conflictNoticesFor,
@@ -612,5 +613,207 @@ describe('mesh convergence (simulated)', () => {
     expect(await meshViolations(broken)).toEqual([
       `office-1: test.noted ${stolen?.id.slice(0, 12)} from ${lost.keys.officeId.slice(0, 12)} took effect after its office was revoked`,
     ]);
+  });
+});
+
+describe('spending while apart (simulated)', () => {
+  /** Agents by the office they work from: weights 1, 2 and 3 in the company, 0, 1 and 2 in #eng. */
+  const STAFF: [office: number, department: string | null][] = [
+    [0, null],
+    [1, null],
+    [1, 'eng'],
+    [2, 'eng'],
+    [2, 'eng'],
+    [2, null],
+  ];
+  const agentId = (i: number) => `agt_01ARYZ6S41TSV4RRFFQ69G5SB${i}`;
+  const CAPS = { company: 3000, 'department:eng': 1500 };
+  const PAUSE_AT = 0.9;
+  /** The least headroom worth waking for, as `context_tokens` is. */
+  const CONTEXT = 20;
+  /** Ways to split the offices, three apart most often. */
+  const SIDES: number[][][] = [
+    [[0], [1, 2]],
+    [[0, 1], [2]],
+    [[0, 2], [1]],
+    [[0], [1], [2]],
+    [[0], [1], [2]],
+  ];
+
+  let spends = 0;
+  let spentApart = 0;
+  let heldByShares = 0;
+  let clippedByShares = 0;
+
+  async function staffed(seed: number): Promise<SimulatedNetwork> {
+    const network = await SimulatedNetwork.create({ offices: 3, seed });
+    await network.append(0, {
+      type: EVENT_TYPES.departmentConfigLoaded,
+      actor: 'board',
+      payload: { department: 'eng', name: 'Eng', head: 'eng-head', sponsor: 'director-1' },
+    });
+    await network.append(
+      0,
+      STAFF.map(([office, department], i) => ({
+        type: EVENT_TYPES.agentHired,
+        actor: 'board',
+        subject: agentId(i),
+        payload: {
+          agent: agentId(i),
+          handle: `agent-${i}`,
+          name: `Agent ${i}`,
+          role: department ? 'engineer' : 'director',
+          tier: department ? 3 : 1,
+          department,
+          reportsTo: 'board',
+          homeOffice: network.office(office).keys.officeId,
+          source: 'template',
+        },
+      })),
+    );
+    await network.append(0, [
+      {
+        type: EVENT_TYPES.budgetSet,
+        actor: 'board',
+        payload: {
+          scope: 'company',
+          tokens: CAPS.company,
+          warnAt: 0.8,
+          pauseAt: PAUSE_AT,
+          approval: null,
+        },
+      },
+      {
+        type: EVENT_TYPES.budgetSet,
+        actor: 'board',
+        payload: {
+          scope: 'department:eng',
+          tokens: CAPS['department:eng'],
+          warnAt: null,
+          pauseAt: null,
+          approval: null,
+        },
+      },
+    ]);
+    await network.syncAll();
+    return network;
+  }
+
+  /**
+   * One of an office's agents wakes if its budgets, and its share of them while other offices are
+   * out of reach, leave room, and spends at most what they leave, as the scheduler allows.
+   */
+  async function spend(network: SimulatedNetwork, index: number, wake: number): Promise<void> {
+    const office = network.office(index);
+    const state = office.runner.state;
+    const mine = STAFF.flatMap(([at], i) => (at === index ? [agentId(i)] : []));
+    const agent = mine[Math.floor(network.random() * mine.length)] as string;
+    const scopes = scopesOf(state.org, agent, null);
+    const now = office.clock.now();
+    const view = {
+      inTouch: (id: string) =>
+        network.offices.some((o) => o.keys.officeId === id && network.canReach(index, o.index)),
+      forked: () => false,
+    };
+    const everywhere = budgetHeadroom(state.governance.budget, scopes, now) ?? Infinity;
+    const share = apartHeadroom(state, office.keys.officeId, scopes, now, view) ?? Infinity;
+    if (share < CONTEXT && everywhere >= CONTEXT) heldByShares++;
+    const left = Math.min(everywhere, share);
+    if (left < CONTEXT) return;
+    if (share < Math.min(everywhere, 150)) clippedByShares++;
+    const tokens = 1 + Math.floor(network.random() * Math.min(left, 150));
+    const id = `wak_${String(wake).padStart(26, '0')}`;
+    await network.append(index, [
+      {
+        type: EVENT_TYPES.agentWoke,
+        actor: agent as Actor,
+        payload: { wake: id, trigger: { kind: 'manual', message: null } },
+      },
+      {
+        type: EVENT_TYPES.modelCalled,
+        actor: agent as Actor,
+        payload: {
+          wake: id,
+          model: 'mock/scripted',
+          inputTokens: tokens - 1,
+          outputTokens: 1,
+          latencyMs: 1,
+          stopReason: 'end',
+        },
+      },
+      {
+        type: EVENT_TYPES.agentSlept,
+        actor: agent as Actor,
+        payload: {
+          wake: id,
+          outcome: 'completed',
+          modelCalls: 1,
+          inputTokens: tokens - 1,
+          outputTokens: 1,
+          read: [],
+          error: null,
+        },
+      },
+    ]);
+    spends++;
+    if (network.offices.some((o) => !network.canReach(index, o.index))) spentApart += tokens;
+  }
+
+  /** What every office spent in each capped scope stays within its pause point. */
+  function expectWithinCaps(network: SimulatedNetwork): void {
+    const { budget } = network.office(0).runner.state.governance;
+    const now = network.office(0).clock.now();
+    for (const [scope, cap] of Object.entries(CAPS)) {
+      expect(spentIn(budget, scope, periodOf(scope, now))).toBeLessThanOrEqual(
+        Math.floor(cap * PAUSE_AT),
+      );
+    }
+  }
+
+  it.each(Array.from({ length: 12 }, (_, i) => i + 1))(
+    'seed %i: offices that separate holding the same entries spend no more than was left between them',
+    async (seed) => {
+      const network = await staffed(seed);
+      const random = network.random;
+      let wake = 0;
+      for (let step = 0; step < 150; step++) {
+        const roll = random();
+        // The first office, with the least weight, spends most, so it often spends more than its
+        // share before the offices separate.
+        const index = random() < 0.5 ? 0 : 1 + Math.floor(random() * 2);
+        network.office(index).clock.advance(Math.floor(random() * 1000));
+        if (roll < 0.75) {
+          await spend(network, index, wake++);
+          // Offices in touch see each other's spend at once.
+          await network.syncAll();
+        } else {
+          network.heal();
+          await network.syncAll();
+          expectWithinCaps(network);
+          const sides = SIDES[Math.floor(random() * (SIDES.length + 1))];
+          if (sides) network.partition(...sides);
+        }
+      }
+      network.heal();
+      await network.syncAll();
+      await expectConverged(network);
+      expectWithinCaps(network);
+      // Back in touch, the company-wide check is the whole rule again.
+      for (const office of network.offices) {
+        const everyone = { inTouch: () => true, forked: () => false };
+        const scopes = ['company', 'department:eng'];
+        const now = office.clock.now();
+        expect(
+          apartHeadroom(office.runner.state, office.keys.officeId, scopes, now, everyone),
+        ).toBeNull();
+      }
+    },
+  );
+
+  it('exercised spending apart, held back and clipped by shares', () => {
+    expect(spends).toBeGreaterThan(0);
+    expect(spentApart).toBeGreaterThan(0);
+    expect(heldByShares).toBeGreaterThan(0);
+    expect(clippedByShares).toBeGreaterThan(0);
   });
 });
