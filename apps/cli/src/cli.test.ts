@@ -531,7 +531,8 @@ describe('company commands', () => {
     });
     expect(await cli(['board', 'floor', 'acme', 'next'])).toMatchObject({ code: 2 });
     const synced = await cli(['office', 'sync', 'acme', '--json']);
-    expect(JSON.parse(synced.stdout)).toMatchObject({ listening: null });
+    expect(JSON.parse(synced.stdout)).toMatchObject({ listening: null, relay: null });
+    expect(list.stdout).not.toContain('relay');
     expect(await cli(['office', 'list', 'nope'])).toMatchObject({ code: 1 });
     // Pairing needs the mesh listener, which this daemon does not run.
     expect(await cli(['office', 'invite', 'acme'])).toMatchObject({
@@ -695,6 +696,7 @@ describe('company commands', () => {
           away: true,
         },
       ],
+      relay: null,
       deferred: 0,
       conflicts: { open: 0, waitingForBoard: 0 },
       definitionProblem: null,
@@ -770,6 +772,7 @@ describe('company commands', () => {
         { ...office, id: 'ofc_a', name: 'Desk', self: true },
         { ...office, id: 'ofc_b', name: 'Laptop', self: false, away: true },
       ],
+      relay: null,
       deferred: 0,
       conflicts: { open: 0, waitingForBoard: 0 },
       definitionProblem: null,
@@ -818,6 +821,90 @@ describe('company commands', () => {
     );
     expect(alone).toContain(
       '  @cto: Laptop is away (reported 2026-01-02 03:04). Desk can host it.',
+    );
+    expect(alone).not.toContain('relay');
+  });
+
+  it('shows how it syncs through the relay, and what each office has there', () => {
+    const mesh = {
+      listening: null,
+      advertised: [],
+      syncSeconds: 30,
+      protocol: 4,
+      floor: 4,
+      readOnly: null,
+      awayMinutes: 60,
+      fallbackMinutes: 30,
+      overseer: null,
+      isolated: true,
+      stranded: [],
+      offices: [],
+      deferred: 0,
+      conflicts: { open: 0, waitingForBoard: 0 },
+      definitionProblem: null,
+    };
+    const relay = {
+      url: 'git@github.com:me/acme-relay.git',
+      lastSynced: '2026-01-02T03:04:00.000Z',
+      lastAttempt: '2026-01-02T03:04:00.000Z',
+      lastError: null,
+      nextAttempt: '2026-01-02T03:04:30.000Z',
+      failures: 0,
+      took: 12,
+      pushed: 40,
+      lastRound: { took: 1, pushed: 3 },
+      skipped: 0,
+      suspect: 0,
+      offices: [
+        {
+          id: 'ofc_a',
+          name: 'Desk',
+          self: true,
+          bundles: 4,
+          newest: '2026-01-02T03:04:00.000Z',
+          stateAt: '2026-01-02T03:04:00.000Z',
+        },
+        { id: 'ofc_b', name: 'Laptop', self: false, bundles: 2, newest: null, stateAt: null },
+      ],
+    };
+    const lines = meshLines({ ...mesh, relay });
+    expect(lines).toContain(
+      'Syncs through the relay at git@github.com:me/acme-relay.git, last at 2026-01-02 03:04; its last round took 1 entry and pushed 3 entries',
+    );
+    expect(lines).toMatch(/^ON THE RELAY\s+BUNDLES\s+NEWEST BUNDLE\s+STATE WRITTEN$/m);
+    expect(lines).toMatch(/^Desk \(this office\)\s+4\s+2026-01-02 03:04\s+2026-01-02 03:04$/m);
+    expect(lines).toMatch(/^Laptop\s+2\s+-\s+-$/m);
+    expect(lines).not.toContain('skipped');
+
+    const failing = meshLines({
+      ...mesh,
+      relay: {
+        ...relay,
+        lastError: 'fatal: Could not read from remote repository.',
+        failures: 3,
+        nextAttempt: '2026-01-02T03:10:00.000Z',
+        skipped: 2,
+        suspect: 1,
+        offices: [],
+      },
+    });
+    expect(failing).toContain(
+      [
+        'Cannot sync through the relay at git@github.com:me/acme-relay.git: fatal: Could not read from remote repository.',
+        '  3 rounds failed in a row; last synced at 2026-01-02 03:04, trying again at 2026-01-02 03:10',
+        "2 files on the relay were skipped, 1 of them as maybe forged or tampered with; the daemon's log says which.",
+      ].join('\n'),
+    );
+    expect(failing).not.toContain('ON THE RELAY');
+    const fresh = meshLines({
+      ...mesh,
+      relay: { ...relay, lastSynced: null, lastRound: null, skipped: 1, offices: [] },
+    });
+    expect(fresh).toContain(
+      [
+        'Syncs through the relay at git@github.com:me/acme-relay.git; it has not synced yet',
+        "1 file on the relay was skipped; the daemon's log says why.",
+      ].join('\n'),
     );
   });
 });

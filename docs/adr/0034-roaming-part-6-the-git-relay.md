@@ -62,6 +62,8 @@ The relay keeps everything ever pushed, so a revoked office that still has the r
 - `office sync` syncs with the relay too, and says what it took and pushed.
 - `GET /v1/companies/:slug/mesh` carries the same as `MeshView.relay`.
 
+As built (#153): `MeshView.relay` is null without a relay. Otherwise it carries the URL, when a round last synced and last tried, the last error, rounds failed in a row and when the next is due, the entries taken and pushed since the daemon started and by the last round that worked, and the files skipped for good since then, with how many may be forged or tampered with (the daemon's log names them). For each office with files on the relay it gives the office's name, how many bundles it has there, when it made the newest, and when it last wrote its state, if that is sealed to this office. `office list` and `office sync` print a line on how syncing through the relay goes, or why it fails and when it tries again, then a table of each office's bundles.
+
 ### Testing
 
 - **Unit tests** cover sealing and opening, including a file not sealed to the reader, a forged signature, an office that is not enrolled, and a revoked office left off later bundles. They also cover what a round pushes for frontiers, forks and offices with no state file.

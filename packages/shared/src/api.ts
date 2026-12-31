@@ -357,10 +357,51 @@ export interface MeshView {
   /** Agents that cannot work where they are, by agent id. */
   stranded: StrandedAgentView[];
   offices: MeshOfficeView[];
+  /** The company's git relay (ADR-0034), as this office syncs through it; null without one. */
+  relay: MeshRelayView | null;
   /** Entries from other offices that wait for an earlier entry to arrive. */
   deferred: number;
   conflicts: ConflictCounts;
   definitionProblem: string | null;
+}
+
+/** How this office syncs a company through its git relay (ADR-0034). */
+export interface MeshRelayView {
+  /** Where the relay is, as `mesh.relays` names it. */
+  url: string;
+  /** When a round last fetched it and pushed what it had to. */
+  lastSynced: string | null;
+  lastAttempt: string | null;
+  lastError: string | null;
+  nextAttempt: string | null;
+  /** Rounds that failed in a row. */
+  failures: number;
+  /** Entries taken from it and pushed to it since the daemon started. */
+  took: number;
+  pushed: number;
+  /** Entries taken and pushed by the last round that worked; null before one has. */
+  lastRound: { took: number; pushed: number } | null;
+  /**
+   * Files on it skipped for good since the daemon started, other than those not sealed to this
+   * office, and how many of them may be forged or tampered with; the daemon's log says which.
+   */
+  skipped: number;
+  suspect: number;
+  /** Each office with files on it, as of the last round. */
+  offices: MeshRelayOfficeView[];
+}
+
+export interface MeshRelayOfficeView {
+  id: string;
+  /** Its name, or its id if this office has not heard of it. */
+  name: string;
+  self: boolean;
+  /** Bundles of entries it has pushed. */
+  bundles: number;
+  /** When it made its newest bundle. */
+  newest: string | null;
+  /** When it last wrote its state, if that is sealed to this office. */
+  stateAt: string | null;
 }
 
 /** An agent that cannot work where it is (ADR-0031). */

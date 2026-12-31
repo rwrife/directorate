@@ -186,7 +186,7 @@ Builds the [mesh](MESH.md) on the Phase 1 foundations, in parts, each with its o
 1. ✅ Design: ADR-0034 (#150).
 2. ✅ Sealed bundles and relay rounds in `core`, with an in-memory relay in the simulator (#151).
 3. ✅ The git relay in the daemon: `mesh.relays`, fetch and push, rounds alongside direct syncs, `office sync` (#152).
-4. Views: `office list` and the API.
+4. ✅ Views: `office list` and the API (#153).
 5. Tests across offices: a desk and a laptop that never connect directly converging through a bare repository in CI.
 
 Later parts: repair (settled history, checkpoints, contributions, and placing tasks with execution leases once they run in workspaces); reach and views (LAN discovery, compacting the relay, the mesh views).

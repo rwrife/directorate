@@ -124,6 +124,14 @@ export interface RelayStatus {
   /** Entries taken from it and pushed to it since the daemon started. */
   readonly took: number;
   readonly pushed: number;
+  /** Entries taken and pushed by the last round that worked; null before one has. */
+  readonly lastRound: { readonly took: number; readonly pushed: number } | null;
+  /**
+   * Files on it skipped for good since the daemon started, other than those not sealed to this
+   * office, and how many of them may be forged or tampered with.
+   */
+  readonly skipped: number;
+  readonly suspect: number;
   /** Each office's files on it, as of the last round. */
   readonly offices: readonly RelayOfficeFiles[];
 }
@@ -136,6 +144,9 @@ interface RelayLink {
   nextAt: number;
   took: number;
   pushed: number;
+  lastRound: { took: number; pushed: number } | null;
+  skipped: number;
+  suspect: number;
   offices: RelayOfficeFiles[];
 }
 
@@ -221,6 +232,9 @@ export class MeshSync {
           nextAt: options.clock.now(),
           took: 0,
           pushed: 0,
+          lastRound: null,
+          skipped: 0,
+          suspect: 0,
           offices: [],
         }
       : null;
@@ -308,6 +322,9 @@ export class MeshSync {
       nextAttempt: relay.nextAt,
       took: relay.took,
       pushed: relay.pushed,
+      lastRound: relay.lastRound,
+      skipped: relay.skipped,
+      suspect: relay.suspect,
       offices: relay.offices,
     };
   }
@@ -491,6 +508,9 @@ export class MeshSync {
       link.lastSynced = now;
       link.took += report.took.accepted;
       link.pushed += report.pushed.entries;
+      link.lastRound = { took: report.took.accepted, pushed: report.pushed.entries };
+      link.skipped += report.skipped.length;
+      link.suspect += report.skipped.filter((skipped) => skipped.security).length;
       link.offices = report.offices;
       link.nextAt = now + syncSeconds * 1000;
       if (this.#changedAt > started) {
