@@ -381,6 +381,9 @@ export interface MeshRelayView {
   pushed: number;
   /** Entries taken and pushed by the last round that worked; null before one has. */
   lastRound: { took: number; pushed: number } | null;
+  /** Bundles dropped from this office's ref since the daemon started, and when it last did (ADR-0035). */
+  dropped: number;
+  lastCompacted: string | null;
   /**
    * Files on it skipped for good since the daemon started, other than those not sealed to this
    * office, and how many of them may be forged or tampered with; the daemon's log says which.

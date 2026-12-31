@@ -52,12 +52,16 @@ As built (#156): `runRelayRound` takes `compactAt` (16 by default, `RELAY_COMPAC
 
 `office list` and `MeshView.relay` show how many bundles this office has dropped since the daemon started and when it last compacted. Each office's bundle count already shows what is left.
 
+As built (#157): `MeshView.relay` has `dropped` and `lastCompacted`, and `office list` adds "Dropped N bundles every office had taken from this office's ref, last at …" once it has. The daemon logs each compaction at debug level. A test-only daemon option, `relayCompactAt`, lowers the threshold.
+
 ### Testing
 
 - **Unit tests** cover which bundles can be dropped: when every office's state covers them; when one office's state is behind, missing, or assumed but not written; when a bundle holds a forked office's entries; and bundles pushed by another device. They also cover the threshold, and other offices forgetting the names they had taken.
 - **The simulator** compacts at a low threshold in "the git relay (simulated)". Offices that come back after a long time away, with their bundles compacted meanwhile, still converge, with the usual invariants.
 - **Store tests** cover a compacting push that drops files, one refused because another device pushed, and old commits no longer reachable from the ref.
 - **Daemon tests**: a desk and a laptop that only share a bare relay sync for many rounds. The desk's ref ends with few bundles and nothing that the laptop lacks is lost.
+
+As built (#156, #157): the unit tests above, with a restored device taking back the entries its office wrote after compaction; the store tests in `relay-git.test.ts`; and "compact their refs as they go" in `offices.test.ts`. There, a desk and a laptop with their direct links cut and a threshold of 3 exchange six messages through a bare relay. The desk drops at least three bundles and its ref holds fewer commits and bundles than it pushed, then the laptop's next message still reaches the desk and both hold the same entries.
 
 ### Phase 7, part 7 plan
 

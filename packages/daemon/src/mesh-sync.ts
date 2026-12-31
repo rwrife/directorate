@@ -110,6 +110,8 @@ export interface MeshRelay {
   /** Keeps the memory, after every round. */
   readonly save: (memory: RelayMemory) => Promise<void>;
   readonly box: BoxKeys;
+  /** Bundles it can drop from its ref before it compacts it; 16 by default (ADR-0035). */
+  readonly compactAt?: number | undefined;
 }
 
 /** How syncing through the relay is going, as this office has seen it. */
@@ -126,6 +128,9 @@ export interface RelayStatus {
   readonly pushed: number;
   /** Entries taken and pushed by the last round that worked; null before one has. */
   readonly lastRound: { readonly took: number; readonly pushed: number } | null;
+  /** Bundles dropped from this office's ref since the daemon started, and when it last did. */
+  readonly dropped: number;
+  readonly lastCompacted: number | null;
   /**
    * Files on it skipped for good since the daemon started, other than those not sealed to this
    * office, and how many of them may be forged or tampered with.
@@ -145,6 +150,8 @@ interface RelayLink {
   took: number;
   pushed: number;
   lastRound: { took: number; pushed: number } | null;
+  dropped: number;
+  lastCompacted: number | null;
   skipped: number;
   suspect: number;
   offices: RelayOfficeFiles[];
@@ -233,6 +240,8 @@ export class MeshSync {
           took: 0,
           pushed: 0,
           lastRound: null,
+          dropped: 0,
+          lastCompacted: null,
           skipped: 0,
           suspect: 0,
           offices: [],
@@ -323,6 +332,8 @@ export class MeshSync {
       took: relay.took,
       pushed: relay.pushed,
       lastRound: relay.lastRound,
+      dropped: relay.dropped,
+      lastCompacted: relay.lastCompacted,
       skipped: relay.skipped,
       suspect: relay.suspect,
       offices: relay.offices,
@@ -500,6 +511,7 @@ export class MeshSync {
         idle: company.idle,
         boxKeys: this.#boxKeys,
         now: started,
+        ...(relay.compactAt === undefined ? {} : { compactAt: relay.compactAt }),
       });
       const now = clock.now();
       if (link.failures > 0) logger.info('Reached the relay again', { slug: company.slug });
@@ -509,6 +521,15 @@ export class MeshSync {
       link.took += report.took.accepted;
       link.pushed += report.pushed.entries;
       link.lastRound = { took: report.took.accepted, pushed: report.pushed.entries };
+      if (report.pushed.dropped > 0) {
+        link.dropped += report.pushed.dropped;
+        link.lastCompacted = now;
+        logger.debug("Compacted this office's ref on the relay", {
+          slug: company.slug,
+          dropped: report.pushed.dropped,
+          repacked: report.pushed.repacked,
+        });
+      }
       link.skipped += report.skipped.length;
       link.suspect += report.skipped.filter((skipped) => skipped.security).length;
       link.offices = report.offices;

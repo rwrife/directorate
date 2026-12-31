@@ -113,8 +113,9 @@ interface Office {
   readonly agents: boolean;
   /** The protocol it speaks in the ledger, if not the current one: an upgraded or older release. */
   protocol: number | undefined;
-  /** The git relay it syncs through, if any (ADR-0034). */
+  /** The git relay it syncs through, if any (ADR-0034), and when it compacts its ref (ADR-0035). */
   relay?: string | undefined;
+  compactAt?: number | undefined;
   daemon: RunningDaemon;
 }
 
@@ -146,6 +147,7 @@ async function launch(office: Omit<Office, 'daemon'>): Promise<RunningDaemon> {
     agents: office.agents,
     clock,
     ...(office.protocol ? { protocol: office.protocol } : {}),
+    ...(office.compactAt ? { relayCompactAt: office.compactAt } : {}),
     // A long interval: rounds run after changes, and when a test syncs.
     mesh: {
       listen: '127.0.0.1:0',
@@ -161,7 +163,7 @@ async function launch(office: Omit<Office, 'daemon'>): Promise<RunningDaemon> {
 
 async function open(
   name: string,
-  options: { agents?: boolean; relay?: string } = {},
+  options: { agents?: boolean; relay?: string; compactAt?: number } = {},
 ): Promise<Office> {
   const link = await new Link().open();
   const home = join(root, name.toLowerCase());
@@ -172,6 +174,7 @@ async function open(
     agents: !!options.agents,
     protocol: undefined,
     relay: options.relay,
+    compactAt: options.compactAt,
   };
   const opened: Office = { ...office, daemon: await launch(office) };
   offices.push(opened);
@@ -1647,5 +1650,43 @@ describe('offices with a git relay', () => {
     expect(await bodies(desk)).toEqual(['After the backup', 'After the restore']);
     expect(await company(desk).ledger.forks()).toEqual(new Map());
     expect(company(desk).runner.state.rejected).toEqual([]);
+  });
+
+  it('compact their refs as they go, and still give each other everything', {
+    timeout: 180_000,
+  }, async () => {
+    const relay = await bareRelay();
+    const desk = await open('Desk', { relay, compactAt: 3 });
+    const laptop = await open('Laptop', { relay, compactAt: 3 });
+    await api(desk, '/companies', { name: 'Acme' });
+    await pair(desk, laptop);
+    await converge([desk, laptop]);
+    desk.link.cut();
+    laptop.link.cut();
+    const said: string[] = [];
+    for (let n = 0; n < 6; n++) {
+      said.push(`Note ${n}`);
+      await post(desk, '#company', `Note ${n}`);
+      await relayRounds([desk, laptop], 1);
+    }
+    await relayRounds([desk, laptop]);
+    expect(await bodies(laptop)).toEqual(said);
+
+    const view = (await sync(desk)).relay;
+    expect(view?.dropped).toBeGreaterThanOrEqual(3);
+    expect(view?.lastCompacted).not.toBeNull();
+    expect(view?.offices.find((o) => o.self)?.bundles).toBeLessThan(6);
+    const ref = `refs/directorate/${company(desk).id}/${desk.daemon.office.keys.officeId}`;
+    const commits = await git('git', ['--git-dir', relay, 'rev-list', '--count', ref]);
+    expect(Number(commits.stdout)).toBeLessThan(6);
+
+    // What either writes after still reaches the other.
+    await post(laptop, '#company', 'Still here');
+    await relayRounds([laptop, desk]);
+    expect(await bodies(desk)).toEqual([...said, 'Still here']);
+    expect(await entries(desk)).toEqual(await entries(laptop));
+    for (const office of [desk, laptop]) {
+      expect(company(office).runner.state.rejected).toEqual([]);
+    }
   });
 });

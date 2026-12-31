@@ -1011,6 +1011,11 @@ function relayLines(relay: MeshRelayView): string[] {
   } else {
     lines.push(`Syncs through the relay at ${relay.url}; it has not synced yet`);
   }
+  if (relay.dropped > 0 && relay.lastCompacted) {
+    lines.push(
+      `Dropped ${count(relay.dropped, 'bundle')} every office had taken from this office's ref, last at ${minute(relay.lastCompacted)}`,
+    );
+  }
   if (relay.suspect > 0) {
     lines.push(
       `${count(relay.skipped, 'file')} on the relay ${relay.skipped === 1 ? 'was' : 'were'} skipped, ${relay.suspect} of them as maybe forged or tampered with; the daemon's log says which.`,
