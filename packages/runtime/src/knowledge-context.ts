@@ -1,5 +1,6 @@
 import {
   type CompanyModel,
+  type KnowledgeNotice,
   type KnowledgeSearch,
   type MessageRecord,
   snippetOf,
@@ -15,8 +16,8 @@ export const CONTEXT_CHARS = 1500;
 
 /**
  * What the knowledge base holds about what woke an agent (ADR-0026): the best results it may read
- * for the triggering message or work item, leaving out that item, the items above it and the
- * messages the context shows anyway. A manual wake has nothing to search for.
+ * for the triggering message, work item or question, leaving out that item, the items above it and
+ * the messages the context shows anyway. A manual wake has nothing to search for.
  */
 export function wakeKnowledge(
   search: KnowledgeSearch,
@@ -25,10 +26,16 @@ export function wakeKnowledge(
     readonly viewer: Actor;
     readonly trigger: MessageRecord | null;
     readonly notice: WorkNotice | null;
+    readonly knowledge?: KnowledgeNotice | null;
     readonly inbox: readonly MessageRecord[];
   },
 ): KnowledgeExcerpt[] {
-  const { query, items } = triggerQuery(model, input.trigger, input.notice);
+  const { query, items } = triggerQuery(
+    model,
+    input.trigger,
+    input.notice,
+    input.knowledge ?? null,
+  );
   const text = query.trim().slice(0, SEARCH_QUERY_MAX);
   if (!text) return [];
   const exclude = new Set([...items, ...input.inbox.map((m) => m.id)]);
@@ -53,8 +60,16 @@ function triggerQuery(
   model: CompanyModel,
   trigger: MessageRecord | null,
   notice: WorkNotice | null,
+  knowledge: KnowledgeNotice | null,
 ): { query: string; items: string[] } {
   if (trigger) return { query: trigger.body, items: [trigger.id] };
+  const question = knowledge ? model.knowledge.questions[knowledge.item] : undefined;
+  if (question) {
+    return {
+      query: question.body,
+      items: [question.id, ...(question.inReplyTo ? [question.inReplyTo] : [])],
+    };
+  }
   if (!notice) return { query: '', items: [] };
   const { goals, initiatives, tasks } = model.work;
   const task = tasks[notice.item];

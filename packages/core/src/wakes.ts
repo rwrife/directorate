@@ -24,6 +24,8 @@ export interface ActiveWake {
   readonly message: string | null;
   /** The work entry that woke the agent, for a work wake. */
   readonly entry: string | null;
+  /** The question, candidate, page or goal that woke the agent, for a knowledge wake. */
+  readonly item: string | null;
   /** The `agent.woke` entry. */
   readonly startedBy: string;
   readonly startedAt: number;
@@ -91,6 +93,7 @@ export function applyWakeEvent(state: WakeState, org: OrgState, event: SignedEve
       trigger: parsed.value.trigger.kind,
       message: parsed.value.trigger.message,
       entry: parsed.value.trigger.entry ?? null,
+      item: parsed.value.trigger.item ?? null,
       startedBy: event.id,
       startedAt: event.ts,
       office: event.office,

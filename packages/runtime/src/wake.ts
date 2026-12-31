@@ -6,6 +6,7 @@ import {
   type CompanyModel,
   estimateRequestTokens,
   inboxOf,
+  type KnowledgeNotice,
   KnowledgeSearch,
   type Ledger,
   MemoryTextIndex,
@@ -42,10 +43,12 @@ import { offeredTools, toolNamed } from './tools.js';
 
 export interface WakeTrigger {
   readonly kind: WakeTriggerKind;
-  /** The message that woke the agent; null for manual and work wakes. */
+  /** The message that woke the agent; null for manual, work and knowledge wakes. */
   readonly message: string | null;
   /** The work entry that woke the agent, for a work wake (ADR-0025). */
   readonly entry?: string | null;
+  /** The question, candidate, page or goal that woke the agent, for a knowledge wake (ADR-0026). */
+  readonly item?: string | null;
 }
 
 export interface WakeOptions {
@@ -87,6 +90,8 @@ export type WakeResult =
       readonly read: readonly string[];
       /** Work notices the agent saw, now cleared. */
       readonly work: readonly string[];
+      /** Knowledge items the agent saw, their notices now cleared. */
+      readonly knowledge: readonly string[];
       /** Messages the agent posted. */
       readonly posted: readonly string[];
       readonly events: readonly SignedEvent[];
@@ -116,11 +121,19 @@ export async function runWake(options: WakeOptions): Promise<WakeResult> {
     notice = pending.find((n) => n.entry === options.trigger.entry) ?? pending[0] ?? null;
     if (!notice) return skipped('The work was already seen');
   }
-  // A work wake is threaded with the entry that created its item.
+  let knowledge: KnowledgeNotice | null = null;
+  if (options.trigger.kind === 'knowledge') {
+    const pending = model.knowledge.notices[agent.id] ?? [];
+    knowledge = pending.find((n) => n.item === options.trigger.item) ?? pending[0] ?? null;
+    if (!knowledge) return skipped('The question was already seen');
+  }
+  // A work or knowledge wake is threaded with the entry that created its item.
   const work = model.work;
   const item = notice
     ? (work.goals[notice.item] ?? work.initiatives[notice.item] ?? work.tasks[notice.item])
-    : undefined;
+    : knowledge
+      ? model.knowledge.questions[knowledge.item]
+      : undefined;
 
   const ids = options.ids ?? {
     now: () => options.clock.now(),
@@ -133,6 +146,7 @@ export async function runWake(options: WakeOptions): Promise<WakeResult> {
   return new Wake(options, agent, {
     trigger: triggerMessage ?? null,
     notice,
+    knowledge,
     wake,
     correlationId,
     ids,
@@ -149,6 +163,7 @@ class Wake {
   readonly #actor: Actor;
   readonly #trigger: MessageRecord | null;
   readonly #notice: WorkNotice | null;
+  readonly #knowledge: KnowledgeNotice | null;
   readonly #wake: string;
   readonly #correlationId: string;
   readonly #ids: IdSource;
@@ -167,6 +182,7 @@ class Wake {
     run: {
       trigger: MessageRecord | null;
       notice: WorkNotice | null;
+      knowledge: KnowledgeNotice | null;
       wake: string;
       correlationId: string;
       ids: IdSource;
@@ -177,6 +193,7 @@ class Wake {
     this.#actor = agent.id as Actor;
     this.#trigger = run.trigger;
     this.#notice = run.notice;
+    this.#knowledge = run.knowledge;
     this.#wake = run.wake;
     this.#correlationId = run.correlationId;
     this.#ids = run.ids;
@@ -197,26 +214,30 @@ class Wake {
   async #run(): Promise<WakeResult> {
     const { trigger } = this.#options;
     const notice = this.#notice;
+    const lead = this.#knowledge;
     [this.#woke] = await this.#append({
       type: EVENT_TYPES.agentWoke,
       payload: {
         wake: this.#wake,
         trigger: notice
           ? { kind: 'work', message: null, entry: notice.entry }
-          : { kind: trigger.kind, message: trigger.message },
+          : lead
+            ? { kind: 'knowledge', message: null, item: lead.item }
+            : { kind: trigger.kind, message: trigger.message },
       },
-      causationId: notice?.entry ?? trigger.message,
+      causationId: notice?.entry ?? lead?.entry ?? trigger.message,
     });
     const started = this.#options.clock.now();
     const model = await this.#options.state();
     const tools = offeredTools(this.#agent.tools);
     const inbox = inboxOf(model.org, model.messaging, this.#agent.id);
-    let knowledge: KnowledgeExcerpt[] = [];
+    let excerpts: KnowledgeExcerpt[] = [];
     try {
-      knowledge = wakeKnowledge(this.#search, model, {
+      excerpts = wakeKnowledge(this.#search, model, {
         viewer: this.#actor,
         trigger: this.#trigger,
         notice,
+        knowledge: lead,
         inbox,
       });
     } catch {
@@ -226,9 +247,9 @@ class Wake {
       model,
       definition: this.#options.definition,
       agent: this.#agent,
-      trigger: { kind: trigger.kind, message: this.#trigger, notice },
+      trigger: { kind: trigger.kind, message: this.#trigger, notice, knowledge: lead },
       inbox,
-      knowledge,
+      knowledge: excerpts,
       tools,
       budget: this.#options.limits.contextTokens,
     });
@@ -327,6 +348,7 @@ class Wake {
     // A failed wake marks nothing read or seen, so it is all shown next time.
     const read = outcome === 'failed' ? [] : context.shown.slice(-WAKE_READ_MAX);
     const work = outcome === 'failed' ? [] : context.shownWork.slice(-WAKE_READ_MAX);
+    const knowledge = outcome === 'failed' ? [] : context.shownKnowledge.slice(-WAKE_READ_MAX);
     await this.#append({
       type: EVENT_TYPES.agentSlept,
       payload: {
@@ -338,6 +360,7 @@ class Wake {
         read,
         error,
         ...(work.length > 0 ? { work } : {}),
+        ...(knowledge.length > 0 ? { knowledge } : {}),
       },
     });
     return {
@@ -351,6 +374,7 @@ class Wake {
       outputTokens: this.#outputTokens,
       read,
       work,
+      knowledge,
       posted: this.#posted,
       events: this.#events,
     };
@@ -388,6 +412,7 @@ class Wake {
       causationId: this.#woke?.id ?? null,
       correlationId: this.#correlationId,
       search: this.#search,
+      question: this.#answering(),
     });
     if ('error' in plan) return failed(plan.error);
     const events = await this.#append(...plan.drafts);
@@ -404,6 +429,15 @@ class Wake {
       if (event.type === EVENT_TYPES.messagePosted) this.#posted.push(event.id);
     }
     return JSON.stringify({ ok: true, ...plan.reply(events, after) });
+  }
+
+  /** The open question the wake is about, if a question routed or passed on to the agent woke it. */
+  #answering(): string | null {
+    const lead = this.#knowledge;
+    if (!lead || (lead.reason !== 'question_asked' && lead.reason !== 'question_escalated')) {
+      return null;
+    }
+    return lead.item;
   }
 
   /** Appends wake entries as the agent, caused by the wake unless a draft says otherwise. */

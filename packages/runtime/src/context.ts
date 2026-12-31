@@ -5,6 +5,7 @@ import {
   curatorOf,
   departmentChannelsOf,
   estimateRequestTokens,
+  type KnowledgeNotice,
   type MessageRecord,
   type OrgIndexEntry,
   type SearchSource,
@@ -12,15 +13,16 @@ import {
   type WorkNotice,
 } from '@directorate/core';
 import { parseChannel, type WakeTriggerKind } from '@directorate/shared';
+import { type QuestionBriefs, questionBriefs, questionTrigger } from './question-context.js';
 import { type WorkBriefs, workBriefs, workTrigger } from './work-context.js';
 
 /**
  * Builds the two messages an agent starts each wake with (ADR-0023): a system message saying who
- * it is and how it works, and a user message with what woke it, its work (ADR-0025), what the
- * knowledge base holds about it (ADR-0026) and its unread inbox. Content is dropped to fit the
- * token budget: the knowledge base results first, then older inbox messages, then the work lists,
- * then the department standards, then the charter. Identity, rules and the trigger are always
- * kept.
+ * it is and how it works, and a user message with what woke it, its work (ADR-0025), its questions
+ * and answers and what the knowledge base holds about what woke it (ADR-0026), and its unread
+ * inbox. Content is dropped to fit the token budget: the knowledge base results first, then older
+ * inbox messages, then the question lists, then the work lists, then the department standards,
+ * then the charter. Identity, rules and the trigger are always kept.
  */
 
 /** Message ids are shown shortened; tools accept any unique prefix of 8 or more characters. */
@@ -35,6 +37,8 @@ export interface ContextInput {
     readonly message: MessageRecord | null;
     /** The work notice that woke the agent, for a work wake. */
     readonly notice?: WorkNotice | null;
+    /** The knowledge notice that woke the agent, for a knowledge wake. */
+    readonly knowledge?: KnowledgeNotice | null;
   };
   /** Unread messages, oldest first. */
   readonly inbox: readonly MessageRecord[];
@@ -51,6 +55,8 @@ export interface AssembledContext {
   readonly shown: readonly string[];
   /** Work notices shown, trigger included: the agent has now seen them. */
   readonly shownWork: readonly string[];
+  /** Knowledge items shown, trigger included: the agent has now seen them. */
+  readonly shownKnowledge: readonly string[];
   /** Unread messages left out to fit the budget. */
   readonly omitted: number;
   readonly dropped: readonly Droppable[];
@@ -66,13 +72,15 @@ export interface KnowledgeExcerpt {
   readonly text: string;
 }
 
-type Droppable = 'knowledge' | 'work' | 'standards' | 'charter';
+type Droppable = 'knowledge' | 'questions' | 'work' | 'standards' | 'charter';
 
 export function assembleContext(input: ContextInput): AssembledContext {
   const { trigger } = input;
   const notice = trigger.notice ?? null;
   const others = input.inbox.filter((m) => m.id !== trigger.message?.id);
+  const lead = trigger.notice ? null : (trigger.knowledge ?? null);
   const briefs = workBriefs(input.model, input.agent.id, notice);
+  const questions = questionBriefs(input.model, questionAgent(input), lead);
   const knowledge = input.knowledge ?? [];
   let start = 0;
   const dropped: Droppable[] = [];
@@ -82,6 +90,7 @@ export function assembleContext(input: ContextInput): AssembledContext {
     const user = userMessage(
       input,
       dropped.includes('work') ? null : briefs,
+      dropped.includes('questions') ? null : questions,
       dropped.includes('knowledge') ? [] : knowledge,
       shownOthers,
       start,
@@ -99,6 +108,10 @@ export function assembleContext(input: ContextInput): AssembledContext {
       if (start < others.length) {
         // Drop older messages in steps, so long inboxes do not cost one rebuild per message.
         start += Math.max(1, Math.ceil((others.length - start) / 8));
+        continue;
+      }
+      if (!dropped.includes('questions') && questions.text !== null) {
+        dropped.push('questions');
         continue;
       }
       if (!dropped.includes('work')) {
@@ -121,8 +134,16 @@ export function assembleContext(input: ContextInput): AssembledContext {
       ...(notice ? [notice.entry] : []),
       ...(dropped.includes('work') ? [] : briefs.shown),
     ];
-    return { messages, shown, shownWork, omitted: start, dropped, tokens };
+    const shownKnowledge = [
+      ...(lead ? [lead.item] : []),
+      ...(dropped.includes('questions') ? [] : questions.shown),
+    ];
+    return { messages, shown, shownWork, shownKnowledge, omitted: start, dropped, tokens };
   }
+}
+
+function questionAgent(input: ContextInput) {
+  return { id: input.agent.id, tools: input.tools.map((t) => t.name) };
 }
 
 function hasStandards(input: ContextInput): boolean {
@@ -206,10 +227,20 @@ function rules(input: ContextInput): string {
         : '- wiki.write proposes a page or a change to one; the curator reviews proposals and publishes them. Write down what others will need to know again.',
     );
   }
+  if (tools.includes('knowledge.ask')) {
+    knowledge.push(
+      '- When you need to know something the knowledge base does not answer, ask with knowledge.ask rather than a message: a question is tracked, passed on if nobody answers, and you are woken with the answer.',
+    );
+  }
+  if (tools.includes('knowledge.answer')) {
+    knowledge.push(
+      '- Answer the questions waiting for you with knowledge.answer when you can, citing refs. Answers become knowledge others can find.',
+    );
+  }
   return [
     '# How you work',
     '',
-    '- You are woken when someone sends you a direct message, mentions you, or gives you work (a goal, initiative, task, review or audit), or when the Board wakes you. Each wake is short: read what is new, act, then stop.',
+    '- You are woken when someone sends you a direct message, mentions you, gives you work (a goal, initiative, task, review or audit) or asks you a question, when your question is answered, or when the Board wakes you. Each wake is short: read what is new, act, then stop.',
     tools.length > 0
       ? `- Your tools: ${tools.join(', ')}. Act only through them; text you write outside a tool call is not seen by anyone.`
       : '- You have no tools yet, so you cannot act or reply. Note what you would do in one line.',
@@ -225,6 +256,7 @@ function rules(input: ContextInput): string {
 function userMessage(
   input: ContextInput,
   briefs: WorkBriefs | null,
+  questions: QuestionBriefs | null,
   knowledge: readonly KnowledgeExcerpt[],
   shown: readonly MessageRecord[],
   omitted: number,
@@ -243,6 +275,8 @@ function userMessage(
         trigger.notice,
       ),
     );
+  } else if (trigger.knowledge) {
+    lines.push(questionTrigger(input.model, questionAgent(input), trigger.knowledge));
   } else if (trigger.kind === 'manual' || !trigger.message) {
     lines.push('The Board woke you to check in. Review anything new and act if needed.');
   } else {
@@ -255,6 +289,7 @@ function userMessage(
   }
   lines.push('');
   if (briefs) lines.push(briefs.text, '');
+  if (questions?.text) lines.push(questions.text, '');
   if (knowledge.length > 0) lines.push(knowledgeSection(input, knowledge), '');
   if (shown.length === 0) {
     lines.push(

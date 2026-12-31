@@ -10,7 +10,7 @@ import {
   questionAudience,
 } from './knowledge.js';
 import type { OrgState } from './org.js';
-import { type TextIndex, words } from './text-index.js';
+import { bm25Scores, type TextIndex, words } from './text-index.js';
 import { type AuditRecord, actorName, type Cancellation } from './work.js';
 
 /** Where a search result comes from. */
@@ -31,8 +31,6 @@ export const SEARCH_LIMIT_DEFAULT = 10;
 export const SNIPPET_MAX = 200;
 
 const DAY_MS = 86_400_000;
-const BM25_K1 = 1.2;
-const BM25_B = 0.75;
 
 /** One searchable piece of knowledge. */
 export interface SearchDocument {
@@ -335,28 +333,10 @@ export class KnowledgeSearch {
     const { org } = model;
     const all = request.viewer === 'board' || request.viewer === curatorOf(org);
     const visible = new Set<string>();
-    let total = 0;
     for (const doc of this.#documents.values()) {
-      if (!all && !inAudience(org, doc.audience, request.viewer)) continue;
-      visible.add(doc.ref);
-      total += this.#index.length(doc.ref);
+      if (all || inAudience(org, doc.audience, request.viewer)) visible.add(doc.ref);
     }
-    if (visible.size === 0) return [];
-    const n = visible.size;
-    const average = total / n || 1;
-
-    const scores = new Map<string, number>();
-    for (const term of terms) {
-      const postings = [...this.#index.postings(term)].filter(([ref]) => visible.has(ref));
-      if (postings.length === 0) continue;
-      const idf = Math.log(1 + (n - postings.length + 0.5) / (postings.length + 0.5));
-      for (const [ref, tf] of postings) {
-        const length = this.#index.length(ref);
-        const score =
-          (idf * tf * (BM25_K1 + 1)) / (tf + BM25_K1 * (1 - BM25_B + (BM25_B * length) / average));
-        scores.set(ref, (scores.get(ref) ?? 0) + score);
-      }
-    }
+    const scores = bm25Scores(this.#index, terms, visible);
 
     const hits: SearchHit[] = [];
     for (const [ref, bm25] of scores) {

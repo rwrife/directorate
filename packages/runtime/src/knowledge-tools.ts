@@ -399,7 +399,7 @@ function read(reply: () => { readonly [key: string]: JsonValue }): ToolPlan {
 }
 
 /** Refuses the call if its entry would be rejected; otherwise plans to write it. */
-function checked(
+export function checked(
   run: ToolRun,
   draft: EventDraft,
   reply: Extract<ToolPlan, { drafts: unknown }>['reply'],

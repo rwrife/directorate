@@ -23,6 +23,11 @@ export interface ToolRun {
   readonly correlationId: string;
   /** The company's knowledge search (ADR-0026). */
   readonly search: KnowledgeSearch;
+  /**
+   * The open question the wake is about, when a question routed or passed on to the agent woke
+   * it: questions the agent asks are then asked while answering it.
+   */
+  readonly question?: string | null;
 }
 
 /** A refusal, or the entries to write and what to tell the model once they are written. */
