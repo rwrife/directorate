@@ -43,6 +43,11 @@ export type ToolPlan =
   | { readonly error: string }
   | {
       readonly drafts: readonly EventDraft[];
+      /**
+       * Tools the call would grant someone, such as a hire's: if any is not `routine` or not built
+       * yet, the CISO reviews the call first (ADR-0027).
+       */
+      readonly grants?: readonly string[];
       /** What the model is told, from the entries written and the company after them. */
       readonly reply: (
         events: readonly SignedEvent[],

@@ -9,7 +9,12 @@ import type { Tool } from './tool-types.js';
 import { WORK_TOOLS } from './work-tools.js';
 
 export { KNOWLEDGE_REJECT, WIKI_REVIEW } from './curation-tools.js';
-export { APPROVAL_REQUEST, BUDGET_MANAGE, POLICY_MANAGE } from './governance-tools.js';
+export {
+  APPROVAL_REQUEST,
+  APPROVAL_REVIEW,
+  BUDGET_MANAGE,
+  POLICY_MANAGE,
+} from './governance-tools.js';
 export { ORG_PROPOSE_HIRE } from './hiring-tools.js';
 export { KNOWLEDGE_SEARCH, WIKI_READ, WIKI_WRITE } from './knowledge-tools.js';
 export { MESSAGE_SEND } from './message-tool.js';
@@ -42,6 +47,14 @@ const byName = new Map(IMPLEMENTED_TOOLS.map((tool) => [tool.spec.name, tool]));
 /** An implemented tool by name. */
 export function toolNamed(name: string): Tool | undefined {
   return byName.get(name);
+}
+
+/**
+ * Of the tools a call would grant, those the CISO reviews (ADR-0027): any whose calls are not all
+ * `routine`, and any this version does not implement, since nobody can say yet what they will do.
+ */
+export function riskyGrants(tools: readonly string[]): string[] {
+  return tools.filter((name) => byName.get(name)?.actionClass !== undefined || !byName.has(name));
 }
 
 /** The tools offered to an agent, in its allowlist's order. */

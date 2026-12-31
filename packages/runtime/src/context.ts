@@ -303,6 +303,11 @@ function rules(input: ContextInput): string {
       '- You own the security rules: add one with policy.manage to deny a tool, or to send its calls to you or the Board first, for everyone, a department or an agent. Removing a rule loosens security, so the Board decides it.',
     );
   }
+  if (tools.includes('approval.review')) {
+    knowledge.push(
+      "- Some requests wait for your review before the Board's: hires that grant risky or unbuilt tools, and calls your security rules send to you. You are woken for each; check it against the company's standards and decide it with approval.review, with a note saying why.",
+    );
+  }
   if (tools.includes('knowledge.answer')) {
     knowledge.push(
       '- Answer the questions waiting for you with knowledge.answer when you can, citing refs. Answers become knowledge others can find.',

@@ -48,7 +48,7 @@ import {
 import { type AssembledContext, assembleContext, type KnowledgeExcerpt } from './context.js';
 import { wakeKnowledge } from './knowledge-context.js';
 import type { Tool, ToolRun } from './tool-types.js';
-import { offeredTools, toolNamed } from './tools.js';
+import { offeredTools, riskyGrants, toolNamed } from './tools.js';
 
 /**
  * One wake of an agent (ADR-0023): `agent.woke`, then model calls and tool calls until the model
@@ -472,6 +472,7 @@ class Wake {
     const plan = tool.plan(call.arguments, run);
     if ('error' in plan) return failed(plan.error);
     const actionClass = tool.actionClass?.(call.arguments, run) ?? 'routine';
+    const risky = riskyGrants(plan.grants ?? []);
     // Security rules can gate any call, routine ones included.
     const decision = evaluatePolicy({
       model: run.model,
@@ -479,6 +480,7 @@ class Wake {
       agent: this.#agent.id,
       tool: call.name,
       actionClass,
+      review: risky.length > 0 ? `grant:${risky.join(',')}` : null,
     });
     if (decision.effect === 'deny') {
       await this.#append({

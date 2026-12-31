@@ -1,7 +1,7 @@
 import { type Actor, EVENT_TYPES, type EventDraft } from '@directorate/shared';
 import { describe, expect, it } from 'vitest';
 import { foundTestCompany, boardPost as post, type TestCompany } from './testing/index.js';
-import { wakesInLastHour } from './wakes.js';
+import { RECENT_TOOLS_KEPT, wakesInLastHour } from './wakes.js';
 
 const WAKE = 'wak_01ARYZ6S41TSV4RRFFQ69G5FAV';
 const OTHER_WAKE = 'wak_01BX5ZZKBKACTAV9WEVGEMMVRZ';
@@ -50,6 +50,37 @@ async function boardPost(test: TestCompany, to: string, body: string): Promise<s
 }
 
 describe('wakes', () => {
+  it("keeps each agent's latest tool calls, with why they failed or were denied", async () => {
+    const { test, dev } = await setup();
+    const tool = (ok: boolean, name = 'message.send'): EventDraft => ({
+      type: EVENT_TYPES.toolCalled,
+      actor: dev,
+      payload: { wake: WAKE, tool: name, ok, error: ok ? null : 'No such channel' },
+    });
+    await test.ledger.append([
+      woke(dev),
+      tool(true),
+      tool(false),
+      {
+        type: EVENT_TYPES.toolDenied,
+        actor: dev,
+        payload: { wake: WAKE, tool: 'shell.run', reason: 'Not among your tools' },
+      },
+    ]);
+    const { ts } = (await test.store.readOrdered(null, 1000)).at(-1) as { ts: number };
+    expect((await test.model()).wakes.agents[dev]?.tools).toEqual([
+      { tool: 'message.send', outcome: 'ok', detail: null, at: ts },
+      { tool: 'message.send', outcome: 'failed', detail: 'No such channel', at: ts },
+      { tool: 'shell.run', outcome: 'denied', detail: 'Not among your tools', at: ts },
+    ]);
+    await test.ledger.append(
+      Array.from({ length: RECENT_TOOLS_KEPT }, () => tool(true, 'wiki.read')),
+    );
+    const kept = (await test.model()).wakes.agents[dev]?.tools ?? [];
+    expect(kept).toHaveLength(RECENT_TOOLS_KEPT);
+    expect(kept.every((t) => t.tool === 'wiki.read')).toBe(true);
+  });
+
   it('tracks the active wake and usage, and marks what the agent read', async () => {
     const { test, dev } = await setup();
     const message = await boardPost(test, '@dev', 'Hello');
