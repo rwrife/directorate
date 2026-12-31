@@ -165,6 +165,8 @@ describe('rounds with a relay', () => {
       entries: 0,
       to: [],
       files: 2,
+      dropped: 0,
+      repacked: 0,
     });
     // The laptop learns the desk's box key, but cannot open the desk's state, so pushes nothing.
     expect((await network.relayRound(1))?.pushed).toEqual({
@@ -172,6 +174,8 @@ describe('rounds with a relay', () => {
       entries: 0,
       to: [desk],
       files: 2,
+      dropped: 0,
+      repacked: 0,
     });
     // The desk opens the laptop's state, and pushes what it lacks, sealed to both.
     expect((await network.relayRound(0))?.pushed).toEqual({
@@ -179,6 +183,8 @@ describe('rounds with a relay', () => {
       entries: 1,
       to: [laptop],
       files: 2,
+      dropped: 0,
+      repacked: 0,
     });
     expect((await network.relayRound(1))?.took).toMatchObject({ bundles: 1, accepted: 1 });
     expect(await held(network, 1)).toEqual(await held(network, 0));
@@ -365,5 +371,165 @@ describe('rounds with a relay', () => {
       now: other.clock.now(),
     });
     expect(again.pushed.files).toBe(2);
+  });
+});
+
+describe('compacting the relay', () => {
+  const bundlesOf = (network: SimulatedNetwork, office: string) =>
+    [...network.relay.files(office).keys()].filter((name) => name.startsWith('bundles/'));
+
+  it('drops the bundles every office it pushes for holds, keeping its own entries for itself', async () => {
+    const network = await apart();
+    const [desk, laptop] = network.offices.map((o) => o.keys.officeId) as [string, string];
+    await network.relayRound(1);
+    const backup = await network.backup(0);
+    let dropped = 0;
+    let repacked = 0;
+    for (let n = 0; n < 8; n++) {
+      await network.append(0, noted(n));
+      const report = await network.relayRound(0, { compactAt: n < 4 ? 16 : 3 });
+      if (n < 4) expect(report?.pushed.dropped).toBe(0);
+      dropped += report?.pushed.dropped ?? 0;
+      repacked += report?.pushed.repacked ?? 0;
+      await network.relayRound(1);
+    }
+    expect(dropped).toBeGreaterThanOrEqual(3);
+    expect(repacked).toBeGreaterThan(0);
+    expect(await held(network, 1)).toEqual(await held(network, 0));
+    expect(bundlesOf(network, desk).length).toBeLessThan(8);
+    expect(network.relay.compactions).toBeGreaterThan(0);
+
+    // What it repacked is sealed to itself alone; the laptop forgets the bundles that went.
+    const memory = network.office(1).relay.memory;
+    expect(memory.taken[desk]?.every((name) => network.relay.files(desk).has(name))).toBe(true);
+    const repackedFiles = [...network.relay.files(desk)].filter(
+      ([name, text]) =>
+        name.startsWith('bundles/') &&
+        openRelayFile(text, {
+          company: TEST_COMPANY,
+          office: desk,
+          name,
+          self: laptop,
+          box: network.office(1).box,
+          publicKeyFor: (office) => network.office(0).runner.state.offices[office]?.publicKey,
+        }).ok === false,
+    );
+    expect(repackedFiles.length).toBeGreaterThan(0);
+
+    // A device restored from an older backup takes back what the desk wrote since, from the relay.
+    const restored = await network.restore(0, backup);
+    network.partition(...network.offices.map((o) => [o.index]));
+    await network.relayRound(restored.index);
+    const ownOf = async (index: number) => {
+      const entries = await network.office(index).store.readOrdered(null, 100_000);
+      return entries.filter((e) => e.office === desk).map((e) => e.id);
+    };
+    expect(await ownOf(restored.index)).toEqual(await ownOf(0));
+  });
+
+  it('keeps what an office has not taken by its own state, however long it is away', async () => {
+    const network = await apart(3);
+    const desk = network.office(0).keys.officeId;
+    for (const index of [1, 2]) await network.relayRound(index);
+    await network.relayRound(0);
+    for (const index of [1, 2]) await network.relayRound(index);
+    network.offRelay.add(2);
+    for (let n = 0; n < 6; n++) {
+      await network.append(0, noted(n));
+      // The desk pushed for the server and assumes it will take it, but its state says otherwise.
+      expect((await network.relayRound(0, { compactAt: 1 }))?.pushed.dropped).toBe(0);
+      await network.relayRound(1);
+    }
+    expect(bundlesOf(network, desk).length).toBeGreaterThanOrEqual(6);
+
+    network.offRelay.delete(2);
+    await network.relayRound(2);
+    expect(await held(network, 2)).toEqual(await held(network, 0));
+    const report = await network.relayRound(0, { compactAt: 1 });
+    expect(report?.pushed.dropped).toBeGreaterThanOrEqual(6);
+    for (const index of [1, 2]) await network.relayRound(index);
+    expect(await held(network, 1)).toEqual(await held(network, 0));
+    expect(await meshViolations(network)).toEqual([]);
+  });
+
+  it('remembers what its bundles hold, and opens those it does not know', async () => {
+    const network = await apart();
+    const desk = network.office(0).keys.officeId;
+    await network.relayRound(1);
+    for (let n = 0; n < 3; n++) {
+      await network.append(0, noted(n));
+      await network.relayRound(0);
+      await network.relayRound(1);
+    }
+    const memory = network.office(0).relay.memory;
+    const names = bundlesOf(network, desk);
+    expect(Object.keys(memory.bundles).sort()).toEqual(names.sort());
+    for (const summary of Object.values(memory.bundles)) {
+      expect(summary.heads[desk]).toBeGreaterThan(0);
+      expect(summary.entries).toBeGreaterThan(0);
+    }
+    // Forgotten, as after an upgrade, it opens its bundles again to compact them.
+    memory.bundles = {};
+    expect(names.length).toBeGreaterThan(1);
+    const report = await network.relayRound(0, { compactAt: names.length });
+    expect(report?.pushed.dropped).toBe(names.length);
+    expect(Object.keys(memory.bundles)).toEqual(bundlesOf(network, desk));
+  });
+
+  it('keeps everything while an office it pushed for has no state it can read', async () => {
+    const network = await apart();
+    const laptop = network.office(1).keys.officeId;
+    await network.relayRound(1);
+    for (let n = 0; n < 3; n++) {
+      await network.append(0, noted(n));
+      await network.relayRound(0);
+      await network.relayRound(1);
+    }
+    network.relay.put(laptop, RELAY_STATE_FILE, 'not a state');
+    expect((await network.relayRound(0, { compactAt: 1 }))?.pushed.dropped).toBe(0);
+  });
+
+  it('leaves full bundles of its own entries as they are', async () => {
+    const network = await apart();
+    const desk = network.office(0).keys.officeId;
+    await network.relayRound(1);
+    await network.relayRound(0, { bundleSize: 2 });
+    await network.relayRound(1);
+    await network.append(0, [noted(1), noted(2), noted(3), noted(4), noted(5)]);
+    await network.relayRound(0, { bundleSize: 2 });
+    await network.relayRound(1);
+    const memory = network.office(0).relay.memory;
+    const full = bundlesOf(network, desk).filter((name) => memory.bundles[name]?.entries === 2);
+    expect(full.length).toBeGreaterThan(1);
+    for (let n = 0; n < 2; n++) {
+      await network.relayRound(0, { bundleSize: 2, compactAt: 1 });
+      await network.relayRound(1);
+    }
+    expect(bundlesOf(network, desk)).toEqual(expect.arrayContaining(full));
+    expect(await held(network, 1)).toEqual(await held(network, 0));
+  });
+
+  it("keeps bundles holding a forked office's entries until each office's state shows it took them", async () => {
+    const network = await apart(3);
+    const laptop = network.office(1).keys.officeId;
+    for (const index of [1, 2, 0, 1, 2]) await network.relayRound(index);
+    const backup = await network.backup(1);
+    await network.append(1, [noted(1), noted(2), noted(3)]);
+    for (const index of [1, 0, 2, 0]) await network.relayRound(index);
+
+    // A device restored from the backup writes beside the laptop, and only the desk hears of it.
+    const restored = await network.restore(1, backup);
+    network.offRelay.add(restored.index);
+    await network.append(restored.index, [noted(4), noted(5)]);
+    network.partition([0, restored.index], [1], [2]);
+    await network.sync(0, restored.index);
+    expect((await network.office(0).ledger.forks()).has(laptop)).toBe(true);
+
+    // The desk pushes the other branch for the server, whose state does not know of the fork yet.
+    expect((await network.relayRound(0, { compactAt: 1 }))?.pushed.entries).toBeGreaterThan(0);
+    await network.relayRound(0, { compactAt: 1 });
+    await network.relayRound(2);
+    const ids = (await network.office(0).store.readOrdered(null, 100_000)).map((e) => e.id);
+    expect(await held(network, 2)).toEqual(expect.arrayContaining(ids));
   });
 });
