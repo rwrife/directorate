@@ -318,7 +318,7 @@ export function openMeshMessage(envelope: unknown, context: MeshOpenContext): Me
 }
 
 /** The X25519 secret between a private key and a public one; null if the public key is unusable. */
-function sharedSecret(privateKey: KeyObject, publicKey: string): MeshSecret | null {
+export function sharedSecret(privateKey: KeyObject, publicKey: string): MeshSecret | null {
   try {
     const key = createPublicKey({
       key: { kty: 'OKP', crv: 'X25519', x: publicKey },

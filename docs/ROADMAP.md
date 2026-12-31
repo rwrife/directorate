@@ -183,8 +183,8 @@ Builds the [mesh](MESH.md) on the Phase 1 foundations, in parts, each with its o
 
 **Part 6** ([ADR-0034](adr/0034-roaming-part-6-the-git-relay.md)): the git relay. Offices that are never online together, or cannot reach each other, sync through a git repository they can all reach, pushing bundles sealed to each other's box keys, so the host sees only ciphertext and revoking an office needs no key rotation.
 
-1. Design: ADR-0034.
-2. Sealed bundles and relay rounds in `core`, with an in-memory relay in the simulator.
+1. ✅ Design: ADR-0034 (#150).
+2. ✅ Sealed bundles and relay rounds in `core`, with an in-memory relay in the simulator (#151).
 3. The git relay in the daemon: `mesh.relays`, fetch and push, rounds alongside direct syncs, `office sync`.
 4. Views: `office list` and the API.
 5. Tests across offices: a desk and a laptop that never connect directly converging through a bare repository in CI.
