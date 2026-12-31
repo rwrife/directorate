@@ -4,10 +4,12 @@ import {
   type AgentsPage,
   API_PREFIX,
   type ApiErrorBody,
+  adoptBoardRequestSchema,
   agentMoveRequestSchema,
   agentStatusRequestSchema,
   answerQuestionRequestSchema,
   archivePageRequestSchema,
+  type BoardAdoptionResponse,
   type BoardChangeResponse,
   cancelWorkRequestSchema,
   createCompanyRequestSchema,
@@ -260,6 +262,19 @@ export function createApiHandler(
     }),
     route('/companies/:slug/board', {
       GET: async ({ params }) => ok({ data: await companies.board(params.slug as string) }),
+    }),
+    route('/companies/:slug/board/adoption', {
+      GET: async ({ params }) => ok({ data: await companies.boardAdoption(params.slug as string) }),
+    }),
+    route('/companies/:slug/board/adopt', {
+      POST: async (request) => {
+        const input = request.body(adoptBoardRequestSchema);
+        const { board, adoption, excluded, events } = await companies.adoptBoard(
+          request.params.slug as string,
+          input.exclude,
+        );
+        return ok({ data: { board, adoption, excluded } satisfies BoardAdoptionResponse, events });
+      },
     }),
     route('/companies/:slug/board/:ref/grant', {
       POST: async ({ params }) => {

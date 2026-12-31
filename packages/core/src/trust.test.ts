@@ -8,7 +8,7 @@ import {
 import { describe, expect, it } from 'vitest';
 import { inCausalPast, newestInPast } from './causal.js';
 import { VirtualClock } from './clock.js';
-import { openCompany } from './company.js';
+import { ADOPT_FIRST, openCompany } from './company.js';
 import { type CompanyModel, companyModelRunner } from './company-model.js';
 import { compareEventOrder, signEvent } from './events.js';
 import { decodeHlc, encodeHlc } from './hlc.js';
@@ -82,6 +82,16 @@ async function signNext(
   await office.runner.idle();
   return entry;
 }
+
+/** The founding office's adoption of Board keys, enrolling `key` for `office`. */
+const adopt = (office: string, key: OfficeKeys, excluded: string[] = []): EventDraft => ({
+  type: EVENT_TYPES.boardEnrolled,
+  actor: 'board',
+  subject: office,
+  payload: { key: key.publicKey, office, name: 'office-1', adoption: { excluded } },
+});
+
+const NOT_SIGNED = 'Not signed by a Board key';
 
 const everything = async (network: SimulatedNetwork, index: number): Promise<SignedEvent[]> =>
   network.office(index).store.readOrdered(null, 100_000);
@@ -528,6 +538,134 @@ describe('Board keys (ADR-0030)', () => {
     const state = network.office(0).runner.state;
     expect(state.company?.boardSince).toBeNull();
     expect(state.company?.autonomy).toBe('autonomous');
-    expect(reasons(state)).toEqual([[enrolled?.id, 'This company was made before Board keys']]);
+    expect(reasons(state)).toEqual([[enrolled?.id, ADOPT_FIRST]]);
+  });
+});
+
+describe('adopting Board keys (ADR-0030)', () => {
+  it('counts only the unsigned Board entries in the adoption’s past, however early they sort', async () => {
+    const network = await SimulatedNetwork.create({ offices: 3, boards: 0, seed: 27 });
+    const [founder, server] = [network.office(0), network.office(1)];
+    const third = network.office(2).keys.officeId;
+    const key = testBoardKeys(1);
+    server.clock.advance(10);
+    await network.append(1, autonomy('autonomous'));
+    await network.syncAll();
+
+    network.partition([0], [1, 2]);
+    founder.clock.advance(60_000);
+    const adoption = await signNext(founder, adopt(founder.keys.officeId, key), key);
+    // Unsigned, concurrent with the adoption, and sorting before it.
+    const [changed, , , removal] = await network.append(1, [
+      autonomy('supervised'),
+      noted(1),
+      noted(2),
+      revoke(third),
+    ]);
+    expect(compareEventOrder(removal as SignedEvent, adoption)).toBe(-1);
+    network.heal();
+    await network.syncAll();
+    const unsigned = await network.append(0, autonomy('supervised'));
+    await network.syncAll();
+
+    for (const office of network.offices) {
+      const state = office.runner.state;
+      expect(state.company).toMatchObject({
+        boardSince: adoption.id,
+        adoption: { entry: adoption.id, excluded: [] },
+        autonomy: 'autonomous',
+      });
+      expect(state.boards[key.publicKey]).toMatchObject({
+        office: founder.keys.officeId,
+        status: 'enrolled',
+      });
+      expect(state.offices[third]?.status).toBe('enrolled');
+      expect(reasons(state)).toEqual(
+        [changed, removal, ...unsigned].map((e) => [e?.id, NOT_SIGNED]),
+      );
+      expect(state).toEqual(founder.runner.state);
+    }
+    await signNext(founder, autonomy('supervised'), key);
+    await network.syncAll();
+    expect(network.office(2).runner.state.company?.autonomy).toBe('supervised');
+    expect(await meshViolations(network)).toEqual([]);
+    const entries = await everything(network, 0);
+    const at = entries.findIndex((e) => e.id === adoption.id);
+    const batches = [
+      [entries.slice(0, at), entries.slice(at)],
+      ...[4, 5, 6].map((seed) => shuffledBatches(entries, seed)),
+    ];
+    for (const delivered of batches) {
+      expect(await foldDelivered(network, delivered)).toEqual(founder.runner.state);
+    }
+  });
+
+  it('voids the entries the adoption excludes, undoing an unsigned revocation', async () => {
+    const network = await SimulatedNetwork.create({ offices: 3, boards: 0, seed: 28 });
+    const founder = network.office(0);
+    const third = network.office(2).keys.officeId;
+    const key = testBoardKeys(1);
+    network.office(1).clock.advance(10);
+    const [, changed, removal] = await network.append(1, [
+      autonomy('autonomous'),
+      autonomy('supervised'),
+      revoke(third),
+    ]);
+    await network.syncAll();
+    expect(founder.runner.state.offices[third]?.status).toBe('revoked');
+
+    const excluded = [changed?.id, removal?.id] as string[];
+    await signNext(founder, adopt(founder.keys.officeId, key, excluded), key);
+    await network.syncAll();
+    const [after] = await network.append(2, noted(1));
+    await network.syncAll();
+
+    for (const office of network.offices) {
+      const state = office.runner.state;
+      expect(state.company?.adoption?.excluded).toEqual(excluded);
+      expect(state.company?.autonomy).toBe('autonomous');
+      expect(state.offices[third]?.status).toBe('enrolled');
+      expect(reasons(state)).toEqual(
+        excluded.map((id) => [id, 'Excluded when the Board adopted Board keys']),
+      );
+      expect(state.rejected.map((r) => r.id)).not.toContain(after?.id);
+      expect(state).toEqual(founder.runner.state);
+    }
+    expect(await meshViolations(network)).toEqual([]);
+    const entries = await everything(network, 0);
+    for (const seed of [7, 8]) {
+      expect(await foldDelivered(network, shuffledBatches(entries, seed))).toEqual(
+        founder.runner.state,
+      );
+    }
+  });
+
+  it('lets only the founding office adopt Board keys, once, signed by the key it enrolls', async () => {
+    const network = await SimulatedNetwork.create({ offices: 2, boards: 0, seed: 29 });
+    const [founder, server] = [network.office(0), network.office(1)];
+    const [key, other] = [testBoardKeys(1), testBoardKeys(2)];
+    const own = founder.keys.officeId;
+    server.clock.advance(10);
+    const byServer = await signNext(server, adopt(server.keys.officeId, other), other);
+    await network.syncAll();
+    const [unsigned] = await network.append(0, adopt(own, key));
+    const forServer = await signNext(founder, adopt(server.keys.officeId, other), other);
+    const adoption = await signNext(founder, adopt(own, key), key);
+    const again = await signNext(founder, adopt(own, other), key);
+    await network.syncAll();
+
+    const founded = 'Only the office that founded the company adopts Board keys, with its own';
+    for (const office of network.offices) {
+      const state = office.runner.state;
+      expect(state.company?.boardSince).toBe(adoption.id);
+      expect(Object.keys(state.boards)).toEqual([key.publicKey]);
+      expect(reasons(state)).toEqual([
+        [byServer.id, founded],
+        [unsigned?.id, NOT_SIGNED],
+        [forServer.id, founded],
+        [again.id, 'The company already has Board keys'],
+      ]);
+    }
+    expect(await meshViolations(network)).toEqual([]);
   });
 });

@@ -16,6 +16,7 @@ const TRUST_FACTS: ReadonlySet<string> = new Set([
 ]);
 
 const NOT_SIGNED = 'Not signed by a Board key';
+const EXCLUDED = 'Excluded when the Board adopted Board keys';
 
 export function isTrustFact(event: Pick<SignedEvent, 'type'>): boolean {
   return TRUST_FACTS.has(event.type);
@@ -45,6 +46,14 @@ export interface BoardRange {
 
 const PAGE = 1000;
 
+/** The adoption of Board keys by a company made before them, and what it counts unsigned. */
+interface Adoption {
+  readonly id: string;
+  readonly excluded: ReadonlySet<string>;
+  /** Each office's newest entry in the adoption's causal past, by sequence number. */
+  readonly through: ReadonlyMap<string, number>;
+}
+
 /**
  * Decides trust between offices in two passes (ADR-0030), from the entries in a store whatever
  * order they arrived in.
@@ -62,6 +71,12 @@ const PAGE = 1000;
  * In a company founded with a Board key, the Board's entries count only with a valid signature by
  * a Board key of their author, trusted at the entry in the same way: trust facts by the keys
  * accepted before them, every other entry by its office's range for the key.
+ *
+ * A company made before Board keys counts unsigned Board entries until its founding office adopts
+ * Board keys, enrolling its own (`board.enrolled` with `adoption`). From then on, unsigned Board
+ * entries count only if they are in the adoption's causal past and it does not exclude them,
+ * trust facts included, wherever they sort. The founder's first adoption that the projection
+ * accepts is the one; pass 1 tries each in fold order.
  */
 export class TrustJudge implements Judge {
   readonly #store: EventStore;
@@ -73,6 +88,7 @@ export class TrustJudge implements Judge {
   #forkedAt: ReadonlyMap<string, number> = new Map();
   #boards: ReadonlyMap<string, BoardRange> = new Map();
   #boardSince: string | null = null;
+  #adoption: Adoption | null = null;
   readonly #boardSigned = new Map<string, boolean>();
   readonly #inPast = new Map<string, boolean>();
   readonly #frontiers = new Map<string, number>();
@@ -128,8 +144,11 @@ export class TrustJudge implements Judge {
 
     const before = { voids: this.#voids, ranges: this.#ranges, boards: this.#boards };
     const boardSince = this.#boardSince;
+    const adoption = this.#adoption?.id ?? null;
     await this.#decide();
-    return this.#earliestChange(before, boardSince);
+    const earliest = await this.#earliestChange(before, boardSince);
+    // An adoption changes which unsigned entries count, however early they sort.
+    return adoption === (this.#adoption?.id ?? null) ? earliest : (this.#ordered[0] ?? earliest);
   }
 
   verdict(event: SignedEvent): string | null {
@@ -145,6 +164,15 @@ export class TrustJudge implements Judge {
   }
 
   #boardVerdict(event: SignedEvent): string | null {
+    const verdict = this.#keyVerdict(event);
+    const adoption = this.#adoption;
+    if (verdict === null || !adoption) return verdict;
+    if (adoption.excluded.has(event.id)) return EXCLUDED;
+    return event.officeSeq <= (adoption.through.get(event.office) ?? 0) ? null : verdict;
+  }
+
+  /** Why the entry's Board signature does not count; null if it does. */
+  #keyVerdict(event: SignedEvent): string | null {
     const board = event.board && this.#boards.get(event.board.key);
     if (!board || board.office !== event.office || !this.#signed(event)) return NOT_SIGNED;
     if (event.officeSeq < board.from)
@@ -164,16 +192,34 @@ export class TrustJudge implements Judge {
     return signed;
   }
 
-  /** Why a trust fact is not the Board's, judged by the facts accepted before it; null if it is. */
-  async #factVerdict(state: CompanyState, fact: SignedEvent): Promise<string | null> {
+  /**
+   * Why a trust fact is not the Board's, judged by the facts accepted before it and the adoption
+   * being tried; null if it is.
+   */
+  async #factVerdict(
+    state: CompanyState,
+    fact: SignedEvent,
+    tried: { adoption: SignedEvent; excluded: ReadonlySet<string> } | null,
+  ): Promise<string | null> {
     if (!state.company) {
       // The genesis entry enrolls the Board key that signs it.
       const { boardKey } = (isRecord(fact.payload) ? fact.payload : {}) as { boardKey?: unknown };
       if (boardKey === undefined) return null;
       return fact.board?.key === boardKey && this.#signed(fact) ? null : NOT_SIGNED;
     }
+    if (!state.company.boardSince) {
+      // An adoption is signed by the key it enrolls, as the genesis entry is.
+      if (isAdoption(fact)) {
+        const { key } = fact.payload as { key?: unknown };
+        if (fact.board?.key !== key || !this.#signed(fact)) return NOT_SIGNED;
+        if (fact.id === tried?.adoption.id) return null;
+      }
+      if (!tried) return null;
+      if (tried.excluded.has(fact.id)) return EXCLUDED;
+      return (await this.#past(fact, tried.adoption)) ? null : NOT_SIGNED;
+    }
     // The projection refuses facts from offices it does not trust, saying why.
-    if (!state.company.boardSince || state.offices[fact.office]?.status !== 'enrolled') return null;
+    if (state.offices[fact.office]?.status !== 'enrolled') return null;
     const board = fact.board && state.boards[fact.board.key];
     if (!board || board.office !== fact.office || !this.#signed(fact)) return NOT_SIGNED;
     if (board.status !== 'enrolled')
@@ -191,26 +237,19 @@ export class TrustJudge implements Judge {
   }
 
   async #decide(): Promise<void> {
-    let state: CompanyState = companyProjection.initial();
-    const voids = new Map<string, string>();
-    for (const fact of this.#ordered) {
-      const author = state.offices[fact.office];
-      if (fact.officeSeq >= (this.#forkedAt.get(fact.office) ?? Infinity)) {
-        voids.set(fact.id, `Written by ${author?.name ?? fact.office} after it forked`);
-        continue;
+    const founder = this.#ordered.find((f) => f.type === EVENT_TYPES.companyCreated)?.office;
+    let decided: Folded | null = null;
+    let adoption: SignedEvent | null = null;
+    for (const candidate of this.#ordered) {
+      if (candidate.office !== founder || !isAdoption(candidate)) continue;
+      const folded = await this.#fold(candidate);
+      if (folded.state.company?.adoption?.entry === candidate.id) {
+        decided = folded;
+        adoption = candidate;
+        break;
       }
-      const enrollment = author ? this.#facts.get(author.enrolledBy) : undefined;
-      if (author && enrollment && !(await this.#past(enrollment, fact))) {
-        voids.set(fact.id, `Written by ${author.name} before it was enrolled`);
-        continue;
-      }
-      const unsigned = await this.#factVerdict(state, fact);
-      if (unsigned) {
-        voids.set(fact.id, unsigned);
-        continue;
-      }
-      state = companyProjection.apply(state, fact);
     }
+    const { state, voids } = decided ?? (await this.#fold(null));
 
     const ranges = new Map<string, OfficeRange>();
     for (const office of Object.values(state.offices)) {
@@ -241,6 +280,66 @@ export class TrustJudge implements Judge {
     this.#ranges = ranges;
     this.#boards = boards;
     this.#boardSince = state.company?.boardSince ?? null;
+    this.#adoption =
+      adoption === null
+        ? null
+        : this.#adoption?.id === adoption.id
+          ? this.#adoption
+          : {
+              id: adoption.id,
+              excluded: excludedBy(adoption),
+              through: await this.#reach(adoption),
+            };
+  }
+
+  /** Pass 1: the trust facts in fold order, trying `adoption` as the company's adoption. */
+  async #fold(adoption: SignedEvent | null): Promise<Folded> {
+    let state: CompanyState = companyProjection.initial();
+    const voids = new Map<string, string>();
+    const tried = adoption ? { adoption, excluded: excludedBy(adoption) } : null;
+    for (const fact of this.#ordered) {
+      const author = state.offices[fact.office];
+      if (fact.officeSeq >= (this.#forkedAt.get(fact.office) ?? Infinity)) {
+        voids.set(fact.id, `Written by ${author?.name ?? fact.office} after it forked`);
+        continue;
+      }
+      const enrollment = author ? this.#facts.get(author.enrolledBy) : undefined;
+      if (author && enrollment && !(await this.#past(enrollment, fact))) {
+        voids.set(fact.id, `Written by ${author.name} before it was enrolled`);
+        continue;
+      }
+      const unsigned = await this.#factVerdict(state, fact, tried);
+      if (unsigned) {
+        voids.set(fact.id, unsigned);
+        continue;
+      }
+      state = companyProjection.apply(state, fact);
+    }
+    return { state, voids };
+  }
+
+  /** Each office's newest entry in `from`'s causal past, `from` included, in one walk. */
+  async #reach(from: SignedEvent): Promise<Map<string, number>> {
+    const through = new Map<string, number>();
+    const seen = new Set<string>([from.id]);
+    for (let level: SignedEvent[] = [from]; level.length > 0; ) {
+      const next: string[] = [];
+      for (const event of level) {
+        if ((through.get(event.office) ?? 0) < event.officeSeq) {
+          through.set(event.office, event.officeSeq);
+        }
+        for (const id of event.parents) {
+          if (seen.has(id)) continue;
+          seen.add(id);
+          next.push(id);
+        }
+      }
+      level = [];
+      for (let i = 0; i < next.length; i += PAGE) {
+        level.push(...(await this.#store.getMany(next.slice(i, i + PAGE))).values());
+      }
+    }
+    return through;
   }
 
   /** The first sequence number of `office` with `enrollment` in its past, or Infinity. */
@@ -337,6 +436,29 @@ export class TrustJudge implements Judge {
 }
 
 type Range = Pick<OfficeRange, 'from' | 'through'> & Partial<OfficeRange>;
+
+interface Folded {
+  readonly state: CompanyState;
+  readonly voids: Map<string, string>;
+}
+
+/** Whether a trust fact adopts Board keys in a company made before them. */
+function isAdoption(fact: SignedEvent): boolean {
+  return (
+    fact.type === EVENT_TYPES.boardEnrolled &&
+    isRecord(fact.payload) &&
+    isRecord(fact.payload.adoption)
+  );
+}
+
+/** The ids an adoption excludes. */
+function excludedBy(adoption: SignedEvent): ReadonlySet<string> {
+  const { adoption: adopted } = (isRecord(adoption.payload) ? adoption.payload : {}) as {
+    adoption?: { excluded?: unknown };
+  };
+  const excluded = adopted?.excluded;
+  return new Set(Array.isArray(excluded) ? excluded.filter((id) => typeof id === 'string') : []);
+}
 
 /** The first sequence number whose verdict differs between two ranges, or null if none does. */
 function firstAffected(before: Range | undefined, after: Range | undefined) {

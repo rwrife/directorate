@@ -4,6 +4,7 @@ import type {
   ApprovalDetail,
   ApprovalSummary,
   AuditInfo,
+  BoardAdoptionView,
   BoardView,
   BudgetView,
   CancellationInfo,
@@ -656,12 +657,9 @@ export function budgetRows(budget: BudgetView): string {
   ].join('\n');
 }
 
-/** A company's offices and how this office syncs with each (ADR-0029). */
 /** The offices that can act for the Board (ADR-0030). */
 export function boardLines(board: BoardView): string {
-  if (!board.keyed) {
-    return 'This company was made before Board keys, so every office acts for the Board';
-  }
+  if (!board.keyed) return board.refusal ?? 'This company was made before Board keys';
   const lines = [
     table(
       ['office', 'id', 'status', 'board key'],
@@ -683,6 +681,50 @@ export function boardLines(board: BoardView): string {
   return lines.join('\n');
 }
 
+/**
+ * The Board decisions recorded without a Board signature in a company made before Board keys,
+ * which keep counting when it adopts them unless excluded (ADR-0030).
+ */
+export function adoptionLines(
+  view: BoardAdoptionView,
+  slug: string,
+  exclude: readonly string[],
+): string {
+  if (view.adopted) return `This company adopted Board keys in ${view.adopted}`;
+  if (view.offices.length === 0) return view.refusal ?? 'There are no Board decisions to review';
+  const lines = [
+    'Board decisions recorded without a Board signature. Once this company adopts Board keys, these keep counting unless excluded, and every later one needs a Board key.',
+  ];
+  for (const office of view.offices) {
+    lines.push(
+      '',
+      `${office.self ? `${office.name} (this office)` : office.name}: ${count(office.count, 'decision')}`,
+      table(
+        ['id', 'type', 'by', 'subject', 'at'],
+        office.decisions.map((d) => [
+          exclude.includes(d.id) ? `${d.id} (excluded)` : d.id,
+          d.type,
+          d.actor,
+          d.subject ?? '-',
+          minute(d.at),
+        ]),
+      ),
+    );
+    const more = office.count - office.decisions.length;
+    if (more > 0) lines.push(`and ${count(more, 'more decision')}`);
+  }
+  lines.push('');
+  if (view.refusal) {
+    lines.push(view.refusal);
+  } else {
+    if (exclude.length > 0) lines.push(`Excluding ${count(exclude.length, 'decision')}.`);
+    const excluding = exclude.map((id) => ` --exclude ${id}`).join('');
+    lines.push(`To adopt Board keys here: directorate board adopt ${slug}${excluding} --confirm`);
+  }
+  return lines.join('\n');
+}
+
+/** A company's offices and how this office syncs with each (ADR-0029). */
 export function meshLines(mesh: MeshView): string {
   const lines = [
     mesh.listening

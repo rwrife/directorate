@@ -1,6 +1,11 @@
 import { z } from 'zod';
 import type { JsonValue } from './canonical-json.js';
-import { AUTONOMY_LEVELS, type Autonomy, SLUG_REGEX } from './company.js';
+import {
+  AUTONOMY_LEVELS,
+  type Autonomy,
+  BOARD_ADOPTION_EXCLUDED_MAX,
+  SLUG_REGEX,
+} from './company.js';
 import { HANDLE_REGEX, MODEL_REF_REGEX } from './company-files.js';
 import { EVENT_ID_REGEX, type SignedEvent } from './events.js';
 import {
@@ -226,7 +231,7 @@ export interface CompanyDetail extends CompanySummary {
 export interface BoardView {
   /**
    * Whether the Board's entries need a Board key's signature: false in a company made before
-   * Board keys, where every office acts for the Board.
+   * Board keys until it adopts them, when no office can act for the Board.
    */
   keyed: boolean;
   /** Why this office cannot act for the Board; null when it can. */
@@ -254,6 +259,55 @@ export interface BoardChangeResponse {
   board: BoardView;
   /** The office whose Board key changed. */
   office: { id: string; name: string };
+}
+
+/**
+ * `GET /v1/companies/:slug/board/adoption`: the unsigned Board decisions in this office's history
+ * of a company made before Board keys, by office, for `board adopt` (ADR-0030).
+ */
+export interface BoardAdoptionView {
+  /** The entry that adopted Board keys, once the company has. */
+  adopted: string | null;
+  /** Why this office cannot adopt Board keys for the company; null when it can. */
+  refusal: string | null;
+  offices: BoardAdoptionOffice[];
+}
+
+export interface BoardAdoptionOffice {
+  office: string;
+  name: string;
+  self: boolean;
+  /** Its unsigned Board decisions that count now. */
+  count: number;
+  /** The first of them in history order, up to `BOARD_ADOPTION_SHOWN`. */
+  decisions: BoardDecisionInfo[];
+}
+
+export interface BoardDecisionInfo {
+  id: string;
+  type: string;
+  actor: string;
+  subject: string | null;
+  at: string;
+}
+
+/** Decisions listed per office in a `board adopt` preview. */
+export const BOARD_ADOPTION_SHOWN = 50;
+
+/** `POST /v1/companies/:slug/board/adopt`. */
+export const adoptBoardRequestSchema = z.strictObject({
+  exclude: z
+    .array(z.string().regex(EVENT_ID_REGEX, 'Expected an entry id'))
+    .max(BOARD_ADOPTION_EXCLUDED_MAX)
+    .default([]),
+});
+export type AdoptBoardRequest = z.input<typeof adoptBoardRequestSchema>;
+
+export interface BoardAdoptionResponse {
+  board: BoardView;
+  /** The entry that adopted Board keys. */
+  adoption: string;
+  excluded: string[];
 }
 
 /** How this office syncs a company with its other offices (ADR-0029). */

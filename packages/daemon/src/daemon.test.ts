@@ -29,6 +29,8 @@ import {
   type ApiErrorBody,
   type ApprovalDetail,
   type ApprovalSummary,
+  type BoardAdoptionResponse,
+  type BoardAdoptionView,
   type BoardChangeResponse,
   type BoardView,
   type BudgetView,
@@ -1141,7 +1143,7 @@ describe('org', () => {
     );
   });
 
-  it('records the org of a company created before org records, once', async () => {
+  it('records the org of a company created before org records and Board keys, once', async () => {
     const paths = homePaths(home);
     const office = await loadOrCreateOffice(paths, { name: 'Test Office', clock: systemClock });
     const instance = instantiateTemplate(
@@ -1166,17 +1168,126 @@ describe('org', () => {
 
     const daemon = await start();
     const detail = await api<DataResponse<CompanyDetail>>(daemon, '/v1/companies/old-co');
+    // Only its founder was ever in it, so it adopts Board keys too (ADR-0030).
     expect(detail.body.data).toMatchObject({
-      events: FOUNDING_EVENTS,
+      events: FOUNDING_EVENTS + 1,
       rejected: 0,
       orgProblems: [],
+      boardRefusal: null,
     });
     expect(detail.body.data.agents).toHaveLength(12);
+    const board = await api<DataResponse<BoardView>>(daemon, '/v1/companies/old-co/board');
+    expect(board.body.data).toMatchObject({
+      keyed: true,
+      devices: [{ office: office.keys.officeId, self: true, status: 'enrolled' }],
+    });
     await stop(daemon);
 
     const again = await start();
     const reopened = await api<DataResponse<CompanyDetail>>(again, '/v1/companies/old-co');
-    expect(reopened.body.data.events).toBe(FOUNDING_EVENTS);
+    expect(reopened.body.data.events).toBe(FOUNDING_EVENTS + 1);
+  });
+
+  it('adopts Board keys for a company made before them, without the decisions the Board excludes', async () => {
+    const paths = homePaths(home);
+    const office = await loadOrCreateOffice(paths, { name: 'Test Office', clock: systemClock });
+    const instance = instantiateTemplate(
+      await readTree(join(DEFAULT_TEMPLATES_DIR, 'software-studio')),
+      { name: 'Old Co', slug: 'old-co' },
+    );
+    if (!instance.ok) throw new Error('template invalid');
+    const dirs = companyPaths(paths.companiesDir, 'old-co');
+    await writeCompanyRepo(dirs.dir, instance.value.files);
+    await mkdir(dirs.stateDir, { recursive: true });
+    const store = SqliteEventStore.open(dirs.database);
+    const founded = await foundCompany({
+      keys: office.keys,
+      store,
+      clock: systemClock,
+      name: 'Old Co',
+      slug: 'old-co',
+      officeName: office.name,
+      template: 'software-studio',
+    });
+    // A laptop joined, and recorded a Board decision of its own.
+    const laptop = testOfficeKeys(2);
+    await founded.ledger.append({
+      type: EVENT_TYPES.officeEnrolled,
+      actor: 'board',
+      subject: laptop.officeId,
+      payload: { office: laptop.officeId, publicKey: laptop.publicKey, name: 'Laptop' },
+    });
+    const joined = await openCompany({
+      keys: laptop,
+      store: new MemoryEventStore(),
+      clock: systemClock,
+      company: founded.company,
+      bootstrap: [{ office: office.keys.officeId, publicKey: office.keys.publicKey }],
+    });
+    await joined.ledger.ingest(await store.readOrdered(null, 1000));
+    const [decided] = await joined.ledger.append({
+      type: EVENT_TYPES.autonomyChanged,
+      actor: 'board',
+      payload: { autonomy: 'autonomous' },
+    });
+    if (!decided) throw new Error('nothing recorded');
+    await founded.ledger.ingest([decided]);
+    await store.close();
+
+    const daemon = await start();
+    const refusal =
+      'This company was made before Board keys; adopt them with `directorate board adopt old-co`';
+    const before = await api<DataResponse<CompanyDetail>>(daemon, '/v1/companies/old-co');
+    expect(before.body.data).toMatchObject({ autonomy: 'autonomous', boardRefusal: refusal });
+    const refused = await api<ApiErrorBody>(daemon, '/v1/companies/old-co', {
+      method: 'PATCH',
+      body: { autonomy: 'supervised' },
+    });
+    expect([refused.status, refused.body.error.message]).toEqual([403, refusal]);
+
+    const preview = await api<DataResponse<BoardAdoptionView>>(
+      daemon,
+      '/v1/companies/old-co/board/adoption',
+    );
+    expect(preview.body.data).toMatchObject({ adopted: null, refusal: null });
+    const [self, other] = preview.body.data.offices;
+    expect(self).toMatchObject({ name: 'Test Office', self: true });
+    expect(self?.decisions.map((d) => d.type)).toContain('office.enrolled');
+    expect(other).toMatchObject({
+      name: 'Laptop',
+      self: false,
+      count: 1,
+      decisions: [{ id: decided.id, type: 'autonomy.changed', actor: 'board' }],
+    });
+
+    const adopt = (exclude: string[]) =>
+      api<MutationResponse<BoardAdoptionResponse>>(daemon, '/v1/companies/old-co/board/adopt', {
+        method: 'POST',
+        body: { exclude },
+      });
+    const founding = await adopt([founded.genesis.id]);
+    expect(founding.status).toBe(400);
+    const adopted = await adopt([decided.id]);
+    expect(adopted.status).toBe(200);
+    expect(adopted.body.data).toMatchObject({
+      excluded: [decided.id],
+      board: { keyed: true, refusal: null, devices: [{ self: true, status: 'enrolled' }] },
+    });
+    // The org waited for this office to act for the Board too.
+    const after = await api<DataResponse<CompanyDetail>>(daemon, '/v1/companies/old-co');
+    expect(after.body.data).toMatchObject({
+      autonomy: 'balanced',
+      boardRefusal: null,
+      rejected: 1,
+    });
+    expect(after.body.data.agents).toHaveLength(12);
+    const changed = await api(daemon, '/v1/companies/old-co', {
+      method: 'PATCH',
+      body: { autonomy: 'supervised' },
+    });
+    expect(changed.status).toBe(200);
+    const twice = await adopt([]);
+    expect(twice.status).toBe(409);
   });
 });
 

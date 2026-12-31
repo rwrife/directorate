@@ -1,6 +1,7 @@
 import { access, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, normalize, sep } from 'node:path';
 import {
+  ADOPT_FIRST,
   type AgentRecord,
   buildJoinRequest,
   buildOrgIndex,
@@ -50,6 +51,10 @@ import {
   type AgentMoveRequest,
   type AgentSummary,
   type Autonomy,
+  BOARD_ADOPTION_SHOWN,
+  type BoardAdoptionOffice,
+  type BoardAdoptionResponse,
+  type BoardAdoptionView,
   type BoardChangeResponse,
   type BoardView,
   type CompanyConfig,
@@ -1074,7 +1079,7 @@ export class CompanyService {
     if (!state.company?.boardSince) {
       throw new ApiError(
         'conflict',
-        'This company was made before Board keys, so every office acts for the Board',
+        boardRefusal(state, this.#options.office, slug) ?? ADOPT_FIRST,
       );
     }
     const found = officeByRef(state, ref);
@@ -1156,6 +1161,106 @@ export class CompanyService {
       board: boardView(company, this.#options.office),
       office: { id: office.id, name: office.name },
     };
+  }
+
+  /**
+   * The unsigned Board decisions in this office's history of a company made before Board keys, by
+   * office, for the Board to review before adopting Board keys (ADR-0030).
+   */
+  async boardAdoption(slug: string): Promise<BoardAdoptionView> {
+    const company = this.require(slug);
+    await company.runner.idle();
+    const state = company.runner.state;
+    return {
+      adopted: state.company?.adoption?.entry ?? null,
+      refusal: adoptionRefusal(state, this.#options.office),
+      offices: state.company?.boardSince ? [] : await unsignedDecisions(company, this.officeId),
+    };
+  }
+
+  /**
+   * The Board adopts Board keys for a company made before them, at the office that founded it,
+   * enrolling that office's Board key: the Board's unsigned decisions count from then on only if
+   * this office had them and the Board did not exclude them (ADR-0030).
+   */
+  async adoptBoard(
+    slug: string,
+    exclude: readonly string[],
+  ): Promise<BoardAdoptionResponse & { company: HostedCompany; events: SignedEvent[] }> {
+    const company = this.require(slug);
+    await company.runner.idle();
+    const state = company.runner.state;
+    const refused = adoptionRefusal(state, this.#options.office);
+    if (refused) throw new ApiError('conflict', refused);
+    const excluded = [...new Set(exclude)];
+    const found = await company.store.getMany(excluded);
+    const rejected = new Set(state.rejected.map((r) => r.id));
+    const unknown = excluded.filter((id) => {
+      const entry = found.get(id);
+      return (
+        !entry ||
+        !needsBoardSignature(entry) ||
+        rejected.has(id) ||
+        entry.type === EVENT_TYPES.companyCreated
+      );
+    });
+    if (unknown.length > 0) {
+      throw new ApiError(
+        'bad_request',
+        `Not an unsigned Board decision that counts in this office's history: ${unknown.join(', ')}`,
+      );
+    }
+    const events = await this.#adopt(company, excluded);
+    return {
+      company,
+      events,
+      board: boardView(company, this.#options.office),
+      adoption: (events[0] as SignedEvent).id,
+      excluded,
+    };
+  }
+
+  async #adopt(company: HostedCompany, excluded: string[]): Promise<SignedEvent[]> {
+    const office = this.officeId;
+    const events = await this.#recordBoardChange(company, {
+      type: EVENT_TYPES.boardEnrolled,
+      actor: 'board',
+      subject: office,
+      payload: {
+        key: this.#options.office.boardKeys.publicKey,
+        office,
+        name: company.runner.state.offices[office]?.name ?? this.#options.office.name,
+        adoption: { excluded },
+      },
+    });
+    this.#options.logger.info('Adopted Board keys', {
+      slug: company.slug,
+      excluded: excluded.length,
+    });
+    // This office can act for the Board now: it records what waited for that.
+    await this.#seedOrg(company);
+    void this.#queueFiles(company, () => this.#archiveFiles(company));
+    void this.#queueFiles(company, () => this.#writeHires(company));
+    void company.files.sync();
+    return events;
+  }
+
+  /**
+   * Adopts Board keys for a company made before them in which no other office was ever enrolled,
+   * when it is opened: every decision in it is this office's own (ADR-0030).
+   */
+  async #adoptAlone(company: HostedCompany): Promise<void> {
+    const state = company.runner.state;
+    if (adoptionRefusal(state, this.#options.office) !== null) return;
+    if (Object.keys(state.offices).some((id) => id !== this.officeId)) return;
+    try {
+      await this.#adopt(company, []);
+    } catch (error) {
+      this.#options.logger.error('Could not adopt Board keys', {
+        slug: company.slug,
+        error: (error as Error).message,
+      });
+    }
   }
 
   async #recordBoardChange(company: HostedCompany, draft: EventDraft): Promise<SignedEvent[]> {
@@ -1480,6 +1585,7 @@ export class CompanyService {
       // Take back anything this office wrote that its copy lacks before writing more (ADR-0030).
       await company.sync?.catchUp();
       await company.runner.idle();
+      await this.#adoptAlone(company);
       await this.#seedOrg(company);
       await this.#advertise(company);
       const hosted = company;
@@ -1558,6 +1664,8 @@ export class CompanyService {
     const model = company.runner.state;
     const office = this.#options.office.keys.officeId;
     if (!model.company || model.company.foundingOffice !== office) return;
+    // Departments are the Board's; a company made before Board keys records them once adopted.
+    if (company.boardRefusal() !== null) return;
     if (Object.keys(model.org.agents).length > 0 || Object.keys(model.org.departments).length > 0) {
       return;
     }
@@ -1797,7 +1905,9 @@ export class CompanyService {
     const gate = {
       hosted: null as HostedCompany | null,
       authorize: (drafts: readonly EventDraft[]) => {
-        if (!gate.hosted || !drafts.some(needsBoardSignature)) return;
+        const board = drafts.filter(needsBoardSignature);
+        // An adoption is how an office comes to act for the Board; the projection judges it.
+        if (!gate.hosted || board.every(isAdoption)) return;
         const refusal = gate.hosted.boardRefusal();
         if (refusal) throw new ApiError('forbidden', refusal);
       },
@@ -1808,13 +1918,81 @@ export class CompanyService {
 
 /**
  * Why this office cannot act for the Board of a company, or null if it can (ADR-0030): its Board
- * key must be enrolled, for it. In a company made before Board keys, every office can.
+ * key must be enrolled, for it. A company made before Board keys must adopt them first.
  */
 export function boardRefusal(state: CompanyModel, office: Office, slug: string): string | null {
-  if (!state.company?.boardSince) return null;
+  if (!state.company) return null;
+  const { boardSince, foundingOffice } = state.company;
+  if (!boardSince) {
+    const adopt = `This company was made before Board keys; adopt them with \`directorate board adopt ${slug}\``;
+    return foundingOffice === office.keys.officeId
+      ? adopt
+      : `${adopt} at the office that founded it, ${state.offices[foundingOffice]?.name ?? foundingOffice}`;
+  }
   const device = state.boards[office.boardKeys.publicKey];
   if (device?.status === 'enrolled' && device.office === office.keys.officeId) return null;
   return `This office cannot act for the Board; grant it with \`directorate board grant ${slug} ${office.keys.officeId}\` at an office that can`;
+}
+
+/** Why this office cannot adopt Board keys for a company made before them; null if it can. */
+export function adoptionRefusal(state: CompanyModel, office: Office): string | null {
+  const company = state.company;
+  if (!company) return 'The company has not been founded';
+  if (company.boardSince) return 'The company already has Board keys';
+  if (company.foundingOffice !== office.keys.officeId) return ADOPT_FIRST;
+  if (state.offices[company.foundingOffice]?.status !== 'enrolled') {
+    return 'The office that founded this company was removed, so no office can adopt Board keys for it; found a new company';
+  }
+  return null;
+}
+
+/** The unsigned Board decisions that count in this office's history, by office, this one first. */
+async function unsignedDecisions(
+  company: HostedCompany,
+  self: string,
+): Promise<BoardAdoptionOffice[]> {
+  const state = company.runner.state;
+  const rejected = new Set(state.rejected.map((r) => r.id));
+  const offices = new Map<string, BoardAdoptionOffice>();
+  for (let after: SignedEvent | null = null; ; ) {
+    const page: SignedEvent[] = await company.store.readOrdered(after, 1000);
+    for (const event of page) {
+      if (!needsBoardSignature(event) || rejected.has(event.id)) continue;
+      if (event.type === EVENT_TYPES.companyCreated) continue;
+      let office = offices.get(event.office);
+      if (!office) {
+        office = {
+          office: event.office,
+          name: state.offices[event.office]?.name ?? event.office,
+          self: event.office === self,
+          count: 0,
+          decisions: [],
+        };
+        offices.set(event.office, office);
+      }
+      office.count++;
+      if (office.decisions.length < BOARD_ADOPTION_SHOWN) {
+        office.decisions.push({
+          id: event.id,
+          type: event.type,
+          actor: event.actor,
+          subject: event.subject,
+          at: new Date(event.ts).toISOString(),
+        });
+      }
+    }
+    if (page.length < 1000) break;
+    after = page.at(-1) as SignedEvent;
+  }
+  return [...offices.values()].sort(
+    (a, b) => Number(b.self) - Number(a.self) || a.name.localeCompare(b.name),
+  );
+}
+
+/** Whether a draft adopts Board keys in a company made before them (ADR-0030). */
+function isAdoption(draft: EventDraft): boolean {
+  const payload = draft.payload as { adoption?: unknown } | null;
+  return draft.type === EVENT_TYPES.boardEnrolled && !!payload && payload.adoption !== undefined;
 }
 
 /** The offices that can act for the Board, and what waits for this one to (ADR-0030). */

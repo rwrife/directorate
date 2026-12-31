@@ -500,7 +500,7 @@ A mesh is only trustworthy if its failure modes are testable offline, so the tes
   5. After a merge, at most one claim per `(scope, epoch)` is effective.
   6. A revoked office's post-frontier entries are never applied.
   7. A forked office's entries from its fork on, on any branch, are never applied.
-  8. In a company with Board keys, the Board's entries are applied only with a valid signature by a Board key enrolled for their office, and never beyond that key's revocation frontier.
+  8. In a company with Board keys, the Board's entries are applied only with a valid signature by a Board key enrolled for their office, and never beyond that key's revocation frontier. In a company that adopted Board keys, an unsigned one may be applied if it is in the adoption's causal past and not excluded.
 - **Record/replay** of real model calls still applies, so mesh scenarios run offline in CI.
 
 ## 17. Open questions

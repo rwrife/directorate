@@ -17,6 +17,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { type CliIo, run } from './cli.js';
 import { DaemonClient } from './client.js';
+import { adoptionLines } from './format.js';
 import type { SpawnDaemon } from './spawn.js';
 
 let home: string;
@@ -493,6 +494,57 @@ describe('company commands', () => {
       code: 1,
       stderr: expect.stringMatching(/^error: There is no enrolled office "laptop"/),
     });
+    expect(await cli(['board', 'adopt', 'acme'])).toMatchObject({
+      code: 0,
+      stdout: 'The company already has Board keys\n',
+    });
+    expect(await cli(['board', 'adopt', 'acme', '--confirm'])).toMatchObject({
+      code: 1,
+      stderr: 'error: The company already has Board keys\n',
+    });
+  });
+
+  it("lists a company's unsigned Board decisions before it adopts Board keys", () => {
+    const decision = (id: string, type: string) => ({
+      id,
+      type,
+      actor: 'board',
+      subject: null,
+      at: '2026-01-02T03:04:05.000Z',
+    });
+    const lines = adoptionLines(
+      {
+        adopted: null,
+        refusal: null,
+        offices: [
+          {
+            office: 'ofc_a',
+            name: 'Desk',
+            self: true,
+            count: 1,
+            decisions: [decision('evt_1', 'office.enrolled')],
+          },
+          {
+            office: 'ofc_b',
+            name: 'Laptop',
+            self: false,
+            count: 3,
+            decisions: [decision('evt_2', 'autonomy.changed'), decision('evt_3', 'file.written')],
+          },
+        ],
+      },
+      'acme',
+      ['evt_2'],
+    );
+    expect(lines).toMatch(/^Desk \(this office\): 1 decision$/m);
+    expect(lines).toMatch(/^Laptop: 3 decisions$/m);
+    expect(lines).toMatch(
+      /^evt_2 \(excluded\)\s+autonomy\.changed\s+board\s+-\s+2026-01-02 03:04$/m,
+    );
+    expect(lines).toMatch(/^and 1 more decision$/m);
+    expect(lines).toContain(
+      'Excluding 1 decision.\nTo adopt Board keys here: directorate board adopt acme --exclude evt_2 --confirm',
+    );
   });
 });
 
