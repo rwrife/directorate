@@ -487,6 +487,7 @@ Sandboxed execution, egress allowlists, secrets in the OS keychain (encrypted-fi
 - Success bodies are `{ data }`; mutations add the `events` they produced. Errors are `{ error: { code, message, details } }` with a stable `code`.
 - The daemon listens on loopback only (default port 7357). It generates a fresh bearer token at each start and writes it, with the URL and pid, to `daemon.json` in the home folder (readable only by the user); keychain storage comes later. Requests must also carry an allowed `Host` header (a DNS-rebinding guard), and WebSocket upgrades from a browser must come from a local origin.
 - `POST` and `PATCH` accept an `Idempotency-Key`: a retry with the same key and body replays the first response, and the same key with a different body is a `409`.
+- Other offices never use these routes. They reach the mesh listener, a separate port that serves only `/mesh/v1/...` ([§17](#17-roaming-multi-office-mesh)).
 
 ## 13. Clients
 
@@ -572,5 +573,16 @@ flowchart LR
 **The path of a write.** An agent action on an office is policy-checked, then appended as a signed entry to that office's own log with `parents` pointing at what the office had seen, and projected locally. The mesh package later sends it to peers as an encrypted bundle. Receiving offices verify signature, chain, trust list and protocol version, then merge it in `(hlc, office)` order, re-validating against policy, leases and the state machine.
 
 **Home offices** ([ADR-0029](adr/0029-roaming-part-1-sync-pairing-company-files-and-home-offices.md)). Every agent works from one office, the only one that wakes it. The Board moves an agent with `directorate agent move <company> <agent> <office>` (`agent.rehomed`), naming the office by its name or id. An agent's entries, its wakes and all they write, must be written by its home office as the ledger has it at their place; anything else is rejected and kept, so the work an old home does after a move never counts. When a move takes an agent away, its old home drops its queued wake, interrupts its running one and stops retrying it; when one brings it home, that office wakes it for what it has not read. Both follow the projection, so they also happen when merging other offices' entries changes which office is home. Moving an agent away from another office that has not synced with this one in the last four sync intervals is refused unless forced, since that office would go on waking the agent until it heard of the move.
+
+**The mesh listener** ([ADR-0029](adr/0029-roaming-part-1-sync-pairing-company-files-and-home-offices.md)). With `mesh.listen` in `config.yaml`, read when the daemon starts, the daemon opens a second port for the company's other offices. It serves only these routes; the Board's API is never on it:
+
+| Method and path | Purpose |
+|---|---|
+| `GET /mesh/v1/office` | Which office listens here and the protocol it speaks. Unsigned, so only a hint. |
+| `POST /mesh/v1/companies/:id/frontier` | The latest entry this office holds from each office. |
+| `POST /mesh/v1/companies/:id/read` | Entries after a cursor, in pages of up to 1,000. |
+| `POST /mesh/v1/companies/:id/write` | Entries for this office's ledger, which checks each one as it checks any other. |
+
+The company routes carry sealed messages: the body is encrypted with a key derived from the company key for the sender and direction, and the sender signs the header and sealed body with its office key. A request from an office that is not enrolled, or that cannot be opened with the company key, is refused with `403`; a company this office does not sync is a `404`. Each office records where it can be reached in an `office.advertised` entry (`mesh.advertise`, or `http://<hostname>:<port>` by default) when the listener starts with addresses the ledger does not have yet; only the office itself can record its own.
 
 **Portability rules, extended.** No assumption that peers are online together; no wall-clock trust (HLC); no reliance on a central coordinator for correctness; transports sit behind a port so a relay server can be added later without touching the ledger.

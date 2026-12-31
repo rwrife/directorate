@@ -39,6 +39,28 @@ describe('install config', () => {
     });
   });
 
+  it('reads how offices reach each other', () => {
+    const mesh = (fields: string) => {
+      const parsed = parseInstallConfig(`schema: 1\nmesh:\n  ${fields.split('\n').join('\n  ')}\n`);
+      return parsed.ok ? parsed.value.mesh : parsed.reason;
+    };
+    expect(mesh('listen: 0.0.0.0:7420\nadvertise: [http://desk.local:7420]')).toEqual({
+      listen: '0.0.0.0:7420',
+      advertise: ['http://desk.local:7420'],
+      peers: [],
+      sync_seconds: 30,
+    });
+    expect(mesh('listen: "[::]:7420"\nsync_seconds: 60')).toMatchObject({ listen: '[::]:7420' });
+    expect(mesh('listen: desk.local')).toBe(
+      'mesh.listen: Expected host:port, such as 0.0.0.0:7420',
+    );
+    expect(mesh('listen: 0.0.0.0:70000')).toBe('mesh.listen: The port must be at most 65535');
+    expect(mesh('peers: [http://laptop.local:7420/sync]')).toBe(
+      'mesh.peers.0: Give only the scheme, host and port',
+    );
+    expect(mesh('sync_seconds: 1')).toMatch(/^mesh\.sync_seconds: /);
+  });
+
   it('names the first problem', () => {
     const problem = (text: string) => {
       const parsed = parseInstallConfig(text);

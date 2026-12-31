@@ -3,7 +3,15 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { foundCompany, instantiateTemplate, systemClock } from '@directorate/core';
+import {
+  foundCompany,
+  generateCompanyKey,
+  instantiateTemplate,
+  MemoryEventStore,
+  openCompany,
+  syncWith,
+  systemClock,
+} from '@directorate/core';
 import { testOfficeKeys } from '@directorate/core/testing';
 import {
   chatCompletion,
@@ -31,6 +39,7 @@ import {
   type GoalSummary,
   type InitiativeDetail,
   type JsonValue,
+  type MeshConfig,
   type MessageInfo,
   type MessagesPage,
   type MutationResponse,
@@ -60,6 +69,7 @@ import {
   startDaemon,
 } from './daemon.js';
 import { type Logger, silentLogger } from './logger.js';
+import { fetchOfficeInfo, httpMeshPeer, MeshRequestError } from './mesh-client.js';
 import { loadOrCreateOffice } from './office.js';
 import { companyPaths, homePaths } from './paths.js';
 import { createModelRouter } from './providers.js';
@@ -87,7 +97,13 @@ afterEach(async () => {
  * Agents only wake when the Board wakes them, unless a test is about them answering by themselves.
  */
 async function start(
-  options: { git?: boolean; agents?: boolean; logger?: Logger; configCheckMs?: number } = {},
+  options: {
+    git?: boolean;
+    agents?: boolean;
+    logger?: Logger;
+    configCheckMs?: number;
+    mesh?: MeshConfig;
+  } = {},
 ): Promise<RunningDaemon> {
   const daemon = await startDaemon({
     home,
@@ -232,6 +248,122 @@ describe('company keys', () => {
     expect(logged).toEqual([
       'The company key cannot be read, so this office cannot sync the company',
     ]);
+  });
+});
+
+describe('the mesh', () => {
+  const listening = (more: Partial<MeshConfig> = {}): MeshConfig => ({
+    listen: '127.0.0.1:0',
+    peers: [],
+    sync_seconds: 30,
+    ...more,
+  });
+  const advertisements = async (daemon: RunningDaemon) =>
+    (await daemon.companies.require('acme').store.readSince(0, 10_000)).filter(
+      (stored) => stored.event.type === EVENT_TYPES.officeAdvertised,
+    );
+
+  it('syncs a company with another office over sealed messages, and only with enrolled offices', async () => {
+    const daemon = await start({ mesh: listening() });
+    expect(daemon.meshUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+    expect(daemon.meshAddresses).toEqual([daemon.meshUrl]);
+    await createCompany(daemon, { name: 'Acme' });
+    const company = daemon.companies.require('acme');
+    const desk = daemon.office.keys;
+    expect(company.runner.state.offices[desk.officeId]).toMatchObject({
+      addresses: [daemon.meshUrl],
+      protocol: 1,
+    });
+    const url = daemon.meshUrl as string;
+    expect(await fetchOfficeInfo(url)).toEqual({ office: desk.officeId, protocol: 1 });
+    // The Board's API is not served to other offices.
+    expect((await fetch(`${url}/v1/companies`)).status).toBe(404);
+
+    const laptop = testOfficeKeys(2);
+    await company.ledger.append({
+      type: EVENT_TYPES.officeEnrolled,
+      actor: 'board',
+      subject: laptop.officeId,
+      payload: { office: laptop.officeId, publicKey: laptop.publicKey, name: 'Laptop' },
+    });
+    const joined = await openCompany({
+      keys: laptop,
+      store: new MemoryEventStore(),
+      clock: systemClock,
+      company: company.id,
+      bootstrap: [{ office: desk.officeId, publicKey: desk.publicKey }],
+    });
+    const key = company.companyKey;
+    if (!key) throw new Error('The company has no key');
+    const peerFor = (keys = laptop, secret = key, id = company.id) =>
+      httpMeshPeer({
+        url,
+        company: id,
+        office: desk.officeId,
+        key: secret,
+        keys,
+        publicKeyFor: (office) => (office === desk.officeId ? desk.publicKey : undefined),
+        clock: systemClock,
+      });
+
+    const pulled = await syncWith(joined.ledger, peerFor());
+    expect(pulled.stopped).toBeNull();
+    expect(pulled.pulled.accepted).toBe(await company.store.count());
+    expect(pulled.pulled.rejected).toEqual([]);
+
+    // What the laptop records reaches this office on the next sync.
+    await joined.ledger.append({
+      type: EVENT_TYPES.officeAdvertised,
+      actor: 'system',
+      subject: laptop.officeId,
+      payload: { office: laptop.officeId, addresses: ['http://laptop.local:7420'], protocol: 1 },
+    });
+    const pushed = await syncWith(joined.ledger, peerFor());
+    expect(pushed.pushed).toMatchObject({ accepted: 1, rejected: [] });
+    await company.runner.idle();
+    expect(company.runner.state.offices[laptop.officeId]).toMatchObject({
+      addresses: ['http://laptop.local:7420'],
+      protocol: 1,
+    });
+    expect(company.runner.state.rejected).toEqual([]);
+
+    const refusal = (peer: ReturnType<typeof peerFor>) =>
+      peer.frontier().then(
+        () => null,
+        (error: unknown) => {
+          if (!(error instanceof MeshRequestError)) throw error;
+          return { status: error.status, security: error.security };
+        },
+      );
+    // Without the company's key, or from an office it never enrolled.
+    expect(await refusal(peerFor(laptop, generateCompanyKey()))).toEqual({
+      status: 403,
+      security: true,
+    });
+    expect(await refusal(peerFor(testOfficeKeys(3)))).toEqual({ status: 403, security: true });
+    expect(await refusal(peerFor(laptop, key, 'cmp_01ARYZ6S410000000000000000'))).toEqual({
+      status: 404,
+      security: false,
+    });
+  });
+
+  it('advertises where it listens once, and again only when that changes', async () => {
+    let daemon = await start({ mesh: listening({ advertise: ['http://desk.example:7420'] }) });
+    await createCompany(daemon, { name: 'Acme' });
+    expect(await advertisements(daemon)).toHaveLength(1);
+    await stop(daemon);
+    daemon = await start({ mesh: listening({ advertise: ['http://desk.example:7420'] }) });
+    expect(await advertisements(daemon)).toHaveLength(1);
+    await stop(daemon);
+    daemon = await start({ mesh: listening({ advertise: ['https://desk.example'] }) });
+    expect(await advertisements(daemon)).toHaveLength(2);
+    const self = daemon.companies.require('acme').runner.state.offices[daemon.office.keys.officeId];
+    expect(self?.addresses).toEqual(['https://desk.example']);
+    // Without a mesh, nothing is advertised.
+    await stop(daemon);
+    daemon = await start();
+    expect(daemon.meshUrl).toBeNull();
+    expect(await advertisements(daemon)).toHaveLength(2);
   });
 });
 

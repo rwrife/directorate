@@ -6,6 +6,7 @@ import {
   EVENT_TYPES,
   type IdSource,
   newId,
+  officeAdvertisedPayloadSchema,
   officeEnrolledPayloadSchema,
   officeRemovedPayloadSchema,
   parsePayload,
@@ -30,6 +31,10 @@ export interface OfficeRecord {
   readonly enrolledBy: string;
   /** Entry that revoked or retired it, if any. */
   readonly removedBy: string | null;
+  /** Where other offices reach it, as it last advertised (ADR-0029). */
+  readonly addresses: readonly string[];
+  /** The mesh protocol it last said it speaks; null until it advertises. */
+  readonly protocol: number | null;
 }
 
 export interface CompanyProfile {
@@ -113,6 +118,8 @@ function applyCompanyEvent(state: CompanyState, event: SignedEvent): CompanyStat
           status: 'enrolled',
           enrolledBy: event.id,
           removedBy: null,
+          addresses: [],
+          protocol: null,
         },
       },
     };
@@ -154,8 +161,22 @@ function applyCompanyEvent(state: CompanyState, event: SignedEvent): CompanyStat
             status: 'enrolled',
             enrolledBy: event.id,
             removedBy: null,
+            addresses: [],
+            protocol: null,
           },
         },
+      };
+    }
+
+    case EVENT_TYPES.officeAdvertised: {
+      const parsed = parsePayload(officeAdvertisedPayloadSchema, event.payload);
+      if (!parsed.ok) return reject(parsed.reason);
+      const { office, addresses, protocol } = parsed.value;
+      if (event.actor !== 'system') return reject('Offices advertise themselves as the system');
+      if (office !== event.office) return reject('An office advertises only itself');
+      return {
+        ...state,
+        offices: { ...state.offices, [office]: { ...author, addresses: [...addresses], protocol } },
       };
     }
 

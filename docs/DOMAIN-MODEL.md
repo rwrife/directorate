@@ -245,7 +245,8 @@ A machine in the company's mesh. Created by `office.enrolled`, which the Board a
 | `name`, `status` | `enrolled` &#124; `reconcile_first` &#124; `read_only` &#124; `revoked` &#124; `retired` |
 | `keys` | signing and encryption public keys |
 | `capabilities[]` | see [Capability](#capability) |
-| `protocol_version` | for the [protocol floor](MESH.md#11-versioning-and-skew) |
+| `protocol_version` | for the [protocol floor](MESH.md#11-versioning-and-skew); recorded with `addresses` |
+| `addresses[]` | where other offices reach its mesh listener, from its own `office.advertised` |
 | `last_seen`, `sync_lag` | local observations, not authoritative |
 
 A company on one machine has exactly one office.
@@ -315,7 +316,7 @@ Names are `<entity>.<past-tense-verb>` and are a starting point, not a contract.
 | Governance ([ADR-0027](adr/0027-governance-policy-approvals-budgets-and-hiring.md)) | `approval.requested`, `approval.decided`, `approval.executed`, `budget.set`, `budget.threshold_crossed`, `policy.rule_added`, `policy.rule_removed` |
 | Runtime | `agent.woke`, `agent.slept`, `model.called`, `tool.called`, `tool.denied`, `wake.limit_reached`, `trigger.dropped` |
 | Rituals | `standup.compiled`, `retro.completed`, `planning.completed`, `postmortem.completed` |
-| Mesh: membership | `office.enrolled`, `office.revoked`, `office.retired`, `office.capabilities_advertised`, `board_key.enrolled`, `key_epoch.rotated`, `mesh.protocol_floor_raised` |
+| Mesh: membership | `office.enrolled`, `office.revoked`, `office.retired`, `office.advertised`, `office.capabilities_advertised`, `board_key.enrolled`, `key_epoch.rotated`, `mesh.protocol_floor_raised` |
 | Mesh: coordination | `lease.claimed`, `lease.renewed`, `lease.released`, `lease.expired`, `task.placed`, `task.reassignable`, `agent.rehomed`, `agent.seconded`, `checkpoint.proposed`, `checkpoint.finalized` |
 | Mesh: sync and repair | `sync.completed`, `reconcile.started`, `reconcile.completed`, `event.rejected`, `conflict.opened`, `conflict.resolved`, `conflict.escalated`, `contribution.submitted` |
 | Mesh: workspaces and budget | `workspace.ref_updated`, `artifact.stored`, `repo.committed`, `allowance.granted`, `allowance.returned` |

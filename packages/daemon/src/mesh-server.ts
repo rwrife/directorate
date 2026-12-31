@@ -1,0 +1,158 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import {
+  type Clock,
+  ledgerPeer,
+  meshResponseHeader,
+  openMeshMessage,
+  sealMeshMessage,
+} from '@directorate/core';
+import {
+  MESH_BODY_MAX,
+  MESH_PATHS,
+  MESH_PROTOCOL,
+  type MeshOfficeInfo,
+  meshReadRequestSchema,
+  meshWriteRequestSchema,
+  type SignedEvent,
+} from '@directorate/shared';
+import { type CompanyService, enrolledKey } from './companies.js';
+import type { Logger } from './logger.js';
+import type { Office } from './office.js';
+
+/**
+ * The mesh listener's routes (ADR-0029), served apart from the Board's API. Which office listens
+ * is public; everything about a company travels sealed and signed, and only enrolled offices are
+ * answered.
+ */
+
+export interface MeshHandlerOptions {
+  readonly companies: CompanyService;
+  readonly office: Office;
+  readonly clock: Clock;
+  readonly logger: Logger;
+}
+
+const COMPANY_ROUTE = /^\/mesh\/v1\/companies\/([A-Za-z0-9_]{1,64})\/(frontier|read|write)$/;
+/** A sealed body and its envelope. */
+const REQUEST_MAX = MESH_BODY_MAX + 64 * 1024;
+
+export function createMeshHandler(
+  options: MeshHandlerOptions,
+): (request: IncomingMessage, response: ServerResponse) => void {
+  return (request, response) => {
+    handle(options, request, response).catch((error: unknown) => {
+      options.logger.error('A mesh request failed', {
+        path: request.url,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      if (!response.headersSent) refuse(response, 500, 'internal', 'The request failed');
+      else response.destroy();
+    });
+  };
+}
+
+async function handle(
+  options: MeshHandlerOptions,
+  request: IncomingMessage,
+  response: ServerResponse,
+): Promise<void> {
+  const { companies, office, clock, logger } = options;
+  const path = request.url ?? '/';
+  if (path === MESH_PATHS.office) {
+    if (request.method !== 'GET') return refuse(response, 405, 'method_not_allowed', 'Use GET');
+    const info: MeshOfficeInfo = { office: office.keys.officeId, protocol: MESH_PROTOCOL };
+    return send(response, 200, info);
+  }
+  const route = COMPANY_ROUTE.exec(path);
+  if (!route) return refuse(response, 404, 'not_found', 'There is no such mesh route');
+  if (request.method !== 'POST') return refuse(response, 405, 'method_not_allowed', 'Use POST');
+  const company = companies.byId(route[1] as string);
+  const key = company?.companyKey;
+  if (!company || !key) {
+    request.resume();
+    return refuse(response, 404, 'not_found', 'This office does not sync that company');
+  }
+  const text = await readBody(request, REQUEST_MAX);
+  if (text === null) return refuse(response, 413, 'too_large', 'The message is too large');
+  let envelope: unknown;
+  try {
+    envelope = JSON.parse(text);
+  } catch {
+    return refuse(response, 400, 'bad_request', 'The message is not JSON');
+  }
+  const opened = openMeshMessage(envelope, {
+    company: company.id,
+    self: office.keys.officeId,
+    key,
+    publicKeyFor: enrolledKey(company),
+    now: clock.now(),
+    expect: { kind: 'request', method: 'POST', path },
+  });
+  if (!opened.ok) {
+    if (opened.security) {
+      logger.warn('Refused a mesh request', { slug: company.slug, reason: opened.reason });
+    }
+    return refuse(
+      response,
+      opened.security ? 403 : 400,
+      opened.security ? 'forbidden' : 'bad_request',
+      opened.reason,
+    );
+  }
+
+  const peer = ledgerPeer(company.ledger);
+  let status = 200;
+  let body: unknown;
+  const operation = route[2];
+  if (operation === 'frontier') {
+    body = await peer.frontier();
+  } else if (operation === 'read') {
+    const parsed = meshReadRequestSchema.safeParse(opened.body);
+    if (parsed.success) body = await peer.read(parsed.data.from, parsed.data.limit);
+    else [status, body] = [400, refusal('bad_request', 'The read request is malformed')];
+  } else {
+    const parsed = meshWriteRequestSchema.safeParse(opened.body);
+    if (parsed.success) {
+      // The ledger verifies each entry; the transport only carries them.
+      body = await peer.write(parsed.data.entries as readonly SignedEvent[]);
+    } else {
+      [status, body] = [400, refusal('bad_request', 'The write request is malformed')];
+    }
+  }
+  const header = meshResponseHeader(opened.header, status, clock.now());
+  send(response, status, sealMeshMessage(header, body, key, office.keys));
+}
+
+/** The request body, or null if it is larger than `max` bytes. */
+function readBody(request: IncomingMessage, max: number): Promise<string | null> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let tooLarge = false;
+    request.on('data', (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > max) tooLarge = true;
+      if (!tooLarge) chunks.push(chunk);
+    });
+    request.on('end', () => resolve(tooLarge ? null : Buffer.concat(chunks).toString('utf8')));
+    request.on('error', reject);
+  });
+}
+
+function refusal(code: string, message: string) {
+  return { error: { code, message } };
+}
+
+function refuse(response: ServerResponse, status: number, code: string, message: string): void {
+  send(response, status, refusal(code, message));
+}
+
+function send(response: ServerResponse, status: number, body: unknown): void {
+  const text = JSON.stringify(body);
+  response.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': Buffer.byteLength(text),
+    'cache-control': 'no-store',
+  });
+  response.end(text);
+}
