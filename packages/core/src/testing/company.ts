@@ -109,6 +109,18 @@ export function knowledgeTemplateFiles(): Map<string, string> {
   return files;
 }
 
+/** The mini template plus a CFO, who manages budgets (ADR-0027). */
+export function financeTemplateFiles(): Map<string, string> {
+  const files = miniTemplateFiles();
+  files.set(
+    'agents/cfo.md',
+    agentFile(
+      'handle: cfo\nname: CFO\nrole: cfo\ntier: 1\ndepartment: null\nreports_to: ceo\ntools: [budget.manage]',
+    ),
+  );
+  return files;
+}
+
 /** Gives every agent in template files these tools on top of its own. */
 export function withTools(
   files: Map<string, string>,

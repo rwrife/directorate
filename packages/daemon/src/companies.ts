@@ -43,7 +43,7 @@ import {
 import { SqliteEventStore, SqliteTextIndex, SqliteVectorStore } from '@directorate/storage-sqlite';
 import { approvalsWaiting } from './approvals.js';
 import { ApiError } from './errors.js';
-import { BOARD_IDENTITY, type GitIdentity, type GitVersioning } from './git.js';
+import { actorIdentity, BOARD_IDENTITY, type GitIdentity, type GitVersioning } from './git.js';
 import type { Logger } from './logger.js';
 import type { Office } from './office.js';
 import { companyPaths } from './paths.js';
@@ -264,6 +264,7 @@ export class CompanyService {
     entries: Partial<CompanyConfig>,
     message: string,
     event?: string,
+    author: GitIdentity = BOARD_IDENTITY,
   ): Promise<void> {
     const path = join(company.dir, 'company.yaml');
     await writeFile(path, insertYamlKeys(await readFile(path, 'utf8'), entries));
@@ -271,7 +272,54 @@ export class CompanyService {
       ...company.definition,
       config: { ...company.definition.config, ...entries },
     };
-    await this.#commit(company, message, event);
+    await this.#commit(company, message, event, author);
+  }
+
+  /**
+   * Writes the company's cap back to `company.yaml` when an agent changed it (the CFO, through the
+   * Board's approval), so opening the company again does not take the file for the Board's edit.
+   */
+  async #writeBudgetBack(company: HostedCompany, event: SignedEvent): Promise<void> {
+    const state = company.runner.state;
+    const budget = state.governance.budget;
+    const cap = budget.caps.company;
+    if (!cap || cap.setBy !== event.id) return;
+    const file = company.definition.config.budget;
+    if (
+      file.tokens_per_month === cap.tokens &&
+      file.warn_at === budget.warnAt &&
+      file.pause_at === budget.pauseAt
+    ) {
+      return;
+    }
+    const agent = state.org.agents[event.actor];
+    try {
+      await this.writeConfig(
+        company,
+        {
+          budget: {
+            tokens_per_month: cap.tokens,
+            warn_at: budget.warnAt,
+            pause_at: budget.pauseAt,
+          },
+        },
+        cap.tokens === null
+          ? "Remove the company's token cap"
+          : `Cap the company at ${cap.tokens} tokens a month`,
+        event.id,
+        actorIdentity(event.actor, agent),
+      );
+      this.#options.logger.info("Wrote the company's new cap to company.yaml", {
+        slug: company.slug,
+        by: agent ? agent.handle : event.actor,
+        tokensPerMonth: cap.tokens,
+      });
+    } catch (error) {
+      this.#options.logger.error("Could not write the company's cap to company.yaml", {
+        slug: company.slug,
+        error: (error as Error).message,
+      });
+    }
   }
 
   /**
@@ -492,8 +540,16 @@ export class CompanyService {
         logger.error('Scheduling agents failed', { slug, error: (error as Error).message }),
     });
     // Approvals that reach the Board, and approved actions as they run, are logged as they arrive,
-    // from any office.
+    // from any office. A company cap an agent changed is written back to company.yaml.
     const unwatch = opened.ledger.subscribe((events) => {
+      const capped = events.filter(
+        (e) =>
+          e.type === EVENT_TYPES.budgetSet &&
+          e.actor !== 'board' &&
+          (e.payload as { scope?: string }).scope === 'company',
+      );
+      const last = capped.at(-1);
+      if (last) void runner.idle().then(() => this.#writeBudgetBack(company, last));
       for (const event of events) {
         if (event.type !== EVENT_TYPES.approvalExecuted) continue;
         const { approval, ok, error } = event.payload as {

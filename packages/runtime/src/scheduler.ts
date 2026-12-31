@@ -81,6 +81,7 @@ const GOVERNANCE_TYPES: ReadonlySet<string> = new Set([
   EVENT_TYPES.approvalRequested,
   EVENT_TYPES.approvalDecided,
   EVENT_TYPES.approvalExecuted,
+  EVENT_TYPES.budgetThresholdCrossed,
 ]);
 
 /** Entries that can leave knowledge notices for agents or the curator. */

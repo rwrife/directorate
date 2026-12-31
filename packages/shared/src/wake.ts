@@ -34,14 +34,19 @@ export const WAKE_READ_MAX = 1000;
 
 /** An item a knowledge notice can be about. */
 const KNOWLEDGE_ITEM_REGEX = /^(?:qst|kcd|pag|gol)_[0-9A-HJKMNP-TV-Z]{26}$/;
-/** An item a governance notice can be about (ADR-0027). */
-const GOVERNANCE_ITEM_REGEX = /^apr_[0-9A-HJKMNP-TV-Z]{26}$/;
+/**
+ * An item a governance notice can be about (ADR-0027): an approval, or the
+ * `budget.threshold_crossed` entry of a crossing.
+ */
+const GOVERNANCE_ITEM_REGEX = /^(?:apr_[0-9A-HJKMNP-TV-Z]{26}|[0-9a-f]{64})$/;
 
 const wakeId = z.string().regex(WAKE_ID_REGEX, 'Expected a wake id');
 const knowledgeItem = z
   .string()
   .regex(KNOWLEDGE_ITEM_REGEX, 'Expected a question, candidate, page or goal id');
-const governanceItem = z.string().regex(GOVERNANCE_ITEM_REGEX, 'Expected an approval id');
+const governanceItem = z
+  .string()
+  .regex(GOVERNANCE_ITEM_REGEX, 'Expected an approval id or a budget crossing entry');
 const eventId = z.string().regex(EVENT_ID_REGEX, 'Expected an event id');
 const count = z.int().min(0).max(Number.MAX_SAFE_INTEGER);
 const toolName = z.string().max(100).regex(TOOL_NAME_REGEX, 'Invalid tool name');
@@ -145,11 +150,11 @@ export const agentSleptPayloadSchema = z.strictObject({
     .max(WAKE_READ_MAX)
     .refine((ids) => new Set(ids).size === ids.length, 'Knowledge ids must be unique')
     .optional(),
-  /** The approvals whose governance notices the wake showed, now cleared (ADR-0027). */
+  /** The items whose governance notices the wake showed, now cleared (ADR-0027). */
   governance: z
     .array(governanceItem)
     .max(WAKE_READ_MAX)
-    .refine((ids) => new Set(ids).size === ids.length, 'Approval ids must be unique')
+    .refine((ids) => new Set(ids).size === ids.length, 'Governance items must be unique')
     .optional(),
 });
 export type AgentSleptPayload = z.infer<typeof agentSleptPayloadSchema>;

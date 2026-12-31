@@ -1,9 +1,16 @@
 import {
   type ApprovalRecord,
+  budgetPeriod,
+  budgetScopeName,
   type CompanyModel,
+  cfoOf,
+  crossingOf,
   type GovernanceNotice,
   nextReviewer,
   pendingApprovalsOf,
+  resolveBudgetScope,
+  scopeBudget,
+  spentIn,
   type ToolSpec,
 } from '@directorate/core';
 import {
@@ -11,12 +18,14 @@ import {
   APPROVAL_REASON_MAX,
   APPROVAL_SUMMARY_MAX,
   approvalRequestArgumentsSchema,
+  type BudgetManageArguments,
+  budgetManageArgumentsSchema,
   DECISION_RULE,
   EVENT_TYPES,
   newId,
   parsePayload,
 } from '@directorate/shared';
-import { argumentsError, type Tool } from './tool-types.js';
+import { argumentsError, type Tool, type ToolRun } from './tool-types.js';
 
 /** Governance tools and what a governance wake shows (ADR-0027). */
 
@@ -97,14 +106,154 @@ export const approvalRequest: Tool = {
   },
 };
 
-export const GOVERNANCE_TOOLS: readonly Tool[] = [approvalRequest];
+export const BUDGET_MANAGE: ToolSpec = {
+  name: 'budget.manage',
+  description:
+    "Set the token cap of a department, an agent or a goal: the most it may spend in a month (a goal: over its life). Work it covers pauses when it reaches the cap. Changing the company's own cap needs the Board: the call becomes a request they decide, and it runs once they approve.",
+  parameters: {
+    type: 'object',
+    properties: {
+      scope: {
+        type: 'string',
+        description: 'company, a department (#engineering), an agent (@handle) or a goal id.',
+        maxLength: 100,
+      },
+      tokens: {
+        type: ['integer', 'null'],
+        minimum: 1,
+        description: 'The cap in tokens (input plus output), or null to remove the cap.',
+      },
+    },
+    required: ['scope', 'tokens'],
+    additionalProperties: false,
+  },
+};
 
-/** What woke an agent for a governance notice: a request to review, or how its own one ended. */
+interface BudgetChange {
+  readonly scope: string;
+  readonly name: string;
+  readonly tokens: number | null;
+  readonly was: number | null;
+}
+
+function budgetChange(raw: unknown, run: ToolRun): BudgetChange | { error: string } {
+  const args = parsePayload(budgetManageArgumentsSchema, raw);
+  if (!args.ok) return argumentsError(args.reason);
+  const { scope: ref, tokens }: BudgetManageArguments = args.value;
+  const { org, work, governance } = run.model;
+  const resolved = resolveBudgetScope(org, work, ref);
+  if (!resolved.ok) return { error: resolved.reason };
+  const { scope } = resolved;
+  const name = budgetScopeName(org, work, scope);
+  const was = governance.budget.caps[scope]?.tokens ?? null;
+  return { scope, name, tokens, was };
+}
+
+export const budgetManage: Tool = {
+  spec: BUDGET_MANAGE,
+  plan(raw, run) {
+    const change = budgetChange(raw, run);
+    if ('error' in change) return change;
+    if (cfoOf(run.model.org) !== run.agent.id) return { error: 'Only the CFO sets budgets' };
+    const { scope, name, tokens, was } = change;
+    if (tokens === was) {
+      return {
+        error:
+          tokens === null
+            ? `${name} has no cap already`
+            : `The cap of ${name} is already ${count(tokens)} tokens`,
+      };
+    }
+    const budget = run.model.governance.budget;
+    const company = scope === 'company';
+    return {
+      drafts: [
+        {
+          type: EVENT_TYPES.budgetSet,
+          actor: run.agent.id as never,
+          subject: company ? null : scope.slice(scope.indexOf(':') + 1),
+          causationId: run.causationId,
+          correlationId: run.correlationId,
+          payload: {
+            scope,
+            tokens,
+            warnAt: company ? budget.warnAt : null,
+            pauseAt: company ? budget.pauseAt : null,
+            approval: company ? (run.approval ?? null) : null,
+          },
+        },
+      ],
+      reply: () => ({ scope: name, cap: tokens, was }),
+    };
+  },
+  actionClass: (raw, run) => {
+    const change = budgetChange(raw, run);
+    return !('error' in change) && change.scope === 'company' ? 'raise' : 'budget';
+  },
+  summarize(raw, run) {
+    const change = budgetChange(raw, run);
+    if ('error' in change) return 'Change a budget';
+    const { scope, name, tokens, was } = change;
+    const per = scope.startsWith('goal:') ? 'over its life' : 'a month';
+    const before = was === null ? 'no cap' : count(was);
+    return tokens === null
+      ? `Remove the cap of ${name} (now ${before})`
+      : `Cap ${name} at ${count(tokens)} tokens ${per} (now ${before})`;
+  },
+};
+
+export const GOVERNANCE_TOOLS: readonly Tool[] = [approvalRequest, budgetManage];
+
+/**
+ * The CFO's view of the budgets (ADR-0027): every capped scope with its spend and status, and the
+ * month's largest spenders.
+ */
+export function budgetPicture(model: CompanyModel, now: number): string {
+  const budget = model.governance.budget;
+  const { org, work } = model;
+  const percent = (share: number) => `${Math.round(share * 100)}%`;
+  const lines = [
+    `Budgets in ${budgetPeriod(now)} (each cap warns at ${percent(budget.warnAt)} and pauses at ${percent(budget.pauseAt)}):`,
+  ];
+  const capped = Object.entries(budget.caps)
+    .filter(([, cap]) => cap.tokens !== null)
+    .map(([scope]) => scopeBudget(budget, scope, now))
+    .sort((a, b) =>
+      a.scope === 'company' ? -1 : b.scope === 'company' ? 1 : a.scope < b.scope ? -1 : 1,
+    );
+  for (const row of capped) {
+    const cap = row.cap as number;
+    const per = row.period === 'total' ? ' over its life' : '';
+    lines.push(
+      `- ${budgetScopeName(org, work, row.scope)}: ${count(row.spent)} of ${count(cap)} tokens${per} (${percent(row.spent / cap)}), ${row.status}`,
+    );
+  }
+  if (capped.length === 0) lines.push('- No scope has a cap.');
+  const period = budgetPeriod(now);
+  const spenders = Object.values(org.agents)
+    .map((a) => ({ handle: a.handle, spent: spentIn(budget, `agent:${a.id}`, period) }))
+    .filter((a) => a.spent > 0)
+    .sort((a, b) => b.spent - a.spent || (a.handle < b.handle ? -1 : 1))
+    .slice(0, 5);
+  lines.push(
+    spenders.length > 0
+      ? `Largest spenders this month: ${spenders.map((s) => `@${s.handle} ${count(s.spent)}`).join(', ')}.`
+      : 'Nobody has spent anything this month.',
+  );
+  return lines.join('\n');
+}
+
+/**
+ * What woke an agent for a governance notice: a request to review, how its own one ended, or a
+ * budget threshold crossed.
+ */
 export function governanceTrigger(
   model: CompanyModel,
   agent: { readonly id: string; readonly tools: readonly string[] },
   notice: GovernanceNotice,
+  now: number,
 ): string {
+  if (notice.reason === 'budget_crossed') return budgetTrigger(model, agent, notice, now);
   const approval = model.governance.approvals[notice.item];
   if (!approval) return `You were woken about approval ${notice.item}, which no longer exists.`;
   const lines: string[] = [];
@@ -146,6 +295,42 @@ export function governanceTrigger(
     );
   }
   return lines.join('\n');
+}
+
+function budgetTrigger(
+  model: CompanyModel,
+  agent: { readonly tools: readonly string[] },
+  notice: GovernanceNotice,
+  now: number,
+): string {
+  const budget = model.governance.budget;
+  const crossing = crossingOf(budget, notice.item);
+  if (!crossing) return `You were woken about a budget entry ${notice.item}, which was not found.`;
+  const { scope, period, level, cap } = crossing;
+  const name = budgetScopeName(model.org, model.work, scope);
+  const when = period === 'total' ? 'over its life' : `in ${period}`;
+  const share = level === 'warn' ? budget.warnAt : budget.pauseAt;
+  const lines = [
+    `You were woken because ${name} reached the ${level === 'warn' ? 'warning' : 'pause'} level of its budget: ${Math.round(share * 100)}% of its cap of ${count(cap)} tokens ${when}. It has spent ${count(spentIn(budget, scope, period))}.`,
+  ];
+  if (level === 'pause') {
+    lines.push(
+      period === 'total'
+        ? 'Work it covers is paused until its cap is raised.'
+        : 'Work it covers is paused until its cap is raised or the month ends.',
+    );
+  }
+  lines.push('', budgetPicture(model, now), '');
+  lines.push(
+    agent.tools.includes('budget.manage')
+      ? "Decide what to do: rebalance department, agent and goal caps with budget.manage, tell the owners with message.send, or raise the company's cap with budget.manage, which the Board must approve. Doing nothing is fine if the spend is expected."
+      : 'You cannot change budgets; tell the Board what you recommend with message.send.',
+  );
+  return lines.join('\n');
+}
+
+function count(tokens: number): string {
+  return tokens.toLocaleString('en-US');
 }
 
 function reviewing(model: CompanyModel, approval: ApprovalRecord): string {

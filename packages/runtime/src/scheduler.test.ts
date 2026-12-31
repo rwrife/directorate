@@ -2,6 +2,7 @@ import type { ModelProvider, ModelRequest, ModelResponse, ToolCall } from '@dire
 import {
   appendChecked,
   boardPost,
+  financeTemplateFiles,
   foundTestCompany,
   miniTemplateFiles,
   seededIds,
@@ -102,9 +103,11 @@ async function setup(
     tools?: string[];
     /** Settings for company.yaml's knowledge block. */
     knowledge?: Record<string, number>;
+    /** Template files; the mini template if absent. */
+    files?: Map<string, string>;
   } = {},
 ) {
-  const files = withTools(miniTemplateFiles(), options.tools ?? ['message.send']);
+  const files = withTools(options.files ?? miniTemplateFiles(), options.tools ?? ['message.send']);
   if (options.knowledge) {
     const settings = Object.entries(options.knowledge).map(
       ([key, value]) => `  ${key}: ${value}\n`,
@@ -117,6 +120,7 @@ async function setup(
     ceo: handles.ceo as string,
     head: handles['eng-head'] as string,
     dev: handles.dev as string,
+    cfo: handles.cfo as string,
   };
   const provider = new TestProvider(options.script ?? (() => null));
   const limits: RuntimeLimits = {
@@ -1042,5 +1046,96 @@ describe('the scheduler and gated actions', () => {
       error: expect.stringMatching(/gol_01ARYZ6S41TSV4RRFFQ69G5FAV/),
     });
     expect(model.governance.notices[ids.ceo]?.map((n) => n.item)).toEqual([good, stale]);
+  });
+});
+
+describe('the scheduler and the CFO', () => {
+  it("sets caps itself, and changes the company's once the Board approves", async () => {
+    const calls = [
+      { scope: '#eng', tokens: 50_000 },
+      { scope: 'company', tokens: 2_000_000 },
+    ];
+    const { test, ids, provider, scheduler } = await setup({
+      files: financeTemplateFiles(),
+      script: (agent, request) => {
+        const args = agent === 'cfo' && request.messages.length === 2 ? calls.shift() : undefined;
+        return args
+          ? {
+              content: 'Rebalancing.',
+              toolCalls: [{ id: 'call_1', name: 'budget.manage', arguments: args }],
+            }
+          : null;
+      },
+    });
+    await scheduler.start();
+    await scheduler.wake(ids.cfo);
+    await scheduler.idle();
+    expect((await test.model()).governance.budget.caps['department:eng']).toMatchObject({
+      tokens: 50_000,
+    });
+
+    await scheduler.wake(ids.cfo);
+    await scheduler.idle();
+    let model = await test.model();
+    const [approval] = Object.values(model.governance.approvals);
+    expect(approval).toMatchObject({
+      tool: 'budget.manage',
+      class: 'raise',
+      rule: 'class:raise',
+      summary: 'Cap the company at 2,000,000 tokens a month (now no cap)',
+      status: 'pending',
+    });
+    expect(model.governance.budget.caps.company?.tokens ?? null).toBeNull();
+
+    await appendChecked(test, {
+      type: EVENT_TYPES.approvalDecided,
+      actor: 'board',
+      payload: { approval: approval?.id as string, verdict: 'approved', note: 'Fine.' },
+    });
+    await scheduler.idle();
+    model = await test.model();
+    expect(model.governance.budget).toMatchObject({
+      caps: { company: { tokens: 2_000_000 } },
+      warnAt: 0.8,
+      pauseAt: 1,
+    });
+    const set = (await entries(test, EVENT_TYPES.budgetSet)).at(-1);
+    expect(set).toMatchObject({ actor: ids.cfo, payload: { approval: approval?.id } });
+    expect(model.governance.approvals[approval?.id as string]?.executed?.ok).toBe(true);
+    const cfo = provider.requests.filter((r) => r.metadata?.agent === 'cfo').at(-1);
+    expect(cfo?.messages[1]?.content).toContain('The action ran: budget.manage');
+  });
+
+  it('wakes the CFO when a cap is crossed, with the budget picture', async () => {
+    const { test, ids, provider, scheduler } = await setup({ files: financeTemplateFiles() });
+    await appendChecked(test, {
+      type: EVENT_TYPES.budgetSet,
+      actor: 'board',
+      payload: {
+        scope: `agent:${ids.dev}`,
+        tokens: 120,
+        warnAt: null,
+        pauseAt: null,
+        approval: null,
+      },
+    });
+    await scheduler.start();
+    await scheduler.wake(ids.dev);
+    await scheduler.idle();
+
+    const [crossing] = await entries(test, EVENT_TYPES.budgetThresholdCrossed);
+    expect(crossing?.payload).toMatchObject({ level: 'warn', spent: 110, cap: 120 });
+    expect(await wokeFor(test, ids.cfo)).toEqual([
+      { kind: 'governance', message: null, item: crossing?.id },
+    ]);
+    const cfo = provider.requests.find((r) => r.metadata?.agent === 'cfo');
+    const trigger = cfo?.messages[1]?.content ?? '';
+    expect(trigger).toContain(
+      'You were woken because @dev reached the warning level of its budget: 80% of its cap of 120 tokens in 2026-01. It has spent 110.',
+    );
+    expect(trigger).toContain('- @dev: 110 of 120 tokens (92%), warning');
+    expect(trigger).toContain('Largest spenders this month: @dev 110.');
+    expect(cfo?.messages[0]?.content).toContain('You manage budgets');
+    expect((await test.model()).governance.notices[ids.cfo]).toBeUndefined();
   });
 });

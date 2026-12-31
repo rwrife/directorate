@@ -159,3 +159,15 @@ export const approvalRequestArgumentsSchema = z.object({
   reason: z.string().trim().max(APPROVAL_REASON_MAX).default(''),
 });
 export type ApprovalRequestArguments = z.infer<typeof approvalRequestArgumentsSchema>;
+
+/** The role of the agent who manages budgets (ADR-0027). */
+export const CFO_ROLE = 'cfo';
+
+/** Arguments of the `budget.manage` tool. Unknown keys are ignored: models add them. */
+export const budgetManageArgumentsSchema = z.object({
+  /** `company`, a department (`#engineering`), an agent (`@handle`) or a goal id. */
+  scope: z.string().trim().min(1).max(100),
+  /** Tokens per period, or null to remove the cap. */
+  tokens: z.int().positive().max(Number.MAX_SAFE_INTEGER).nullable(),
+});
+export type BudgetManageArguments = z.infer<typeof budgetManageArgumentsSchema>;

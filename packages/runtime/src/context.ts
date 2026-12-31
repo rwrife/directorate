@@ -53,6 +53,8 @@ export interface ContextInput {
   readonly tools: readonly ToolSpec[];
   /** Input token budget for the two messages and the tool specs. */
   readonly budget: number;
+  /** The time of the wake, for budgets; the latest entry's if absent. */
+  readonly now?: number;
 }
 
 export interface AssembledContext {
@@ -163,6 +165,10 @@ export function assembleContext(input: ContextInput): AssembledContext {
   }
 }
 
+function nowOf(input: ContextInput): number {
+  return input.now ?? Date.now();
+}
+
 function questionAgent(input: ContextInput) {
   return { id: input.agent.id, tools: input.tools.map((t) => t.name) };
 }
@@ -266,6 +272,11 @@ function rules(input: ContextInput): string {
       '- When a decision is above your authority (spending a lot, changing direction, anything risky), ask the Board with approval.request instead of deciding. You are woken with the answer.',
     );
   }
+  if (tools.includes('budget.manage')) {
+    knowledge.push(
+      "- You manage budgets: you are woken when a cap's warning or pause level is reached. Set department, agent and goal caps with budget.manage. The company's cap is the Board's, so changing it becomes a request they decide.",
+    );
+  }
   if (tools.includes('knowledge.answer')) {
     knowledge.push(
       '- Answer the questions waiting for you with knowledge.answer when you can, citing refs. Answers become knowledge others can find.',
@@ -299,7 +310,9 @@ function userMessage(
   const { trigger } = input;
   const lines: string[] = [];
   if (trigger.governance) {
-    lines.push(governanceTrigger(input.model, questionAgent(input), trigger.governance));
+    lines.push(
+      governanceTrigger(input.model, questionAgent(input), trigger.governance, nowOf(input)),
+    );
   } else if (trigger.notice) {
     lines.push(
       workTrigger(

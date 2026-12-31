@@ -4,6 +4,7 @@ import {
   type BudgetStatus,
   budgetSetPayloadSchema,
   budgetThresholdCrossedPayloadSchema,
+  CFO_ROLE,
   type CompanyDefaults,
   DEFAULT_PAUSE_AT,
   DEFAULT_WARN_AT,
@@ -13,10 +14,11 @@ import {
   parsePayload,
   type SignedEvent,
 } from '@directorate/shared';
+import type { ApprovalRecord } from './approvals.js';
 import { decodeHlc } from './hlc.js';
 import type { OrgState } from './org.js';
 import type { WakeState } from './wakes.js';
-import type { WorkState } from './work.js';
+import { resolveWorkRef, type WorkState } from './work.js';
 
 /**
  * Token budgets (ADR-0027): a cap per scope, and what each scope has spent per period. Spend is
@@ -89,6 +91,17 @@ export function scopesOf(org: OrgState, agent: string, goal: string | null): str
   ];
 }
 
+/**
+ * The CFO, who manages budgets (ADR-0027): the active director whose role is `cfo`, or null if
+ * there is none.
+ */
+export function cfoOf(org: OrgState): string | null {
+  const cfo = Object.values(org.agents)
+    .filter((a) => a.tier === 1 && a.role === CFO_ROLE && a.status === 'active')
+    .sort((a, b) => (a.handle < b.handle ? -1 : 1))[0];
+  return cfo?.id ?? null;
+}
+
 export interface BudgetContext {
   readonly org: OrgState;
   readonly work: WorkState;
@@ -102,6 +115,7 @@ export function applyBudgetEvent(
   state: BudgetState,
   context: BudgetContext,
   event: SignedEvent,
+  approvals: Readonly<Record<string, ApprovalRecord>> = {},
 ): BudgetResult {
   if (event.type === EVENT_TYPES.modelCalled) {
     // The wakes projection has already checked that the call belongs to the agent's wake.
@@ -124,8 +138,8 @@ export function applyBudgetEvent(
     const parsed = parsePayload(budgetSetPayloadSchema, event.payload);
     if (!parsed.ok) return { reject: parsed.reason };
     const payload: BudgetSetPayload = parsed.value;
-    if (event.actor !== 'board') return { reject: 'Only the Board sets budgets in this version' };
-    if (payload.approval !== null) return { reject: 'There is no such approval' };
+    const refused = budgetSetRefusal(context.org, approvals, event.actor, payload);
+    if (refused) return { reject: refused };
     const missing = missingScope(context, payload.scope);
     if (missing) return { reject: missing };
     return {
@@ -154,6 +168,42 @@ export function applyBudgetEvent(
   return state;
 }
 
+/**
+ * Who may set a cap: the Board any, the CFO a department's, an agent's or a goal's. The CFO changes
+ * the company's only by running an approved `budget.manage` call that raises it, which it cites.
+ */
+function budgetSetRefusal(
+  org: OrgState,
+  approvals: Readonly<Record<string, ApprovalRecord>>,
+  actor: string,
+  payload: BudgetSetPayload,
+): string | null {
+  if (actor === 'board') {
+    return payload.approval === null ? null : 'The Board sets budgets without an approval';
+  }
+  if (actor !== cfoOf(org)) return 'Only the Board or the CFO sets budgets';
+  if (payload.scope !== 'company') {
+    return payload.approval === null
+      ? null
+      : "Only a change to the company's cap cites an approval";
+  }
+  if (payload.approval === null)
+    return "The CFO changes the company's cap only with the Board's approval";
+  const approval = approvals[payload.approval];
+  if (
+    !approval ||
+    approval.requester !== actor ||
+    approval.tool !== 'budget.manage' ||
+    approval.class !== 'raise' ||
+    approval.arguments?.tokens !== payload.tokens
+  ) {
+    return 'The approval is not for this change';
+  }
+  if (approval.status !== 'approved') return 'The approval was not approved';
+  if (approval.executed) return 'The approval was already executed';
+  return null;
+}
+
 function missingScope(context: BudgetContext, scope: string): string | null {
   const [kind, id = ''] = scope.split(':') as [string, string?];
   if (kind === 'department' && !context.org.departments[id]) {
@@ -162,6 +212,63 @@ function missingScope(context: BudgetContext, scope: string): string | null {
   if (kind === 'agent' && !context.org.agents[id]) return 'The agent is not hired';
   if (kind === 'goal' && !context.work.goals[id]) return 'There is no such goal';
   return null;
+}
+
+/** A recorded crossing, from its `budget.threshold_crossed` entry; null if there is none. */
+export function crossingOf(
+  state: BudgetState,
+  entry: string,
+): { scope: string; period: string; level: BudgetLevel; cap: number } | null {
+  for (const [key, id] of Object.entries(state.crossings)) {
+    if (id !== entry) continue;
+    const [scope, period, level, cap] = key.split('|') as [string, string, BudgetLevel, string];
+    return { scope, period, level, cap: Number(cap) };
+  }
+  return null;
+}
+
+export type BudgetScopeResult =
+  { readonly ok: true; readonly scope: string } | { readonly ok: false; readonly reason: string };
+
+/**
+ * The budget scope a reference names: `company`, a department (`#engineering`,
+ * `department:engineering`), an agent (`@handle`, a handle or an agent id) or a goal (an id, a
+ * prefix of one, or `goal:<id>`).
+ */
+export function resolveBudgetScope(org: OrgState, work: WorkState, ref: string): BudgetScopeResult {
+  if (ref === 'company') return { ok: true, scope: 'company' };
+  const department = ref.startsWith('#')
+    ? ref.slice(1)
+    : ref.startsWith('department:')
+      ? ref.slice('department:'.length)
+      : null;
+  if (department !== null) {
+    return org.departments[department]
+      ? { ok: true, scope: `department:${department}` }
+      : { ok: false, reason: `There is no department #${department}` };
+  }
+  if (ref.startsWith('gol_') || ref.startsWith('goal:')) {
+    const found = resolveWorkRef(work, 'goal', ref.replace(/^goal:/, ''));
+    return found.ok ? { ok: true, scope: `goal:${found.id}` } : { ok: false, reason: found.reason };
+  }
+  const name = ref.replace(/^(?:agent:|@)/, '');
+  const agent = org.agents[name] ?? org.agents[org.handles[name] ?? ''];
+  return agent
+    ? { ok: true, scope: `agent:${agent.id}` }
+    : {
+        ok: false,
+        reason: `"${ref}" is not a budget scope: use company, #department, @handle or a goal id`,
+      };
+}
+
+/** How a scope reads to people: the company, `#department`, `@handle` or the goal's title. */
+export function budgetScopeName(org: OrgState, work: WorkState, scope: string): string {
+  if (scope === 'company') return 'the company';
+  const id = scope.slice(scope.indexOf(':') + 1);
+  if (scope.startsWith('department:')) return `#${id}`;
+  if (scope.startsWith('agent:')) return `@${org.agents[id]?.handle ?? id}`;
+  const goal = work.goals[id];
+  return goal ? `goal ${id} "${goal.title}"` : `goal ${id}`;
 }
 
 /** Tokens a scope spent in a period. */

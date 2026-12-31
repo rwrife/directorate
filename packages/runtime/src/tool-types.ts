@@ -34,6 +34,8 @@ export interface ToolRun {
    * it: questions the agent asks are then asked while answering it.
    */
   readonly question?: string | null;
+  /** The approval being run, when an approved call runs rather than a call in a wake (ADR-0027). */
+  readonly approval?: string | null;
 }
 
 /** A refusal, or the entries to write and what to tell the model once they are written. */

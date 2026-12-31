@@ -1,6 +1,17 @@
-import type { SignedEvent } from '@directorate/shared';
-import { type ApprovalState, applyApprovalEvent, emptyApprovals } from './approvals.js';
-import { applyBudgetEvent, type BudgetContext, type BudgetState, emptyBudget } from './budgets.js';
+import { EVENT_TYPES, type SignedEvent } from '@directorate/shared';
+import {
+  type ApprovalState,
+  addGovernanceNotice,
+  applyApprovalEvent,
+  emptyApprovals,
+} from './approvals.js';
+import {
+  applyBudgetEvent,
+  type BudgetContext,
+  type BudgetState,
+  cfoOf,
+  emptyBudget,
+} from './budgets.js';
 
 /** Governance (ADR-0027): budgets and approvals so far; security rules join them. */
 
@@ -22,8 +33,13 @@ export function applyGovernanceEvent(
   context: GovernanceContext,
   event: SignedEvent,
 ): GovernanceResult {
-  const budget = applyBudgetEvent(state.budget, context, event);
+  const budget = applyBudgetEvent(state.budget, context, event, state.approvals);
   if ('reject' in budget) return budget;
-  const next = budget === state.budget ? state : { ...state, budget };
+  let next = budget === state.budget ? state : { ...state, budget };
+  // A crossing recorded for the first time tells the CFO.
+  const cfo = cfoOf(context.org);
+  if (event.type === EVENT_TYPES.budgetThresholdCrossed && next !== state && cfo) {
+    next = addGovernanceNotice(next, context.org, event, cfo, event.id, 'budget_crossed');
+  }
   return applyApprovalEvent(next, context.org, event);
 }
