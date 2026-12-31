@@ -187,7 +187,7 @@ describe('the scheduler', () => {
     const reply = Object.values(model.messaging.messages).find((m) => m.author === ids.dev);
     expect(reply).toMatchObject({ channel: dm.channel, body: 'On it.', hops: 1 });
     expect(provider.requests).toHaveLength(2);
-    expect(scheduler.status()).toEqual({ running: [], queued: [] });
+    expect(scheduler.status()).toEqual({ running: [], queued: [], retrying: [] });
   });
 
   it('wakes the agents a message mentions, but not its author', async () => {
@@ -244,7 +244,7 @@ describe('the scheduler', () => {
     await vi.waitFor(() => expect(provider.requests).toHaveLength(1));
     await boardPost(test, '@dev', 'two');
     const third = await boardPost(test, '@dev', 'three');
-    expect(scheduler.status()).toEqual({ running: [ids.dev], queued: [] });
+    expect(scheduler.status()).toEqual({ running: [ids.dev], queued: [], retrying: [] });
     provider.release();
     await scheduler.idle();
 
@@ -263,7 +263,7 @@ describe('the scheduler', () => {
     await boardPost(test, '@dev', 'one');
     await boardPost(test, '@eng-head', 'two');
     await vi.waitFor(() => expect(provider.requests).toHaveLength(1));
-    expect(scheduler.status()).toEqual({ running: [ids.dev], queued: [ids.head] });
+    expect(scheduler.status()).toEqual({ running: [ids.dev], queued: [ids.head], retrying: [] });
     provider.release();
     await scheduler.idle();
 
@@ -297,7 +297,7 @@ describe('the scheduler', () => {
     await boardPost(test, '@dev', 'one');
     await vi.waitFor(() => expect(provider.requests).toHaveLength(1));
     const manual = scheduler.wake(ids.dev);
-    expect(scheduler.status()).toEqual({ running: [ids.dev], queued: [ids.dev] });
+    expect(scheduler.status()).toEqual({ running: [ids.dev], queued: [ids.dev], retrying: [] });
     provider.release();
 
     expect(await manual).toMatchObject({ status: 'slept', outcome: 'completed' });
@@ -777,10 +777,14 @@ describe('the scheduler and failing providers', () => {
     });
     await scheduler.start();
     const dm = await boardPost(test, '@dev', 'Can you fix the login bug?');
+    await vi.waitFor(() => expect(scheduler.status().retrying).toEqual([ids.dev]), {
+      interval: 1,
+    });
     await vi.waitFor(async () =>
       expect((await test.model()).wakes.agents[ids.dev]?.lastOutcome).toBe('completed'),
     );
     await scheduler.idle();
+    expect(scheduler.status().retrying).toEqual([]);
 
     expect(delays).toEqual([10, 20, 25]);
     expect(await wokeFor(test, ids.dev)).toEqual(

@@ -7,6 +7,7 @@
     { "path": "packages/providers" },
     { "path": "packages/runtime" },
     { "path": "packages/daemon" },
-    { "path": "apps/cli" }
+    { "path": "apps/cli" },
+    { "path": "apps/scenario" }
   ]
 }

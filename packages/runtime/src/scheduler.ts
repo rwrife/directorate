@@ -342,10 +342,14 @@ export class Scheduler {
     }
   }
 
-  /** Agents awake now, and agents waiting for a free slot. */
-  status(): { running: string[]; queued: string[] } {
+  /**
+   * Agents awake now, agents waiting for a free slot, and agents to be woken again after a wake
+   * their provider failed.
+   */
+  status(): { running: string[]; queued: string[]; retrying: string[] } {
     const running = [...this.#slots].filter(([, s]) => s.running).map(([agent]) => agent);
-    return { running, queued: [...this.#queue] };
+    const retrying = [...this.#retries].filter(([, r]) => r.timer).map(([agent]) => agent);
+    return { running, queued: [...this.#queue], retrying };
   }
 
   /**

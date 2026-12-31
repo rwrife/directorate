@@ -112,7 +112,7 @@ Design: [ADR-0028](adr/0028-v0-1-release-real-providers-scenario-and-packaging.m
 1. Design: ADR-0028.
 2. Resilient model calls: adapter retries, `requests_per_minute` pacing, and retried failed wakes. ✅ (#106)
 3. First-run commands: `provider add|list|remove|test` with config reload, and `company model`. ✅ (#107)
-4. The scenario: `apps/scenario`, its report and reuse measures, and its CI run on the demo model.
+4. The scenario: `apps/scenario`, its report and reuse measures, and its CI run on the demo model. ✅ (#108)
 5. The real-provider run: `scenario.yml` on GitHub Models, and the fixes it shows are needed.
 6. Packaging and release: the bundled `directorate` package, the template lookup and the release workflow.
 7. v0.1.0: `CHANGELOG.md`, README install and quickstart, the version bump and the tag.
@@ -122,7 +122,7 @@ Design: [ADR-0028](adr/0028-v0-1-release-real-providers-scenario-and-packaging.m
 - A scripted simulation of the `software-studio` company completes a goal offline in CI. ✅ (#76, on the demo model)
 - The same scenario runs against one real provider.
 - Budgets pause work at 100%, approvals gate the listed actions, stalled tasks escalate. ✅ (#75, #94, #96; shown offline on the demo model in #103)
-- Agents measurably reuse wiki knowledge instead of re-asking. Shown offline on the demo model (#90); measuring it with a real provider remains.
+- Agents measurably reuse wiki knowledge instead of re-asking. Shown offline on the demo model (#90) and measured by the scenario on any model (#108); measuring it with a real provider remains.
 
 ### Phase 7: Roaming (mesh), after v0.1
 
