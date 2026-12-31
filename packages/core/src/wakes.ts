@@ -34,6 +34,15 @@ export interface ActiveWake {
   readonly office: string;
 }
 
+/** A tool call an agent made, as the CISO sees it when reviewing the agent's requests. */
+export interface ToolUse {
+  readonly tool: string;
+  readonly outcome: 'ok' | 'failed' | 'denied';
+  /** Why it failed or was denied. */
+  readonly detail: string | null;
+  readonly at: number;
+}
+
 export interface AgentActivity {
   readonly wakes: number;
   readonly modelCalls: number;
@@ -43,6 +52,8 @@ export interface AgentActivity {
   readonly lastOutcome: WakeOutcome | null;
   /** Start times of the latest wakes, newest last, for rate limits. */
   readonly recent: readonly number[];
+  /** The latest tool calls, newest last. */
+  readonly tools: readonly ToolUse[];
 }
 
 export interface WakeState {
@@ -53,6 +64,8 @@ export interface WakeState {
 
 /** Wake start times kept per agent: enough for any hourly rate limit the schema allows. */
 export const RECENT_WAKES_KEPT = 256;
+/** Tool calls kept per agent. */
+export const RECENT_TOOLS_KEPT = 20;
 
 export const emptyWakes = (): WakeState => ({ active: {}, agents: {} });
 
@@ -64,6 +77,7 @@ const idleActivity: AgentActivity = {
   lastWokeAt: null,
   lastOutcome: null,
   recent: [],
+  tools: [],
 };
 
 export type WakeResult = WakeState | { readonly reject: string };
@@ -113,6 +127,9 @@ export function applyWakeEvent(state: WakeState, org: OrgState, event: SignedEve
     if (!parsed.ok) return { reject: parsed.reason };
     const problem = notInWake(state, event, parsed.value.wake);
     if (problem) return { reject: problem };
+    if (event.type === EVENT_TYPES.toolCalled || event.type === EVENT_TYPES.toolDenied) {
+      return recordToolUse(state, event);
+    }
     if (event.type !== EVENT_TYPES.modelCalled) return state;
     const usage = parsePayload(modelCalledPayloadSchema, event.payload);
     if (!usage.ok) return { reject: usage.reason };
@@ -153,6 +170,28 @@ export function applyWakeEvent(state: WakeState, org: OrgState, event: SignedEve
   }
 
   return state;
+}
+
+function recordToolUse(state: WakeState, event: SignedEvent): WakeState {
+  const payload = event.payload as { tool: string; ok?: boolean; error?: string | null };
+  const reason = (event.payload as { reason?: string }).reason;
+  const use: ToolUse =
+    event.type === EVENT_TYPES.toolDenied
+      ? { tool: payload.tool, outcome: 'denied', detail: reason ?? null, at: event.ts }
+      : {
+          tool: payload.tool,
+          outcome: payload.ok ? 'ok' : 'failed',
+          detail: payload.error ?? null,
+          at: event.ts,
+        };
+  const before = state.agents[event.actor] ?? idleActivity;
+  return {
+    ...state,
+    agents: {
+      ...state.agents,
+      [event.actor]: { ...before, tools: [...before.tools, use].slice(-RECENT_TOOLS_KEPT) },
+    },
+  };
 }
 
 function notInWake(state: WakeState, event: SignedEvent, wake: string): string | null {

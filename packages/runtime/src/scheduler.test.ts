@@ -1384,3 +1384,143 @@ describe('the scheduler and security rules', () => {
     });
   });
 });
+
+describe('the scheduler and security review', () => {
+  const hire = (handle: string, tools: string[]): Answer => ({
+    content: 'We need someone to run releases.',
+    toolCalls: [
+      {
+        id: 'call_1',
+        name: 'org.propose_hire',
+        arguments: {
+          handle,
+          name: 'Release Engineer',
+          department: '#eng',
+          reason: 'Releases take a day.',
+          role: 'release-engineer',
+          tools,
+          persona: 'You run releases.',
+        },
+      },
+    ],
+  });
+
+  it('has the CISO review hires that grant risky or unbuilt tools, with what the requester did', async () => {
+    const queue: Record<string, Answer[]> = {};
+    const { test, ids, provider, scheduler } = await setup({
+      files: securityTemplateFiles(),
+      script: (agent, request) => {
+        const queued = queue[agent]?.shift();
+        if (queued) return queued;
+        const trigger = request.messages[1]?.content ?? '';
+        if (agent !== 'ciso' || !trigger.startsWith('You were woken to review approval')) {
+          return null;
+        }
+        const approval = /apr_[0-9A-HJKMNP-TV-Z]{26}/.exec(trigger)?.[0] as string;
+        const deny = trigger.includes('@ops-2');
+        return {
+          content: 'Reviewing.',
+          toolCalls: [
+            {
+              id: 'call_1',
+              name: 'approval.review',
+              arguments: {
+                approval,
+                verdict: deny ? 'deny' : 'approve',
+                note: deny ? 'No shell for this role.' : 'The shell is sandboxed.',
+              },
+            },
+          ],
+        };
+      },
+    });
+    const ciso = (await test.model()).org.handles.ciso as string;
+    const last = (handle: string) =>
+      provider.requests.filter((r) => r.metadata?.agent === handle).at(-1);
+    await scheduler.start();
+
+    // A hire with only routine tools needs the Board alone, as before.
+    queue.ceo = [send('#eng', 'Hiring soon.'), hire('ops-0', ['message.send'])];
+    await scheduler.wake(ids.ceo);
+    await scheduler.wake(ids.ceo);
+    await scheduler.idle();
+    let model = await test.model();
+    const [plain] = Object.values(model.governance.approvals);
+    expect(plain).toMatchObject({ reviewers: ['board'], rule: 'autonomy:balanced' });
+
+    queue.ceo = [hire('ops-1', ['message.send', 'shell.run', 'goal.plan'])];
+    await scheduler.wake(ids.ceo);
+    await scheduler.idle();
+    model = await test.model();
+    const gated = Object.values(model.governance.approvals).find((a) => a.id !== plain?.id);
+    expect(gated).toMatchObject({
+      reviewers: [ciso, 'board'],
+      rule: 'autonomy:balanced grant:shell.run,goal.plan',
+      status: 'pending',
+      decisions: [{ by: ciso, verdict: 'approved', note: 'The shell is sandboxed.' }],
+    });
+    const review = last('ciso')?.messages[1]?.content ?? '';
+    expect(review).toContain(
+      'It needs approval because the requester works at the balanced autonomy level; and it would grant shell.run, goal.plan, which can act beyond routine work or are not built yet, so the CISO checks them.',
+    );
+    expect(review).toContain(
+      `What @ceo did lately, newest last:\n- Tool calls: message.send\n- Posted: "Hiring soon."\n- Asked ${plain?.id} (pending): Hire @ops-0`,
+    );
+    expect(JSON.parse(last('ciso')?.messages.at(-1)?.content ?? '{}')).toEqual({
+      ok: true,
+      approval: gated?.id,
+      verdict: 'approved',
+      status: 'pending',
+      waits_for: 'the Board',
+    });
+
+    // Its turn is over; the Board decides next.
+    queue.ciso = [
+      {
+        toolCalls: [
+          {
+            id: 'call_1',
+            name: 'approval.review',
+            arguments: {
+              approval: gated?.id as string,
+              verdict: 'denied',
+              note: 'Changed my mind.',
+            },
+          },
+        ],
+      },
+    ];
+    await scheduler.wake(ciso);
+    await scheduler.idle();
+    expect(last('ciso')?.messages.at(-1)?.content).toBe(
+      'Error: It is not your turn: it is waiting for the Board',
+    );
+    await appendChecked(test, {
+      type: EVENT_TYPES.approvalDecided,
+      actor: 'board',
+      payload: { approval: gated?.id as string, verdict: 'approved', note: '' },
+    });
+    await scheduler.idle();
+    model = await test.model();
+    expect(model.org.agents[model.org.handles['ops-1'] as string]?.status).toBe('active');
+
+    // At autonomous the CISO alone reviews, and a denial ends it.
+    await test.ledger.append({
+      type: EVENT_TYPES.autonomyChanged,
+      actor: 'board',
+      payload: { autonomy: 'autonomous' },
+    });
+    queue.ceo = [hire('ops-2', ['shell.run'])];
+    await scheduler.wake(ids.ceo);
+    await scheduler.idle();
+    model = await test.model();
+    const denied = Object.values(model.governance.approvals).find((a) =>
+      a.summary.includes('@ops-2'),
+    );
+    expect(denied).toMatchObject({ reviewers: [ciso], rule: 'grant:shell.run', status: 'denied' });
+    expect(model.org.handles['ops-2']).toBeUndefined();
+    expect(last('ceo')?.messages[1]?.content).toContain(
+      `your approval ${denied?.id} was denied by @ciso. Their note: "No shell for this role."`,
+    );
+  });
+});

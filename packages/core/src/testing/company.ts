@@ -127,7 +127,7 @@ export function securityTemplateFiles(): Map<string, string> {
   files.set(
     'agents/ciso.md',
     agentFile(
-      'handle: ciso\nname: CISO\nrole: ciso\ntier: 1\ndepartment: null\nreports_to: ceo\ntools: [policy.manage, approval.request]',
+      'handle: ciso\nname: CISO\nrole: ciso\ntier: 1\ndepartment: null\nreports_to: ceo\ntools: [policy.manage, approval.review, approval.request]',
     ),
   );
   return files;

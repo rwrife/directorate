@@ -86,6 +86,7 @@ export const orgProposeHire: Tool = {
     const { payload } = hire;
     return {
       drafts: [{ ...hire.draft, causationId: run.causationId, correlationId: run.correlationId }],
+      grants: payload.definition?.tools ?? [],
       reply: (_events, after) => {
         const buddy = payload.buddy ? after.org.agents[payload.buddy]?.handle : undefined;
         return {

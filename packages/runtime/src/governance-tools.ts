@@ -20,10 +20,12 @@ import {
 } from '@directorate/core';
 import {
   type Actor,
+  APPROVAL_NOTE_MAX,
   APPROVAL_PENDING_MAX,
   APPROVAL_REASON_MAX,
   APPROVAL_SUMMARY_MAX,
   approvalRequestArgumentsSchema,
+  approvalReviewArgumentsSchema,
   type BudgetManageArguments,
   budgetManageArgumentsSchema,
   DECISION_RULE,
@@ -313,7 +315,77 @@ export const policyManage: Tool = {
   },
 };
 
-export const GOVERNANCE_TOOLS: readonly Tool[] = [approvalRequest, budgetManage, policyManage];
+export const APPROVAL_REVIEW: ToolSpec = {
+  name: 'approval.review',
+  description:
+    'Approve or deny a request waiting for your review, with a note saying why; the requester is told it. Approving passes it to the next reviewer, if there is one, or lets the action run. Denying ends it.',
+  parameters: {
+    type: 'object',
+    properties: {
+      approval: { type: 'string', description: 'The approval id (apr_…).' },
+      verdict: { type: 'string', enum: ['approved', 'denied'] },
+      note: {
+        type: 'string',
+        description: 'Why, in a sentence or two: what you checked and what you found.',
+        maxLength: APPROVAL_NOTE_MAX,
+      },
+    },
+    required: ['approval', 'verdict', 'note'],
+    additionalProperties: false,
+  },
+};
+
+export const approvalReview: Tool = {
+  spec: APPROVAL_REVIEW,
+  plan(raw, run) {
+    const args = parsePayload(approvalReviewArgumentsSchema, raw);
+    if (!args.ok) return argumentsError(args.reason);
+    const { verdict, note } = args.value;
+    const approval = run.model.governance.approvals[args.value.approval];
+    if (!approval) return { error: `There is no approval ${args.value.approval}` };
+    if (approval.status !== 'pending') {
+      return { error: `The approval was already ${approval.status}` };
+    }
+    if (!approval.reviewers.includes(run.agent.id)) {
+      return { error: 'You are not one of its reviewers' };
+    }
+    const next = nextReviewer(approval);
+    if (next !== run.agent.id) {
+      return {
+        error: `It is not your turn: it is waiting for ${who(run.model, next ?? 'board')}`,
+      };
+    }
+    return {
+      drafts: [
+        {
+          type: EVENT_TYPES.approvalDecided,
+          actor: run.agent.id as Actor,
+          subject: approval.id,
+          causationId: run.causationId,
+          correlationId: run.correlationId,
+          payload: { approval: approval.id, verdict, note },
+        },
+      ],
+      reply: (_events, after) => {
+        const decided = after.governance.approvals[approval.id];
+        const then = decided ? nextReviewer(decided) : null;
+        return {
+          approval: approval.id,
+          verdict,
+          status: decided?.status ?? verdict,
+          waits_for: then ? who(after, then) : null,
+        };
+      },
+    };
+  },
+};
+
+export const GOVERNANCE_TOOLS: readonly Tool[] = [
+  approvalRequest,
+  approvalReview,
+  budgetManage,
+  policyManage,
+];
 
 /**
  * The CFO's view of the budgets (ADR-0027): every capped scope with its spend and status, and the
@@ -375,9 +447,13 @@ export function governanceTrigger(
       '',
       fence(model, approval),
       '',
+      `It needs approval because ${whyGated(model, approval.rule)}.`,
       reviewing(model, approval),
+      '',
+      recentActivity(model, approval),
+      '',
       agent.tools.includes('approval.review')
-        ? 'Approve or deny it with approval.review, with a note saying why.'
+        ? "Check it against the company's standards and security rules, then approve or deny it with approval.review, with a note saying why."
         : 'You have no tool to decide it yourself; if it matters, tell the Board what you think with message.send.',
     );
     return lines.join('\n');
@@ -493,6 +569,60 @@ function onboardingTrigger(
 
 function count(tokens: number): string {
   return tokens.toLocaleString('en-US');
+}
+
+/** Calls, messages and requests of a requester shown to its reviewer. */
+const ACTIVITY_SHOWN = 8;
+
+/** What a request's `rule` means, in words. */
+function whyGated(model: CompanyModel, rule: string): string {
+  if (rule === DECISION_RULE) return 'it is a decision the requester asked for';
+  const reasons = rule.split(' ').map((part) => {
+    const [kind, value = ''] = part.split(/:(.*)/s);
+    if (kind === 'class') return `${value} actions always need the Board`;
+    if (kind === 'autonomy') return `the requester works at the ${value} autonomy level`;
+    if (kind === 'grant') {
+      return `it would grant ${value.split(',').join(', ')}, which can act beyond routine work or are not built yet, so the CISO checks them`;
+    }
+    if (kind === 'rule') {
+      const found = model.governance.rules[value];
+      return found
+        ? `security rule ${value} says ${describePolicyRule(model.org, found)} (${found.reason})`
+        : `security rule ${value}, since removed`;
+    }
+    return part;
+  });
+  return reasons.join('; and ');
+}
+
+/** What the requester did lately: its tool calls, messages and other requests. */
+function recentActivity(model: CompanyModel, approval: ApprovalRecord): string {
+  const requester = approval.requester;
+  const name = who(model, requester);
+  const lines = [`What ${name} did lately, newest last:`];
+  const calls = (model.wakes.agents[requester]?.tools ?? []).slice(-ACTIVITY_SHOWN);
+  lines.push(
+    calls.length > 0
+      ? `- Tool calls: ${calls.map((c) => (c.outcome === 'ok' ? c.tool : `${c.tool} (${c.outcome}${c.detail ? `: ${clip(c.detail, 80)}` : ''})`)).join('; ')}`
+      : '- No tool calls yet.',
+  );
+  const posted = Object.values(model.messaging.messages)
+    .filter((m) => m.author === requester)
+    .sort((a, b) => a.seq - b.seq)
+    .slice(-3);
+  for (const m of posted) {
+    lines.push(`- Posted: "${clip(m.body.replace(/\s+/g, ' '), 160)}"`);
+  }
+  const others = Object.values(model.governance.approvals)
+    .filter((a) => a.requester === requester && a.id !== approval.id)
+    .sort((a, b) => a.requestedAt - b.requestedAt)
+    .slice(-3);
+  for (const a of others) lines.push(`- Asked ${a.id} (${a.status}): ${a.summary}`);
+  return lines.join('\n');
+}
+
+function clip(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
 function reviewing(model: CompanyModel, approval: ApprovalRecord): string {

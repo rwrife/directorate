@@ -160,6 +160,18 @@ export const approvalRequestArgumentsSchema = z.object({
 });
 export type ApprovalRequestArguments = z.infer<typeof approvalRequestArgumentsSchema>;
 
+/** Arguments of the `approval.review` tool. Unknown keys are ignored: models add them. */
+export const approvalReviewArgumentsSchema = z.object({
+  approval: approvalId,
+  /** `approve` and `deny` are accepted too: models write them. */
+  verdict: z
+    .enum([...APPROVAL_VERDICTS, 'approve', 'deny'])
+    .transform((v): ApprovalVerdict => (v.startsWith('approve') ? 'approved' : 'denied')),
+  /** Why: the requester is told. */
+  note: z.string().trim().min(1).max(APPROVAL_NOTE_MAX),
+});
+export type ApprovalReviewArguments = z.infer<typeof approvalReviewArgumentsSchema>;
+
 /** The role of the agent who manages budgets (ADR-0027). */
 export const CFO_ROLE = 'cfo';
 
