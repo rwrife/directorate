@@ -5,7 +5,11 @@ import {
   type CompanyModel,
   canSeeRef,
   cfoOf,
+  cisoOf,
   crossingOf,
+  describePolicyRule,
+  draftPolicyRule,
+  draftPolicyRuleRemoval,
   type GovernanceNotice,
   nextReviewer,
   pendingApprovalsOf,
@@ -25,7 +29,12 @@ import {
   DECISION_RULE,
   EVENT_TYPES,
   newId,
+  POLICY_EFFECTS,
+  POLICY_REASON_MAX,
+  POLICY_TOOLS_MAX,
+  type PolicyManageArguments,
   parsePayload,
+  policyManageArgumentsSchema,
 } from '@directorate/shared';
 import { argumentsError, type Tool, type ToolRun } from './tool-types.js';
 
@@ -204,7 +213,107 @@ export const budgetManage: Tool = {
   },
 };
 
-export const GOVERNANCE_TOOLS: readonly Tool[] = [approvalRequest, budgetManage];
+export const POLICY_MANAGE: ToolSpec = {
+  name: 'policy.manage',
+  description:
+    'Add or remove a security rule. A rule matches calls to the tools it names, by anyone or only by a department or an agent: deny refuses them, review sends them to you (the CISO) to approve first, approval sends them to the Board. Rules only tighten what the autonomy level allows. Adding one takes effect at once; removing one needs the Board: the call becomes a request they decide, and it runs once they approve.',
+  parameters: {
+    type: 'object',
+    properties: {
+      action: { type: 'string', enum: ['add', 'remove'] },
+      effect: {
+        type: 'string',
+        enum: [...POLICY_EFFECTS],
+        description: 'For add: what happens to matching calls.',
+      },
+      tools: {
+        type: 'array',
+        items: { type: 'string' },
+        maxItems: POLICY_TOOLS_MAX,
+        description:
+          'For add: the tools it covers, e.g. ["wiki.write"]. It cannot name policy.manage, approval.review or approval.request.',
+      },
+      department: {
+        type: 'string',
+        description: 'For add: only calls by this department (#engineering); omit for everyone.',
+      },
+      agent: {
+        type: 'string',
+        description: 'For add: only calls by this agent (@handle); omit for everyone.',
+      },
+      rule: { type: 'string', description: 'For remove: the rule id (pol_…).' },
+      reason: {
+        type: 'string',
+        description: 'Why, in a sentence: agents whose calls it refuses are told this.',
+        maxLength: POLICY_REASON_MAX,
+      },
+    },
+    required: ['action', 'reason'],
+    additionalProperties: false,
+  },
+};
+
+function policyArguments(raw: unknown): PolicyManageArguments | { error: string } {
+  const args = parsePayload(policyManageArgumentsSchema, raw);
+  return args.ok ? args.value : argumentsError(args.reason);
+}
+
+export const policyManage: Tool = {
+  spec: POLICY_MANAGE,
+  plan(raw, run) {
+    const args = policyArguments(raw);
+    if ('error' in args) return args;
+    const { org, governance } = run.model;
+    if (cisoOf(org) !== run.agent.id) return { error: 'Only the CISO manages security rules' };
+    const actor = run.agent.id as Actor;
+    const drafted =
+      args.action === 'add'
+        ? draftPolicyRule(org, args, actor, run.ids)
+        : draftPolicyRuleRemoval(
+            governance.rules,
+            args.rule,
+            args.reason,
+            actor,
+            run.approval ?? null,
+          );
+    if (!drafted.ok) return { error: drafted.reason };
+    const draft = {
+      ...drafted.draft,
+      causationId: run.causationId,
+      correlationId: run.correlationId,
+    };
+    return {
+      drafts: [draft],
+      reply: (_events, after) => {
+        const rule = after.governance.rules[drafted.rule];
+        return args.action === 'add'
+          ? {
+              rule: drafted.rule,
+              effect: args.effect,
+              applies: rule ? describePolicyRule(after.org, rule) : null,
+            }
+          : { removed: drafted.rule };
+      },
+    };
+  },
+  actionClass: (raw) => {
+    const args = policyArguments(raw);
+    return !('error' in args) && args.action === 'remove' ? 'policy' : 'routine';
+  },
+  summarize(raw, run) {
+    const args = policyArguments(raw);
+    if ('error' in args) return 'Change the security rules';
+    if (args.action === 'remove') {
+      const rule = run.model.governance.rules[args.rule];
+      return rule
+        ? `Remove security rule ${rule.id}: ${describePolicyRule(run.model.org, rule)}`
+        : `Remove security rule ${args.rule}`;
+    }
+    return `Add a security rule: ${args.effect} ${args.tools.join(', ')}`;
+  },
+};
+
+export const GOVERNANCE_TOOLS: readonly Tool[] = [approvalRequest, budgetManage, policyManage];
 
 /**
  * The CFO's view of the budgets (ADR-0027): every capped scope with its spend and status, and the

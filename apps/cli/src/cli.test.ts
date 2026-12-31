@@ -995,6 +995,70 @@ describe('approval commands', () => {
   });
 });
 
+describe('policy commands', () => {
+  beforeEach(async () => {
+    await startInProcess();
+    await cli(['company', 'create', 'Acme']);
+  });
+
+  it('adds, lists and removes security rules', async () => {
+    expect((await cli(['policy', 'list', 'acme'])).stdout).toBe(
+      'No security rules: the autonomy level alone governs calls\n',
+    );
+    const added = await cli([
+      'policy',
+      'add',
+      'acme',
+      '--effect',
+      'review',
+      '--tool',
+      'wiki.write',
+      '--tool',
+      'web.fetch',
+      '--department',
+      'engineering',
+      '--reason',
+      'Check it.',
+    ]);
+    const rule = /^Added (pol_\w+): /.exec(added.stdout)?.[1] as string;
+    expect(added.stdout).toBe(
+      `Added ${rule}: anyone in #engineering needs the CISO's review to use wiki.write, web.fetch\n`,
+    );
+    const listed = await cli(['policy', 'list', 'acme']);
+    expect(listed.stdout).toMatch(/^ID\s+EFFECT\s+TOOLS\s+APPLIES TO\s+REASON$/m);
+    expect(listed.stdout).toMatch(
+      new RegExp(`^${rule}\\s+review\\s+wiki.write, web.fetch\\s+#engineering\\s+Check it.$`, 'm'),
+    );
+    expect(
+      await cli(['policy', 'add', 'acme', '--effect', 'allow', '--tool', 'x.y', '--reason', 'r']),
+    ).toMatchObject({ code: 2 });
+    expect(await cli(['policy', 'add', 'acme', '--effect', 'deny', '--reason', 'r'])).toMatchObject(
+      { code: 2 },
+    );
+    expect(
+      await cli([
+        'policy',
+        'add',
+        'acme',
+        '--effect',
+        'deny',
+        '--tool',
+        'x.y',
+        '--agent',
+        '@ghost',
+        '--reason',
+        'r',
+      ]),
+    ).toMatchObject({ code: 1, stderr: 'error: There is no agent @ghost\n' });
+
+    expect(await cli(['policy', 'remove', 'acme', rule])).toMatchObject({ code: 2 });
+    expect((await cli(['policy', 'remove', 'acme', rule, '--reason', 'Done.'])).stdout).toBe(
+      `Removed ${rule}: anyone in #engineering needs the CISO's review to use wiki.write, web.fetch\n`,
+    );
+    expect((await cli(['policy', 'list', 'acme', '--json'])).stdout).toBe('[]\n');
+  });
+});
+
 describe('search', () => {
   beforeEach(async () => {
     await startInProcess();

@@ -8,6 +8,8 @@ import {
   PAGE_KINDS,
   PAGE_STATUSES,
   type PageKind,
+  POLICY_EFFECTS,
+  type PolicyEffect,
   SEARCH_RESULTS_DEFAULT,
   SEARCH_RESULTS_MAX,
   WORK_PRIORITIES,
@@ -41,6 +43,7 @@ import {
   orgProblems,
   pageCard,
   pageRows,
+  policyRows,
   questionCard,
   questionRows,
   searchLines,
@@ -307,6 +310,79 @@ const COMMANDS: readonly Command[] = [
         const what = tokens === null ? 'no cap' : `a cap of ${tokens.toLocaleString('en-US')}`;
         ctx.out(events.length > 0 ? `${scope} now has ${what}` : `${scope} already had ${what}`);
       }
+      return 0;
+    },
+  },
+  {
+    name: ['policy', 'list'],
+    args: ['<slug>'],
+    summary: 'List the security rules in force',
+    run: async (ctx) => {
+      const { client } = await discover(ctx.home);
+      const rules = await client.policy(ctx.args[0] as string);
+      if (ctx.json) ctx.print(rules);
+      else if (rules.length === 0)
+        ctx.out('No security rules: the autonomy level alone governs calls');
+      else ctx.out(policyRows(rules));
+      return 0;
+    },
+  },
+  {
+    name: ['policy', 'add'],
+    args: ['<slug>'],
+    summary: 'Add a security rule: deny tools, or send their calls to the CISO or you first',
+    options: {
+      effect: { type: 'string' },
+      tool: { type: 'string', multiple: true },
+      department: { type: 'string' },
+      agent: { type: 'string' },
+      reason: { type: 'string' },
+    },
+    optionHelp: [
+      ['--effect <effect>', `${POLICY_EFFECTS.join(', ')} (required)`],
+      ['--tool <name>', 'A tool it covers; repeat for more (at least one)'],
+      ['--department <id>', 'Only calls by this department'],
+      ['--agent <agent>', 'Only calls by this agent'],
+      ['--reason <text>', 'Why; agents it refuses are told (required)'],
+    ],
+    run: async (ctx) => {
+      const effect = ctx.values.effect as string | undefined;
+      if (!effect || !(POLICY_EFFECTS as readonly string[]).includes(effect)) {
+        throw new UsageError(`--effect must be one of: ${POLICY_EFFECTS.join(', ')}`);
+      }
+      const tools = ((ctx.values as Record<string, unknown>).tool as string[] | undefined) ?? [];
+      if (tools.length === 0) throw new UsageError('Give at least one --tool');
+      const reason = ctx.values.reason as string | undefined;
+      if (!reason) throw new UsageError('--reason is required');
+      const department = ctx.values.department as string | undefined;
+      const agent = ctx.values.agent as string | undefined;
+      const { client } = await discover(ctx.home);
+      const { data } = await client.addPolicyRule(ctx.args[0] as string, {
+        effect: effect as PolicyEffect,
+        tools,
+        reason,
+        ...(department ? { department } : {}),
+        ...(agent ? { agent } : {}),
+      });
+      if (ctx.json) ctx.print(data);
+      else ctx.out(`Added ${data.id}: ${data.description}`);
+      return 0;
+    },
+  },
+  {
+    name: ['policy', 'remove'],
+    args: ['<slug>', '<rule>'],
+    summary: 'Remove a security rule',
+    options: { reason: { type: 'string' } },
+    optionHelp: [['--reason <text>', 'Why it is no longer needed (required)']],
+    run: async (ctx) => {
+      const [slug, rule] = ctx.args as [string, string];
+      const reason = ctx.values.reason as string | undefined;
+      if (!reason) throw new UsageError('--reason is required');
+      const { client } = await discover(ctx.home);
+      const { data } = await client.removePolicyRule(slug, rule, reason);
+      if (ctx.json) ctx.print(data);
+      else ctx.out(`Removed ${data.id}: ${data.description}`);
       return 0;
     },
   },

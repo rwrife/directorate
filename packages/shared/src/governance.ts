@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { TOOL_NAME_REGEX } from './company-files.js';
+import { HANDLE_REGEX, TOOL_NAME_REGEX } from './company-files.js';
 import { AGENT_ID_REGEX } from './ids.js';
 
 /** Payloads of governance events: budgets, approvals and security rules (ADR-0027). */
@@ -171,3 +171,93 @@ export const budgetManageArgumentsSchema = z.object({
   tokens: z.int().positive().max(Number.MAX_SAFE_INTEGER).nullable(),
 });
 export type BudgetManageArguments = z.infer<typeof budgetManageArgumentsSchema>;
+
+/** The role of the agent who owns security rules and reviews risky actions (ADR-0027). */
+export const CISO_ROLE = 'ciso';
+
+/**
+ * What a security rule does to the calls it matches: `deny` refuses them, `review` adds the CISO
+ * as a reviewer and `approval` adds the Board. Rules only tighten what autonomy allows.
+ */
+export const POLICY_EFFECTS = ['review', 'approval', 'deny'] as const;
+export type PolicyEffect = (typeof POLICY_EFFECTS)[number];
+
+/** Tools no rule may name, so the CISO and the Board can always fix the rules. */
+export const UNRULED_TOOLS: readonly string[] = [
+  'policy.manage',
+  'approval.review',
+  'approval.request',
+];
+export const POLICY_TOOLS_MAX = 32;
+export const POLICY_REASON_MAX = 1000;
+
+export const POLICY_RULE_ID_REGEX = new RegExp(`^pol_${ULID}$`);
+const ruleId = z.string().regex(POLICY_RULE_ID_REGEX, 'Expected a security rule id');
+const toolName = z.string().max(100).regex(TOOL_NAME_REGEX, 'Invalid tool name');
+const handle = z
+  .string()
+  .max(64)
+  .regex(HANDLE_REGEX, 'Use lowercase letters, digits and single hyphens');
+const policyReason = z.string().trim().min(1).max(POLICY_REASON_MAX);
+const ruleTools = z
+  .array(toolName)
+  .min(1)
+  .max(POLICY_TOOLS_MAX)
+  .refine((t) => new Set(t).size === t.length, 'Tools must be unique')
+  .refine(
+    (t) => !t.some((name) => UNRULED_TOOLS.includes(name)),
+    `Rules cannot name ${UNRULED_TOOLS.join(', ')}`,
+  );
+
+/** A security rule, for everyone or narrowed to a department or an agent. */
+export const policyRuleAddedPayloadSchema = z
+  .strictObject({
+    rule: ruleId,
+    effect: z.enum(POLICY_EFFECTS),
+    tools: ruleTools,
+    department: handle.nullable(),
+    agent: z.string().regex(AGENT_ID_REGEX, 'Expected an agent id').nullable(),
+    reason: policyReason,
+  })
+  .refine((p) => p.department === null || p.agent === null, {
+    message: 'A rule names a department or an agent, not both',
+    path: ['agent'],
+  });
+export type PolicyRuleAddedPayload = z.infer<typeof policyRuleAddedPayloadSchema>;
+
+export const policyRuleRemovedPayloadSchema = z.strictObject({
+  rule: ruleId,
+  reason: policyReason,
+  /** The Board's approval that let the CISO remove it; null for the Board itself. */
+  approval: approvalId.nullable(),
+});
+export type PolicyRuleRemovedPayload = z.infer<typeof policyRuleRemovedPayloadSchema>;
+
+const stripped = (prefix: string) =>
+  z
+    .string()
+    .trim()
+    .transform((s) => (s.startsWith(prefix) ? s.slice(1) : s));
+
+/** A security rule as the Board and `policy.manage` ask for it, before refs are resolved. */
+export const policyRuleRequestSchema = z.object({
+  effect: z.enum(POLICY_EFFECTS),
+  tools: ruleTools,
+  /** A department, with or without `#`. */
+  department: stripped('#').pipe(handle).optional(),
+  /** An agent's handle (with or without `@`) or id. */
+  agent: z.string().trim().min(1).max(100).optional(),
+  reason: policyReason,
+});
+export type PolicyRuleRequest = z.infer<typeof policyRuleRequestSchema>;
+export type PolicyRuleRequestInput = z.input<typeof policyRuleRequestSchema>;
+
+export const removePolicyRuleRequestSchema = z.strictObject({ reason: policyReason });
+export type RemovePolicyRuleRequest = z.infer<typeof removePolicyRuleRequestSchema>;
+
+/** Arguments of the `policy.manage` tool. Unknown keys are ignored: models add them. */
+export const policyManageArgumentsSchema = z.discriminatedUnion('action', [
+  policyRuleRequestSchema.extend({ action: z.literal('add') }),
+  z.object({ action: z.literal('remove'), rule: ruleId, reason: policyReason }),
+]);
+export type PolicyManageArguments = z.infer<typeof policyManageArgumentsSchema>;

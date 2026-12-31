@@ -19,6 +19,7 @@ import type {
   OrgProblemInfo,
   PageDetail,
   PageSummary,
+  PolicyRuleInfo,
   QuestionDetail,
   QuestionSummary,
   SearchResults,
@@ -632,4 +633,18 @@ export function budgetRows(budget: BudgetView): string {
       ]),
     ),
   ].join('\n');
+}
+
+/** Security rules, oldest first. */
+export function policyRows(rules: readonly PolicyRuleInfo[]): string {
+  return table(
+    ['id', 'effect', 'tools', 'applies to', 'reason'],
+    rules.map((r) => [
+      r.id,
+      r.effect,
+      r.tools.join(', '),
+      r.agent?.name ?? (r.department ? `#${r.department}` : 'everyone'),
+      r.reason,
+    ]),
+  );
 }

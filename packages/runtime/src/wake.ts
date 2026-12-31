@@ -1,4 +1,5 @@
 import {
+  actorName,
   buildOrgIndex,
   type ChatMessage,
   type Clock,
@@ -471,24 +472,23 @@ class Wake {
     const plan = tool.plan(call.arguments, run);
     if ('error' in plan) return failed(plan.error);
     const actionClass = tool.actionClass?.(call.arguments, run) ?? 'routine';
-    if (actionClass !== 'routine') {
-      const decision = evaluatePolicy({
-        model: run.model,
-        definition: this.#options.definition,
-        agent: this.#agent.id,
-        tool: call.name,
-        actionClass,
+    // Security rules can gate any call, routine ones included.
+    const decision = evaluatePolicy({
+      model: run.model,
+      definition: this.#options.definition,
+      agent: this.#agent.id,
+      tool: call.name,
+      actionClass,
+    });
+    if (decision.effect === 'deny') {
+      await this.#append({
+        type: EVENT_TYPES.toolDenied,
+        payload: { wake: this.#wake, tool: call.name, reason: truncate(decision.reason) },
       });
-      if (decision.effect === 'deny') {
-        await this.#append({
-          type: EVENT_TYPES.toolDenied,
-          payload: { wake: this.#wake, tool: call.name, reason: truncate(decision.reason) },
-        });
-        return `Error: ${decision.reason}`;
-      }
-      if (decision.effect === 'approval') {
-        return this.#requestApproval(call, tool, run, actionClass, decision, said, failed);
-      }
+      return `Error: ${decision.reason}`;
+    }
+    if (decision.effect === 'approval') {
+      return this.#requestApproval(call, tool, run, actionClass, decision, said, failed);
     }
     const events = await this.#append(...plan.drafts);
     // Another office's entries may have landed since the plan was checked.
@@ -531,11 +531,18 @@ class Wake {
     const same = pending.find(
       (a) => a.tool === call.name && a.arguments !== null && canonicalJson(a.arguments) === key,
     );
-    const told = (approval: string, note: string) =>
-      JSON.stringify({ ok: false, pending: true, approval, waits_for: 'the Board', note });
+    const told = (approval: string, reviewers: readonly string[], note: string) =>
+      JSON.stringify({
+        ok: false,
+        pending: true,
+        approval,
+        waits_for: reviewers.map((r) => actorName(run.model.org, r)).join(', then '),
+        note,
+      });
     if (same) {
       return told(
         same.id,
+        same.reviewers,
         'This call is already waiting for approval. It runs by itself once approved; do not call it again.',
       );
     }
@@ -568,6 +575,7 @@ class Wake {
     if (rejected) return failed(`The approval request was rejected: ${rejected.reason}`);
     return told(
       approval,
+      decision.reviewers,
       `This needs approval (${decision.rule}). It runs by itself once approved, and you will be woken with the outcome; do not call it again.`,
     );
   }

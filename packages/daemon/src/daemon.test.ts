@@ -36,6 +36,7 @@ import {
   newId,
   type PageDetail,
   type PageSummary,
+  type PolicyRuleInfo,
   type QuestionDetail,
   type QuestionSummary,
   type SearchResults,
@@ -939,6 +940,87 @@ describe('budgets', () => {
     const again = await start();
     expect((await budget(again)).scopes[0]).toMatchObject({ cap: 7_000_000 });
     expect(await events(again)).toHaveLength(before);
+  });
+});
+
+describe('security rules', () => {
+  const rules = async (daemon: RunningDaemon) =>
+    (await api<DataResponse<PolicyRuleInfo[]>>(daemon, '/v1/companies/acme/policy')).body.data;
+  const add = (daemon: RunningDaemon, body: unknown) =>
+    api<MutationResponse<PolicyRuleInfo>>(daemon, '/v1/companies/acme/policy', {
+      method: 'POST',
+      body,
+    });
+  const remove = (daemon: RunningDaemon, rule: string, body: unknown) =>
+    api<MutationResponse<PolicyRuleInfo>>(daemon, `/v1/companies/acme/policy/${rule}/remove`, {
+      method: 'POST',
+      body,
+    });
+
+  it('lists, adds and removes rules for the Board, and refuses bad ones', async () => {
+    const daemon = await start();
+    await createCompany(daemon, { name: 'Acme' });
+    expect(await rules(daemon)).toEqual([]);
+
+    const denied = await add(daemon, {
+      effect: 'deny',
+      tools: ['shell.run'],
+      department: '#engineering',
+      reason: 'No shells yet.',
+    });
+    expect(denied.status).toBe(201);
+    expect(denied.body.data).toMatchObject({
+      effect: 'deny',
+      tools: ['shell.run'],
+      department: 'engineering',
+      agent: null,
+      reason: 'No shells yet.',
+      description: 'anyone in #engineering may not use shell.run',
+      addedBy: { id: 'board', name: 'board' },
+    });
+    expect(denied.body.events).toEqual([
+      expect.objectContaining({ type: 'policy.rule_added', actor: 'board' }),
+    ]);
+    const reviewed = await add(daemon, {
+      effect: 'review',
+      tools: ['wiki.write', 'web.fetch'],
+      agent: '@eng-head',
+      reason: 'Check it.',
+    });
+    expect(reviewed.body.data).toMatchObject({
+      agent: { name: '@eng-head' },
+      description: "@eng-head needs the CISO's review to use wiki.write, web.fetch",
+    });
+    expect((await rules(daemon)).map((r) => r.id)).toEqual([
+      denied.body.data.id,
+      reviewed.body.data.id,
+    ]);
+
+    const bad = (body: Record<string, unknown>) =>
+      add(daemon, { effect: 'deny', tools: ['shell.run'], reason: 'No.', ...body });
+    expect((await bad({ department: 'sales' })).status).toBe(404);
+    expect((await bad({ agent: '@ghost' })).status).toBe(404);
+    expect((await bad({ agent: 'ceo', department: 'qa' })).status).toBe(400);
+    expect((await bad({ tools: ['policy.manage'] })).status).toBe(400);
+    expect((await bad({ effect: 'allow' })).status).toBe(400);
+
+    const removed = await remove(daemon, denied.body.data.id.slice(0, 14), {
+      reason: 'Sandboxed.',
+    });
+    expect(removed.status).toBe(200);
+    expect(removed.body.data.id).toBe(denied.body.data.id);
+    expect(removed.body.events).toEqual([
+      expect.objectContaining({
+        type: 'policy.rule_removed',
+        payload: { rule: denied.body.data.id, reason: 'Sandboxed.', approval: null },
+      }),
+    ]);
+    expect((await remove(daemon, denied.body.data.id, { reason: 'Again.' })).status).toBe(404);
+    expect((await remove(daemon, reviewed.body.data.id, {})).status).toBe(400);
+
+    await stop(daemon);
+    const again = await start();
+    expect((await rules(again)).map((r) => r.id)).toEqual([reviewed.body.data.id]);
   });
 });
 

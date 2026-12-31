@@ -19,8 +19,10 @@ import {
   MESSAGES_PAGE_DEFAULT,
   MESSAGES_PAGE_MAX,
   offboardRequestSchema,
+  policyRuleRequestSchema,
   postMessageRequestSchema,
   rejectCandidatesRequestSchema,
+  removePolicyRuleRequestSchema,
   reviewPageRequestSchema,
   revisePageRequestSchema,
   type Schema,
@@ -48,6 +50,7 @@ import { searchKnowledge } from './knowledge.js';
 import type { Logger } from './logger.js';
 import { agentInbox, channelMessages, listChannels, postBoardMessage } from './messages.js';
 import { type Office, officeInfo } from './office.js';
+import { addPolicyRule, listPolicyRules, removePolicyRule } from './policy.js';
 import { answerQuestion, listQuestions, questionDetail } from './questions.js';
 import type { TemplateLibrary } from './templates.js';
 import { wakeAgent } from './wakes.js';
@@ -403,6 +406,34 @@ export function createApiHandler(
         await company.runner.idle();
         const status = query.get('status') ?? undefined;
         return ok({ data: listCandidates(company, { status }) });
+      },
+    }),
+    route('/companies/:slug/policy', {
+      GET: async ({ params }) => {
+        const company = companies.require(params.slug as string);
+        await company.runner.idle();
+        return ok({ data: listPolicyRules(company) });
+      },
+      POST: async (request) => {
+        const input = request.body(policyRuleRequestSchema);
+        const { rule, events } = await addPolicyRule(
+          companies,
+          request.params.slug as string,
+          input,
+        );
+        return ok({ data: rule, events }, 201);
+      },
+    }),
+    route('/companies/:slug/policy/:rule/remove', {
+      POST: async (request) => {
+        const input = request.body(removePolicyRuleRequestSchema);
+        const { rule, events } = await removePolicyRule(
+          companies,
+          request.params.slug as string,
+          request.params.rule as string,
+          input,
+        );
+        return ok({ data: rule, events });
       },
     }),
     route('/companies/:slug/approvals', {

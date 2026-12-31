@@ -10,6 +10,7 @@ import {
   type ApprovalStatus,
   type ApprovalVerdict,
   type BudgetStatus,
+  type PolicyEffect,
 } from './governance.js';
 import {
   ANSWER_BODY_MAX,
@@ -348,6 +349,25 @@ export interface ApprovalDetail extends ApprovalSummary {
   decisions: { by: ActorRef; verdict: ApprovalVerdict; note: string; at: string }[];
   /** How the approved action went, once it ran. */
   executed: { ok: boolean; error: string | null; at: string } | null;
+}
+
+/**
+ * `GET /v1/companies/:slug/policy`: the security rules in force (ADR-0027). The Board adds them with
+ * `POST /v1/companies/:slug/policy` and removes one with `POST …/policy/:rule/remove`.
+ */
+export interface PolicyRuleInfo {
+  id: string;
+  effect: PolicyEffect;
+  tools: string[];
+  /** The department it is narrowed to, if any. */
+  department: string | null;
+  /** The agent it is narrowed to, if any. */
+  agent: ActorRef | null;
+  reason: string;
+  /** The rule in one line, such as "anyone in #eng may not use wiki.write". */
+  description: string;
+  addedBy: ActorRef;
+  addedAt: string;
 }
 
 /** `POST /v1/companies/:slug/approvals/:approval/decide`: the Board approves or denies. */

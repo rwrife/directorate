@@ -26,7 +26,7 @@ Governance is a new part of the company model, applied after knowledge. Approval
 | `budget.set` | Board, or the CFO | `scope`, `tokens` (the cap, or null for none), `warnAt` and `pauseAt` (company scope only), `approval` (or null) |
 | `budget.threshold_crossed` | system | `scope`, `period`, `level` (`warn`, `pause`), `spent`, `cap` |
 | `policy.rule_added` | CISO or Board | `rule`, `effect` (`review`, `approval`, `deny`), `tools[]`, `department` (or null), `agent` (or null), `reason` |
-| `policy.rule_removed` | CISO or Board | `rule`, `reason` |
+| `policy.rule_removed` | CISO or Board | `rule`, `reason`, `approval` (the Board's approval of the CISO's removal, or null) |
 | `agent.hired` (extended) | Board, or a director | adds `definition` (`model`, `tools[]`, `skills[]`, `persona`; null for template agents), `buddy` (or null), `reason` |
 | `agent.paused`, `agent.resumed` | Board | `agent`, `reason` |
 | `agent.offboarded` | Board | `agent`, `handoff`, `successor` |
