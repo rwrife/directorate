@@ -1,18 +1,23 @@
 import {
+  budgetHeadroom,
   type Clock,
   type CompanyDefinition,
   type CompanyModel,
   curatorOf,
+  dueCrossings,
   dueCuration,
   dueQuestionEscalations,
+  goalOf,
   type KnowledgeSearch,
   knowledgeNoticesFor,
   type Ledger,
   type MessageRecord,
   type ModelProvider,
+  scopesOf,
   wakesInLastHour,
 } from '@directorate/core';
 import {
+  type BudgetThresholdCrossedPayload,
   EVENT_TYPES,
   type EventDraft,
   type IdSource,
@@ -40,6 +45,15 @@ import { runWake, type WakeResult, type WakeTrigger } from './wake.js';
  * escalations that are due. If the curator works from this office, it also asks the curator to
  * review candidates and marks stale pages when they are due; the curator wakes for those, and for
  * closed goals to summarize, with the knowledge trigger.
+ *
+ * Budgets (ADR-0027) hold wakes back without dropping them. Each running wake reserves its token
+ * limit against its scopes: the company, the agent's department, the agent, and the goal of the
+ * work that woke it. An automatic wake whose least headroom is below `context_tokens`, because a
+ * scope is paused or the running wakes have reserved what is left, waits with its triggers unread;
+ * it is tried again when a wake ends, when a cap changes and every minute. Otherwise its token
+ * limit is clipped to that headroom. Wakes the Board starts, by hand or with a message, and
+ * escalations run anyway with the normal limit. After each wake and each cap change, and every
+ * minute, the scheduler records the thresholds crossed.
  */
 
 /** Entries that can leave work notices. */
@@ -89,6 +103,8 @@ export interface SchedulerOptions {
   readonly heartbeatCheckMs?: number;
   /** Called after every wake, for logging. */
   readonly onWake?: (agent: string, result: WakeResult) => void;
+  /** Called for each budget threshold this office records, for logging. */
+  readonly onThreshold?: (crossing: BudgetThresholdCrossedPayload) => void;
   /** Called when scheduling itself fails; wakes record their own failures. */
   readonly onError?: (error: unknown) => void;
 }
@@ -104,12 +120,21 @@ interface AgentSlot {
   queued: Pending | null;
   /** Running now. */
   running: Pending | null;
+  /** What the running wake may spend, against which scopes. */
+  reserved: Reservation | null;
+}
+
+interface Reservation {
+  readonly scopes: readonly string[];
+  readonly tokens: number;
 }
 
 export class Scheduler {
   readonly #options: SchedulerOptions;
   readonly #slots = new Map<string, AgentSlot>();
   readonly #queue: string[] = [];
+  /** Agents with unread triggers that a budget holds back. */
+  readonly #held = new Set<string>();
   readonly #runs = new Set<Promise<void>>();
   readonly #abort = new AbortController();
   #unsubscribe: (() => void) | undefined;
@@ -164,6 +189,7 @@ export class Scheduler {
     const heartbeatMs = this.#options.limits().heartbeatMinutes * 60_000;
     const knowledge = knowledgeSettings(this.#options.definition().config);
     const drafts = [
+      ...dueCrossings(model.governance.budget, now),
       ...dueWorkEntries(model, office, now, heartbeatMs),
       ...dueQuestionEscalations(model, office, now, knowledge.answerMinutes * 60_000),
       ...dueCuration(model, office, now, {
@@ -172,7 +198,59 @@ export class Scheduler {
         staleMs: knowledge.staleDays * 86_400_000,
       }),
     ];
-    return drafts.length > 0 ? this.#options.ledger.append(drafts) : [];
+    const written = drafts.length > 0 ? await this.#options.ledger.append(drafts) : [];
+    this.#reportCrossings(written);
+    // A new month, or spend recorded elsewhere, changes what budgets allow.
+    await this.#retryHeld();
+    return written;
+  }
+
+  /** Records the budget thresholds crossed and not yet recorded. */
+  async #recordCrossings(): Promise<void> {
+    const model = await this.#options.state();
+    const drafts = dueCrossings(model.governance.budget, this.#options.clock.now());
+    if (drafts.length > 0) this.#reportCrossings(await this.#options.ledger.append(drafts));
+  }
+
+  #reportCrossings(written: readonly SignedEvent[]): void {
+    for (const event of written) {
+      if (event.type === EVENT_TYPES.budgetThresholdCrossed)
+        this.#options.onThreshold?.(event.payload as BudgetThresholdCrossedPayload);
+    }
+  }
+
+  /** Tries again the agents a budget held back. */
+  async #retryHeld(): Promise<void> {
+    if (!this.automatic || this.#stopped || this.#held.size === 0) return;
+    const model = await this.#options.state();
+    const held = [...this.#held];
+    this.#held.clear();
+    for (const agent of held) await this.#wakeNext(model, agent);
+  }
+
+  /**
+   * Queues an agent's next unread trigger, if it has one; records the trigger as dropped if the
+   * rate limit stops it.
+   */
+  async #wakeNext(model: CompanyModel, agent: string): Promise<void> {
+    const trigger = nextTrigger(model, agent, this.#options.limits().maxHops);
+    if (!trigger || !this.#wakeable(model, agent)) return;
+    if (this.#enqueue(agent, trigger, model) !== 'rate_limit') return;
+    if (trigger.entry) {
+      await this.#options.ledger.append(droppedWorkDraft(agent, trigger.entry, 'rate_limit'));
+      return;
+    }
+    if (trigger.item) {
+      const notice = knowledgeNoticesFor(model.knowledge, model.org, agent).find(
+        (n) => n.item === trigger.item,
+      );
+      await this.#options.ledger.append(
+        droppedKnowledgeDraft(agent, notice?.entry ?? null, trigger.item, 'rate_limit'),
+      );
+      return;
+    }
+    const message = model.messaging.messages[trigger.message as string] as MessageRecord;
+    await this.#options.ledger.append(droppedDraft(agent, trigger.kind, message, 'rate_limit'));
   }
 
   /** Stops watching, drops queued wakes and interrupts running ones, waiting for them to end. */
@@ -251,7 +329,12 @@ export class Scheduler {
   }
 
   async #onEntries(events: readonly SignedEvent[]): Promise<void> {
-    if (!this.automatic || this.#stopped) return;
+    if (this.#stopped) return;
+    if (events.some((e) => e.type === EVENT_TYPES.budgetSet)) {
+      await this.#recordCrossings();
+      await this.#retryHeld();
+    }
+    if (!this.automatic) return;
     const posted = events.filter((e) => e.type === EVENT_TYPES.messagePosted);
     const work = new Set(events.filter((e) => WORK_TYPES.has(e.type)).map((e) => e.id));
     const knowledge = new Set(events.filter((e) => KNOWLEDGE_TYPES.has(e.type)).map((e) => e.id));
@@ -313,8 +396,9 @@ export class Scheduler {
 
   /**
    * Queues a wake unless one is already queued, in which case the trigger is coalesced into it.
-   * An automatic wake passes the current model for the rate limit; a manual one passes null.
-   * Returns `rate_limit` if an automatic wake was dropped.
+   * An automatic wake passes the current model for the rate limit and budgets; a manual one passes
+   * null. Returns `rate_limit` if an automatic wake was dropped. One a budget holds back is not
+   * dropped: it waits, with its trigger unread, to be tried again.
    */
   #enqueue(
     agent: string,
@@ -323,7 +407,7 @@ export class Scheduler {
     waiter?: (result: WakeResult) => void,
   ): 'rate_limit' | null {
     const manual = model === null;
-    const slot = this.#slots.get(agent) ?? { queued: null, running: null };
+    const slot = this.#slots.get(agent) ?? { queued: null, running: null, reserved: null };
     this.#slots.set(agent, slot);
     if (slot.queued) {
       if (waiter) slot.queued.waiters.push(waiter);
@@ -337,10 +421,48 @@ export class Scheduler {
       if (!slot.running) this.#slots.delete(agent);
       return 'rate_limit';
     }
+    if (model && this.#budgetLimit(model, agent, trigger, false) === null) {
+      if (!slot.running) this.#slots.delete(agent);
+      this.#held.add(agent);
+      return null;
+    }
     slot.queued = { trigger, waiters: waiter ? [waiter] : [] };
     this.#queue.push(agent);
     this.#pump();
     return null;
+  }
+
+  /**
+   * The token limit a wake may run with, given its budgets and what running wakes have reserved,
+   * or null if a budget holds it back. Wakes the Board starts and escalations always run, with the
+   * normal limit.
+   */
+  #budgetLimit(
+    model: CompanyModel,
+    agent: string,
+    trigger: WakeTrigger,
+    manual: boolean,
+  ): number | null {
+    const { maxTokensPerWake, contextTokens } = this.#options.limits();
+    if (manual || unbudgeted(model, agent, trigger)) return maxTokensPerWake;
+    const headroom = budgetHeadroom(
+      model.governance.budget,
+      budgetScopes(model, agent, trigger),
+      this.#options.clock.now(),
+      (scope) => this.#reserved(scope, agent),
+    );
+    if (headroom === null) return maxTokensPerWake;
+    if (headroom < contextTokens) return null;
+    return Math.min(maxTokensPerWake, headroom);
+  }
+
+  /** Tokens the other agents' running wakes have reserved against a scope. */
+  #reserved(scope: string, except: string): number {
+    let total = 0;
+    for (const [agent, slot] of this.#slots) {
+      if (agent !== except && slot.reserved?.scopes.includes(scope)) total += slot.reserved.tokens;
+    }
+    return total;
   }
 
   #overRateLimit(model: CompanyModel, agent: string): boolean {
@@ -382,6 +504,18 @@ export class Scheduler {
     const pending = slot.running as Pending;
     let result: WakeResult;
     try {
+      // Checked again now that the wake is about to run: other wakes may have reserved or spent
+      // what was left. A manual wake that joined this one makes it manual.
+      const model = await this.#options.state();
+      const tokens = this.#budgetLimit(model, agent, pending.trigger, pending.waiters.length > 0);
+      if (tokens === null) {
+        slot.running = null;
+        if (!slot.queued) this.#slots.delete(agent);
+        this.#held.add(agent);
+        this.#pump();
+        return;
+      }
+      slot.reserved = { scopes: budgetScopes(model, agent, pending.trigger), tokens };
       result = await runWake({
         ledger: this.#options.ledger,
         state: this.#options.state,
@@ -389,7 +523,7 @@ export class Scheduler {
         office: this.#options.office,
         provider: this.#options.provider,
         clock: this.#options.clock,
-        limits: this.#options.limits(),
+        limits: { ...this.#options.limits(), maxTokensPerWake: tokens },
         agent,
         trigger: pending.trigger,
         signal: this.#abort.signal,
@@ -404,39 +538,53 @@ export class Scheduler {
       };
     }
     slot.running = null;
+    slot.reserved = null;
     if (!slot.queued) this.#slots.delete(agent);
     settle(pending, result);
     this.#options.onWake?.(agent, result);
-    if (
-      !this.#stopped &&
-      this.automatic &&
-      result.status === 'slept' &&
-      result.outcome !== 'failed'
-    ) {
+    if (!this.#stopped) {
       await this.#serially(async () => {
-        const model = await this.#options.state();
-        const trigger = nextTrigger(model, agent, this.#options.limits().maxHops);
-        if (!trigger || !this.#wakeable(model, agent)) return;
-        if (this.#enqueue(agent, trigger, model) !== 'rate_limit') return;
-        if (trigger.entry) {
-          await this.#options.ledger.append(droppedWorkDraft(agent, trigger.entry, 'rate_limit'));
-          return;
+        if (result.status === 'slept') await this.#recordCrossings();
+        if (!this.automatic) return;
+        if (result.status === 'slept' && result.outcome !== 'failed') {
+          await this.#wakeNext(await this.#options.state(), agent);
         }
-        if (trigger.item) {
-          const notice = knowledgeNoticesFor(model.knowledge, model.org, agent).find(
-            (n) => n.item === trigger.item,
-          );
-          await this.#options.ledger.append(
-            droppedKnowledgeDraft(agent, notice?.entry ?? null, trigger.item, 'rate_limit'),
-          );
-          return;
-        }
-        const message = model.messaging.messages[trigger.message as string] as MessageRecord;
-        await this.#options.ledger.append(droppedDraft(agent, trigger.kind, message, 'rate_limit'));
+        // What this wake reserved is free again.
+        await this.#retryHeld();
       });
     }
     this.#pump();
   }
+}
+
+/**
+ * The budget scopes a wake spends against: the company, the agent's department, the agent, and
+ * for a work wake the goal of the work that woke it.
+ */
+export function budgetScopes(model: CompanyModel, agent: string, trigger: WakeTrigger): string[] {
+  let goal: string | null = null;
+  if (trigger.kind === 'work') {
+    const pending = model.work.notices[agent] ?? [];
+    const notice = pending.find((n) => n.entry === trigger.entry) ?? pending[0];
+    goal = notice ? goalOf(model.work, notice.item) : null;
+  }
+  return scopesOf(model.org, agent, goal);
+}
+
+/** Whether a trigger wakes its agent whatever the budgets say: the Board's messages and escalations. */
+function unbudgeted(model: CompanyModel, agent: string, trigger: WakeTrigger): boolean {
+  if (trigger.message) return model.messaging.messages[trigger.message]?.author === 'board';
+  if (trigger.kind === 'work') {
+    const notice = model.work.notices[agent]?.find((n) => n.entry === trigger.entry);
+    return notice?.reason === 'task_escalated';
+  }
+  if (trigger.kind === 'knowledge') {
+    const notice = knowledgeNoticesFor(model.knowledge, model.org, agent).find(
+      (n) => n.item === trigger.item,
+    );
+    return notice?.reason === 'question_escalated';
+  }
+  return false;
 }
 
 function settle(pending: Pending, result: WakeResult): void {

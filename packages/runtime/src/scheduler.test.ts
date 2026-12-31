@@ -735,3 +735,97 @@ async function seedGoal(test: TestCompany): Promise<void> {
     },
   });
 }
+
+describe('the scheduler and budgets', () => {
+  const budgetCap = (scope: string, tokens: number): EventDraft => ({
+    type: EVENT_TYPES.budgetSet,
+    actor: 'board',
+    payload: { scope, tokens, warnAt: null, pauseAt: null, approval: null },
+  });
+
+  it('holds a paused agent with its triggers unread until the Board raises the cap', async () => {
+    const { test, ids, scheduler } = await setup({
+      script: (agent) => (agent === 'ceo' ? send('@eng-head', 'Can you look at the build?') : null),
+    });
+    await scheduler.start();
+    const scope = `agent:${ids.head}`;
+    expect(await appendChecked(test, budgetCap(scope, 100))).toBeUndefined();
+    // Wakes the Board starts run anyway: this one spends 110 tokens, past the cap.
+    await scheduler.wake(ids.head);
+    await scheduler.wake(ids.ceo);
+    await scheduler.idle();
+
+    const model = await test.model();
+    const ask = Object.values(model.messaging.messages).find((m) => m.author === ids.ceo);
+    expect(await wokeFor(test, ids.head)).toEqual([{ kind: 'manual', message: null }]);
+    expect(model.messaging.read[ids.head]?.[ask?.id as string]).toBeUndefined();
+    expect(await entries(test, EVENT_TYPES.triggerDropped)).toEqual([]);
+    const crossed = await entries(test, EVENT_TYPES.budgetThresholdCrossed);
+    expect(crossed.map((e) => e.payload)).toEqual([
+      { scope, period: '2026-01', level: 'warn', spent: 110, cap: 100 },
+      { scope, period: '2026-01', level: 'pause', spent: 110, cap: 100 },
+    ]);
+
+    // Less than context_tokens of headroom is too little to wake for.
+    expect(await appendChecked(test, budgetCap(scope, 12_000))).toBeUndefined();
+    await scheduler.idle();
+    expect(await wokeFor(test, ids.head)).toHaveLength(1);
+    expect(await appendChecked(test, budgetCap(scope, 100_000))).toBeUndefined();
+    await scheduler.idle();
+    expect(await wokeFor(test, ids.head)).toEqual([
+      { kind: 'manual', message: null },
+      { kind: 'message', message: ask?.id },
+    ]);
+  });
+
+  it('wakes a paused agent for messages from the Board', async () => {
+    const { test, ids, scheduler } = await setup();
+    await scheduler.start();
+    await appendChecked(test, budgetCap('company', 10));
+    const dm = await boardPost(test, '@dev', 'Is the build green?');
+    await scheduler.idle();
+    expect(await wokeFor(test, ids.dev)).toEqual([{ kind: 'message', message: dm.id }]);
+  });
+
+  it("clips a wake's token limit to the headroom its budgets leave", async () => {
+    const { test, ids, scheduler } = await setup({
+      limits: { contextTokens: 50 },
+      script: (agent) => (agent === 'ceo' ? send('@dev', 'Please fix the build.') : null),
+    });
+    await scheduler.start();
+    await appendChecked(test, budgetCap('department:eng', 60));
+    await scheduler.wake(ids.ceo);
+    await scheduler.idle();
+
+    const slept = (await entries(test, EVENT_TYPES.agentSlept)).filter((e) => e.actor === ids.dev);
+    expect(slept.map((e) => e.payload)).toMatchObject([{ outcome: 'limit', modelCalls: 0 }]);
+    const limits = await entries(test, EVENT_TYPES.wakeLimitReached);
+    expect(limits.filter((e) => e.actor === ids.dev).map((e) => e.payload)).toMatchObject([
+      { limit: 'tokens' },
+    ]);
+  });
+
+  it('reserves running wakes against their scopes, so a wake the rest cannot afford waits', async () => {
+    const { test, ids, scheduler } = await setup({
+      limits: { maxTokensPerWake: 20_000 },
+      script: (agent) =>
+        agent === 'ceo' ? send('#eng', '@eng-head @dev the build is red.') : null,
+    });
+    await scheduler.start();
+    await appendChecked(test, budgetCap('department:eng', 30_000));
+    await scheduler.wake(ids.ceo);
+    await scheduler.idle();
+
+    const wakes = (await test.store.readOrdered(null, 10_000))
+      .filter((e) => e.type === EVENT_TYPES.agentWoke || e.type === EVENT_TYPES.agentSlept)
+      .filter((e) => e.actor === ids.head || e.actor === ids.dev)
+      .map((e) => [e.type, e.actor]);
+    expect(wakes.map(([type]) => type)).toEqual([
+      EVENT_TYPES.agentWoke,
+      EVENT_TYPES.agentSlept,
+      EVENT_TYPES.agentWoke,
+      EVENT_TYPES.agentSlept,
+    ]);
+    expect(new Set(wakes.map(([, actor]) => actor))).toEqual(new Set([ids.head, ids.dev]));
+  });
+});
