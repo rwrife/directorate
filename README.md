@@ -203,6 +203,8 @@ pnpm scenario --model github/openai/gpt-4.1-mini --config config.yaml --report r
 
 `--config` takes a `config.yaml` like the one above, declaring the model's provider; its API key comes from the environment as usual. The home folder is kept (`--home <dir>` picks it), with `report.json`, the daemon's log, and the company with its git history and ledger. The command exits with 1 if a step fails or either rate is under 100%. Run `pnpm scenario --help` for every option.
 
+The **Scenario** workflow runs it on GitHub Models from the Actions tab (**Run workflow**, then pick a model; `openai/gpt-4.1-mini` by default). It uses the run's own token with the `models: read` permission, so no secret is needed, and counts against the repository owner's GitHub Models allowance. The table is in the run's summary, and the report, the daemon's log and the company, ledger included, are uploaded as an artifact.
+
 ## What it might look like
 
 > Illustrative only. Apart from the commands in [Try it](#try-it), command names and output are not final and nothing here is implemented yet.

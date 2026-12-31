@@ -522,7 +522,7 @@ Choosing raw `better-sqlite3` instead of an ORM means the storage ports must be 
 | **Network simulator** | Deterministic multi-office runs with partitions, delay, reordering, duplication, drops, mid-sync crashes and clock skew |
 | **Convergence property tests** | For any delivery order of the same entries, every office computes the same projections |
 
-CI never calls a real model API.
+CI never calls a real model API. The scenario's real-provider run is a separate workflow, started by hand.
 
 ## 16. Key trade-offs and risks
 
