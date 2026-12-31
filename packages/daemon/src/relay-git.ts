@@ -199,7 +199,10 @@ export class GitRelay implements RelayStore {
           );
         },
       );
-      child.stdin?.end(options.input ?? '');
+      // Git may exit before it reads its input; its exit code says why, not the broken pipe.
+      child.stdin?.on('error', () => {});
+      if (options.input === undefined) child.stdin?.end();
+      else child.stdin?.end(options.input);
     });
   }
 }
