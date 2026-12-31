@@ -109,6 +109,7 @@ Common types: `feat`, `fix`, `docs`, `refactor`, `test`, `chore`, `perf`, `build
 - Describe the problem, the change and how you verified it.
 - Link the related issue, discussion or ADR.
 - Update docs when behavior or design changes. A PR that changes the design without updating the docs or ADRs will be asked to do so.
+- Add a line to the `Unreleased` section of [CHANGELOG.md](CHANGELOG.md) for a change users will notice. A release renames that section to its version, and its release notes come from it.
 - Code PRs must include tests. Tests must run offline using the mock LLM provider; they must never call a real model API or depend on the network.
 - Be kind in review. See the [Code of Conduct](CODE_OF_CONDUCT.md).
 
