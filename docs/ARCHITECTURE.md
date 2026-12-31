@@ -421,7 +421,7 @@ flowchart LR
     A --> O["Onboarding packet<br/>on its first wake"]
 ```
 
-Only directors and the Board can hire. The Board pauses and resumes agents (`agent pause`, `agent resume`): a paused agent does not wake, its work stalls and escalates as any other work does, and once resumed it wakes for whatever reached it meanwhile. Offboarding (`agent offboard`) **archives** the agent: a **handoff note** is required, its open tasks move to a successor (its manager by default, or an active colleague in its department) who wakes with the note, its handle is freed and its file moves to `agents/archived/`, committed as the Board; what it wrote stays attributed to it. Department heads, sponsors and managers cannot be offboarded until they can be replaced at runtime.
+Only directors and the Board can hire. The Board pauses and resumes agents (`agent pause`, `agent resume`): a paused agent does not wake, its work stalls and escalates as any other work does, and once resumed it wakes for whatever reached it meanwhile. Offboarding (`agent offboard`) **archives** the agent: a **handoff note** is required, its open tasks move to a successor (its manager by default, or an active colleague in its department) who wakes with the note, its handle is freed and its file moves to `agents/archived/`, committed as the Board; what it wrote stays attributed to it. Department heads, sponsors and managers cannot be offboarded until they can be replaced at runtime. The Board also moves agents between offices (`agent move`, see §17).
 
 ### Security architecture (summary)
 
@@ -452,6 +452,7 @@ Sandboxed execution, egress allowlists, secrets in the OS keychain (encrypted-fi
 | `GET /v1/companies/:slug/agents/:ref` | One agent by id or handle, with tools, skills, persona and activity (wakes, model calls, tokens, last outcome). |
 | `POST /v1/companies/:slug/agents` | The Board hires an individual contributor into a department, like a colleague or with its own role, tools and persona; its file is written from the ledger and it wakes to an onboarding packet. |
 | `POST /v1/companies/:slug/agents/:ref/pause`, `…/resume` | The Board pauses an agent, so it does not wake, or resumes it. |
+| `POST /v1/companies/:slug/agents/:ref/move` | The Board moves an agent to another enrolled office, by its name or id, which wakes it from then on; `force` moves it from an office that has not synced lately. |
 | `POST /v1/companies/:slug/agents/:ref/offboard` | The Board offboards an agent with a handoff note: its open tasks go to a successor (by default its manager), its handle is freed and its file is archived. |
 | `POST /v1/companies/:slug/agents/:ref/wake` | The Board wakes an agent and gets an answer once it is asleep again: outcome, usage and the messages it posted. Agents also wake by themselves for direct messages, mentions and work, unless the daemon runs with `--no-agents`. |
 | `GET /v1/companies/:slug/agents/:ref/inbox` | The agent's unread messages: its channels plus mentions, excluding its own. |
@@ -567,5 +568,7 @@ flowchart LR
 | Conflict records and resolution | `core`; resolver agents use normal tools | [ADR-0020](adr/0020-conflict-resolution-ladder.md) |
 
 **The path of a write.** An agent action on an office is policy-checked, then appended as a signed entry to that office's own log with `parents` pointing at what the office had seen, and projected locally. The mesh package later sends it to peers as an encrypted bundle. Receiving offices verify signature, chain, trust list and protocol version, then merge it in `(hlc, office)` order, re-validating against policy, leases and the state machine.
+
+**Home offices** ([ADR-0029](adr/0029-roaming-part-1-sync-pairing-company-files-and-home-offices.md)). Every agent works from one office, the only one that wakes it. The Board moves an agent with `directorate agent move <company> <agent> <office>` (`agent.rehomed`), naming the office by its name or id. An agent's entries, its wakes and all they write, must be written by its home office as the ledger has it at their place; anything else is rejected and kept, so the work an old home does after a move never counts. When a move takes an agent away, its old home drops its queued wake, interrupts its running one and stops retrying it; when one brings it home, that office wakes it for what it has not read. Both follow the projection, so they also happen when merging other offices' entries changes which office is home. Moving an agent away from another office that has not synced with this one in the last four sync intervals is refused unless forced, since that office would go on waking the agent until it heard of the move.
 
 **Portability rules, extended.** No assumption that peers are online together; no wall-clock trust (HLC); no reliance on a central coordinator for correctness; transports sit behind a port so a relay server can be added later without touching the ledger.

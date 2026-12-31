@@ -16,6 +16,7 @@ import {
   seededIds,
   seedWork,
   type TestCompany,
+  testOfficeKeys,
   withTools,
 } from '@directorate/core/testing';
 import { createDemoProvider } from '@directorate/providers';
@@ -1349,6 +1350,54 @@ describe('the scheduler, pausing and offboarding', () => {
       /Handed over from @dev to @eng-head when the Board offboarded @dev at \S+\. Handoff note:\nHalf done; see the notes\./,
     );
     expect((await test.model()).work.notices[ids.head] ?? []).toEqual([]);
+  });
+});
+
+describe('the scheduler and home offices', () => {
+  it('lets go of an agent that moves away, interrupting its wake, and wakes it once it moves back', async () => {
+    const { test, ids, provider, scheduler } = await setup();
+    const laptop = testOfficeKeys(2);
+    await appendChecked(test, {
+      type: EVENT_TYPES.officeEnrolled,
+      actor: 'board',
+      subject: laptop.officeId,
+      payload: { office: laptop.officeId, publicKey: laptop.publicKey, name: 'Laptop' },
+    });
+    const move = (office: string) =>
+      appendChecked(test, {
+        type: EVENT_TYPES.agentRehomed,
+        actor: 'board',
+        subject: ids.dev,
+        payload: { agent: ids.dev, office },
+      });
+    await scheduler.start();
+    provider.hold();
+    await boardPost(test, '@dev', 'one');
+    await vi.waitFor(() => expect(provider.requests).toHaveLength(1));
+
+    expect(await move(laptop.officeId)).toBeUndefined();
+    await scheduler.idle();
+    provider.release();
+    // The wake was interrupted, and what it wrote after the move is fenced off; it is not retried.
+    const model = await test.model();
+    expect(model.wakes.active).toEqual({});
+    expect(model.rejected.map((r) => [r.type, r.reason])).toEqual([
+      [EVENT_TYPES.agentSlept, '@dev works from another office'],
+    ]);
+    expect(scheduler.status()).toEqual({ running: [], queued: [], retrying: [] });
+    expect(await scheduler.wake(ids.dev)).toEqual({
+      status: 'skipped',
+      reason: '@dev works from another office',
+    });
+    const two = await boardPost(test, '@dev', 'two');
+    await scheduler.idle();
+    expect(provider.requests).toHaveLength(1);
+
+    // Back home, it is woken for what it has not read.
+    expect(await move(test.keys.officeId)).toBeUndefined();
+    await scheduler.idle();
+    expect((await wokeFor(test, ids.dev)).at(-1)).toEqual({ kind: 'message', message: two.id });
+    expect((await test.model()).wakes.agents[ids.dev]?.lastOutcome).toBe('completed');
   });
 });
 

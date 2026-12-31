@@ -19,6 +19,7 @@ The first release: a company of agents, run from the CLI on one machine, on the 
 - **The scenario.** `pnpm scenario --model <provider/model>` runs the starter company through five steps on any model and reports each step's outcome, wakes, model calls and tokens, and how often agents reused what the company knew. CI runs it on the demo model at every change, and the Scenario workflow runs it on a real one.
 - **One package.** The CLI, the daemon and the templates ship as one `directorate` package, attached to each GitHub release.
 - **Company files in the ledger,** the first step toward running a company on several machines: `company.yaml`, the charter, department and agent files are recorded as signed events, concurrent edits are merged line by line, and edits to autonomy or the budget in `company.yaml` are recorded as those changes. `company show` reports files that do not load, while the company runs on its last valid ones, and file changes that conflicted.
+- **Home offices.** `directorate agent move <company> <agent> <office>` moves an agent to another office, which wakes it from then on. Its old office interrupts any wake it is in, and an agent's entries from any office but its home are rejected. Moving an agent away from an office that has not synced lately needs `--force`. `agent show` names the agent's office.
 
 ### Changed
 

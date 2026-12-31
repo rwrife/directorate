@@ -18,6 +18,7 @@ export const EVENT_TYPES = {
   agentPaused: 'agent.paused',
   agentResumed: 'agent.resumed',
   agentOffboarded: 'agent.offboarded',
+  agentRehomed: 'agent.rehomed',
   messagePosted: 'message.posted',
   agentWoke: 'agent.woke',
   modelCalled: 'model.called',

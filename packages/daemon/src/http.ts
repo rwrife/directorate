@@ -4,6 +4,7 @@ import {
   type AgentsPage,
   API_PREFIX,
   type ApiErrorBody,
+  agentMoveRequestSchema,
   agentStatusRequestSchema,
   answerQuestionRequestSchema,
   archivePageRequestSchema,
@@ -282,6 +283,17 @@ export function createApiHandler(
         },
       }),
     ),
+    route('/companies/:slug/agents/:ref/move', {
+      POST: async (request) => {
+        const input = request.body(agentMoveRequestSchema);
+        const { company, agent, events } = await companies.moveAgent(
+          request.params.slug as string,
+          request.params.ref as string,
+          input,
+        );
+        return ok({ data: agentDetail(company, findAgent(company, agent)), events });
+      },
+    }),
     route('/companies/:slug/agents/:ref/offboard', {
       POST: async (request) => {
         const input = request.body(offboardRequestSchema);

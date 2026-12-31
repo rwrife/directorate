@@ -136,7 +136,7 @@ export function agentCard(agent: AgentDetail): string {
       ['department', agent.department ?? '-'],
       ['reports to', agent.reportsTo],
       ['status', agent.awake ? `${agent.status}, awake now` : agent.status],
-      ['home office', agent.homeOffice],
+      ['home office', `${agent.homeOfficeName} (${agent.homeOffice})`],
       ['model', agent.model],
       ['tools', agent.tools.length > 0 ? agent.tools.join(', ') : '(none)'],
       ['skills', agent.skills.length > 0 ? agent.skills.join(', ') : '(none)'],

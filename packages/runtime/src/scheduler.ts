@@ -144,6 +144,8 @@ interface AgentSlot {
   running: Pending | null;
   /** What the running wake may spend, against which scopes. */
   reserved: Reservation | null;
+  /** Interrupts the running wake, as when the agent moves to another office. */
+  abort: AbortController | null;
 }
 
 interface Reservation {
@@ -401,6 +403,8 @@ export class Scheduler {
       await this.#retryHeld();
     }
     if (events.some((e) => e.type === EVENT_TYPES.approvalDecided)) await this.#runApproved();
+    const moved = events.filter((e) => e.type === EVENT_TYPES.agentRehomed);
+    if (moved.length > 0) await this.#followMoves(moved);
     if (!this.automatic) return;
     const resumed = events.filter((e) => e.type === EVENT_TYPES.agentResumed);
     if (resumed.length > 0) await this.#wakeResumed(resumed);
@@ -467,6 +471,39 @@ export class Scheduler {
     }
   }
 
+  /**
+   * Follows agents' homes as the projection has them, which may differ from what an entry says once
+   * other offices' moves are merged (ADR-0029). An agent whose home is elsewhere is let go: its
+   * queued wake is dropped and its running wake interrupted. One whose home is here is woken for
+   * what it has not read.
+   */
+  async #followMoves(events: readonly SignedEvent[]): Promise<void> {
+    const model = await this.#options.state();
+    const agents = new Set(events.map((e) => (e.payload as { agent?: string }).agent ?? ''));
+    for (const agent of agents) {
+      if (model.org.agents[agent]?.homeOffice !== this.#options.office) {
+        this.#release(agent, 'The agent moved to another office');
+        continue;
+      }
+      if (!this.automatic || !this.#wakeable(model, agent)) continue;
+      const trigger = nextTrigger(model, agent, this.#options.limits().maxHops);
+      if (trigger) this.#enqueue(agent, trigger, model);
+    }
+  }
+
+  #release(agent: string, reason: string): void {
+    this.#clearRetry(agent);
+    this.#held.delete(agent);
+    const slot = this.#slots.get(agent);
+    if (!slot) return;
+    if (slot.queued) settle(slot.queued, { status: 'skipped', reason });
+    slot.queued = null;
+    const index = this.#queue.indexOf(agent);
+    if (index >= 0) this.#queue.splice(index, 1);
+    slot.abort?.abort();
+    if (!slot.running) this.#slots.delete(agent);
+  }
+
   /** Queues every agent with unread triggers, as after a restart. */
   async #wakeForUnread(): Promise<void> {
     const model = await this.#options.state();
@@ -495,7 +532,12 @@ export class Scheduler {
     waiter?: (result: WakeResult) => void,
   ): 'rate_limit' | null {
     const manual = model === null;
-    const slot = this.#slots.get(agent) ?? { queued: null, running: null, reserved: null };
+    const slot = this.#slots.get(agent) ?? {
+      queued: null,
+      running: null,
+      reserved: null,
+      abort: null,
+    };
     this.#slots.set(agent, slot);
     if (slot.queued) {
       if (waiter) slot.queued.waiters.push(waiter);
@@ -604,6 +646,7 @@ export class Scheduler {
         return;
       }
       slot.reserved = { scopes: budgetScopes(model, agent, pending.trigger), tokens };
+      slot.abort = new AbortController();
       result = await runWake({
         ledger: this.#options.ledger,
         state: this.#options.state,
@@ -614,7 +657,7 @@ export class Scheduler {
         limits: { ...this.#options.limits(), maxTokensPerWake: tokens },
         agent,
         trigger: pending.trigger,
-        signal: this.#abort.signal,
+        signal: AbortSignal.any([this.#abort.signal, slot.abort.signal]),
         ...(this.#options.ids ? { ids: this.#options.ids } : {}),
         ...(this.#options.search ? { search: this.#options.search } : {}),
       });
@@ -627,6 +670,7 @@ export class Scheduler {
     }
     slot.running = null;
     slot.reserved = null;
+    slot.abort = null;
     if (!slot.queued) this.#slots.delete(agent);
     settle(pending, result);
     this.#options.onWake?.(agent, result);
@@ -637,7 +681,11 @@ export class Scheduler {
         if (result.status === 'slept' && result.outcome !== 'failed') {
           this.#clearRetry(agent);
           await this.#wakeNext(await this.#options.state(), agent);
-        } else if (result.status === 'slept' && result.retryable) {
+        } else if (
+          result.status === 'slept' &&
+          result.retryable &&
+          this.#wakeable(await this.#options.state(), agent)
+        ) {
           this.#retryLater(agent);
         } else if (result.status === 'slept') {
           // Trying again cannot help; the next trigger wakes the agent.

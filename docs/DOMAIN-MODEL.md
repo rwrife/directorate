@@ -307,7 +307,7 @@ Names are `<entity>.<past-tense-verb>` and are a starting point, not a contract.
 | Area | Events |
 |---|---|
 | Company | `company.created`, `company.config_changed`, `autonomy.changed` |
-| Org ([ADR-0027](adr/0027-governance-policy-approvals-budgets-and-hiring.md)) | `agent.hired`, `agent.paused`, `agent.resumed`, `agent.offboarded`, `department.config_loaded` |
+| Org ([ADR-0027](adr/0027-governance-policy-approvals-budgets-and-hiring.md)) | `agent.hired`, `agent.paused`, `agent.resumed`, `agent.offboarded`, `agent.rehomed` ([ADR-0029](adr/0029-roaming-part-1-sync-pairing-company-files-and-home-offices.md)), `department.config_loaded` |
 | Work | `goal.set`, `initiative.created`, `task.created`, `task.updated`, `task.submitted`, `work.audited`, `goal.signed_off`, `work.cancelled`, `task.stalled`, `task.escalated` ([ADR-0025](adr/0025-work-engine-goals-tasks-review-gates-and-stalls.md)) |
 | Review | `review.submitted` |
 | Comms | `message.posted`, `meeting.started`, `meeting.closed`, `memo.proposed`, `memo.resolved`, `announcement.posted` |

@@ -146,6 +146,25 @@ export const agentOffboardedPayloadSchema = z.strictObject({
 });
 export type AgentOffboardedPayload = z.infer<typeof agentOffboardedPayloadSchema>;
 
+/**
+ * The Board moves an agent to another enrolled office, which wakes it and writes its entries from
+ * then on (ADR-0029).
+ */
+export const agentRehomedPayloadSchema = z.strictObject({
+  agent: agentId,
+  office: z.string().regex(OFFICE_ID_REGEX, 'Expected an office id'),
+});
+export type AgentRehomedPayload = z.infer<typeof agentRehomedPayloadSchema>;
+
+export const agentMoveRequestSchema = z.strictObject({
+  /** An office id, a unique prefix of one, or an office's name. */
+  office: z.string().trim().min(1, 'Name the office').max(200),
+  /** Move the agent even if its home office has not synced with this one lately. */
+  force: z.boolean().default(false),
+});
+export type AgentMoveRequest = z.infer<typeof agentMoveRequestSchema>;
+export type AgentMoveRequestInput = z.input<typeof agentMoveRequestSchema>;
+
 export const agentStatusRequestSchema = z.strictObject({
   reason: z.string().trim().max(STATUS_REASON_MAX).default(''),
 });

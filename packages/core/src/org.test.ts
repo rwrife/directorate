@@ -1,6 +1,10 @@
 import { type Actor, EVENT_TYPES, type EventDraft } from '@directorate/shared';
 import { describe, expect, it } from 'vitest';
+import { VirtualClock } from './clock.js';
+import { openCompany } from './company.js';
 import { companyModelProjection } from './company-model.js';
+import { draftMove, officeByRef } from './lifecycle.js';
+import { MemoryEventStore } from './memory-event-store.js';
 import { buildOrgIndex, orgSeedDrafts } from './org.js';
 import { foundTestCompany, testOfficeKeys } from './testing/index.js';
 
@@ -143,6 +147,128 @@ describe('org records', () => {
       },
     ]);
     expect(state.org.agents).toEqual({});
+  });
+});
+
+describe('home offices', () => {
+  const laptopKeys = testOfficeKeys(2);
+  const W1 = 'wak_01ARYZ6S41TSV4RRFFQ69G5FA1';
+  const W2 = 'wak_01ARYZ6S41TSV4RRFFQ69G5FA2';
+  const woke = (agent: string, wake: string): EventDraft => ({
+    type: EVENT_TYPES.agentWoke,
+    actor: agent as Actor,
+    payload: { wake, trigger: { kind: 'manual', message: null } },
+  });
+  const slept = (agent: string, wake: string): EventDraft => ({
+    type: EVENT_TYPES.agentSlept,
+    actor: agent as Actor,
+    payload: {
+      wake,
+      outcome: 'failed',
+      modelCalls: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      read: [],
+      error: 'interrupted',
+    },
+  });
+  const move = (agent: string, office: string, actor: Actor = 'board'): EventDraft => ({
+    type: EVENT_TYPES.agentRehomed,
+    actor,
+    subject: agent,
+    payload: { agent, office },
+  });
+
+  /** A company on a desktop with a laptop enrolled, both holding the same entries. */
+  async function twoOffices() {
+    const desk = await foundTestCompany();
+    await desk.ledger.append({
+      type: EVENT_TYPES.officeEnrolled,
+      actor: 'board',
+      subject: laptopKeys.officeId,
+      payload: { office: laptopKeys.officeId, publicKey: laptopKeys.publicKey, name: 'Laptop' },
+    });
+    const store = new MemoryEventStore();
+    const laptop = await openCompany({
+      keys: laptopKeys,
+      store,
+      clock: new VirtualClock(desk.clock.now()),
+      company: desk.company,
+      bootstrap: [{ office: desk.keys.officeId, publicKey: desk.keys.publicKey }],
+    });
+    const everything = async (from: MemoryEventStore) =>
+      (await from.readSince(0, 1000)).map((s) => s.event);
+    await laptop.ledger.ingest(await everything(desk.store));
+    const exchange = async () => {
+      await laptop.ledger.ingest(await everything(desk.store));
+      await desk.ledger.ingest(await everything(store));
+    };
+    const dev = (await desk.model()).org.handles.dev as string;
+    return { desk, laptop, exchange, dev };
+  }
+
+  it('lets the Board move an agent to another enrolled office', async () => {
+    const { desk, dev } = await twoOffices();
+    const ceo = (await desk.model()).org.handles.ceo as Actor;
+    await desk.ledger.append([
+      move(dev, laptopKeys.officeId, ceo),
+      move(dev, testOfficeKeys(3).officeId),
+      move(dev, desk.keys.officeId),
+      move(dev, laptopKeys.officeId),
+    ]);
+    const model = await desk.model();
+    expect(model.rejected.map((r) => r.reason)).toEqual([
+      'Only the Board moves agents',
+      'The office is not enrolled',
+      '@dev already works from that office',
+    ]);
+    expect(model.org.agents[dev]?.homeOffice).toBe(laptopKeys.officeId);
+  });
+
+  it('fences an agent off from every office but its home', async () => {
+    const { desk, laptop, exchange, dev } = await twoOffices();
+    // The desktop wakes dev, then the Board moves dev to the laptop mid-wake.
+    await desk.ledger.append(woke(dev, W1));
+    await desk.ledger.append(move(dev, laptopKeys.officeId));
+    expect((await desk.model()).wakes.active[dev]).toBeUndefined();
+    // What the old wake writes after the move is rejected, and so is a new wake there.
+    await desk.ledger.append([slept(dev, W1), woke(dev, W2)]);
+    expect((await desk.model()).rejected.map((r) => r.reason)).toEqual([
+      '@dev works from another office',
+      '@dev works from another office',
+    ]);
+
+    // The laptop learns of the move and wakes dev; the desktop accepts that wake.
+    await exchange();
+    await laptop.ledger.append(woke(dev, W2));
+    await exchange();
+    const model = await desk.model();
+    expect(model.rejected).toHaveLength(2);
+    expect(model.wakes.active[dev]).toMatchObject({ wake: W2, office: laptopKeys.officeId });
+  });
+
+  it('finds offices by id, prefix or name, and drafts moves', async () => {
+    const { desk, dev } = await twoOffices();
+    const model = await desk.model();
+    expect(officeByRef(model, 'laptop')).toMatchObject({ ok: true, office: { name: 'Laptop' } });
+    expect(officeByRef(model, laptopKeys.officeId.slice(0, 12))).toMatchObject({
+      office: { id: laptopKeys.officeId },
+    });
+    expect(officeByRef(model, 'server')).toEqual({
+      ok: false,
+      reason: `There is no enrolled office "server". The offices are Laptop (${laptopKeys.officeId}), Test Office (${desk.keys.officeId}).`,
+    });
+    expect(draftMove(model, model.org, '@dev', 'Laptop')).toMatchObject({
+      ok: true,
+      draft: {
+        type: EVENT_TYPES.agentRehomed,
+        payload: { agent: dev, office: laptopKeys.officeId },
+      },
+    });
+    expect(draftMove(model, model.org, 'ghost', 'Laptop')).toEqual({
+      ok: false,
+      reason: 'There is no agent @ghost',
+    });
   });
 });
 

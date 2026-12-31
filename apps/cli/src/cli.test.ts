@@ -458,7 +458,7 @@ describe('agent commands', () => {
     expect(show.code).toBe(0);
     expect(show.stdout).toMatch(/^.+ \(@ceo\)$/m);
     expect(show.stdout).toMatch(/^\s+tier\s+1 \(director\)$/m);
-    expect(show.stdout).toMatch(/^\s+home office\s+ofc_/m);
+    expect(show.stdout).toMatch(/^\s+home office\s+Test Office \(ofc_\w+\)$/m);
     expect(show.stdout).toMatch(/^\s+tools\s+.*org\.propose_hire/m);
     expect(show.stdout).toMatch(/^\s+file\s+agents\/ceo\.md$/m);
     expect(show.stdout).toMatch(/^\s+hired\s+from the template \([0-9a-f]{12}\)$/m);
@@ -524,6 +524,17 @@ describe('agent commands', () => {
     expect((await cli(['agent', 'resume', 'acme', 'software-engineer'])).stdout).toBe(
       '@software-engineer is active\n',
     );
+    // Moving needs another enrolled office; this company has only its founder.
+    expect(await cli(['agent', 'move', 'acme', 'software-engineer', 'laptop'])).toMatchObject({
+      code: 1,
+      stderr: expect.stringMatching(
+        /^error: There is no enrolled office "laptop"\. The offices are Test Office \(ofc_\w+\)\.\n$/,
+      ),
+    });
+    expect(await cli(['agent', 'move', 'acme', 'software-engineer', 'test office'])).toMatchObject({
+      code: 1,
+      stderr: 'error: @software-engineer already works from that office\n',
+    });
 
     expect(await cli(['agent', 'offboard', 'acme', 'software-engineer'])).toMatchObject({
       code: 2,

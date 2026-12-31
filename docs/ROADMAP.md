@@ -42,7 +42,7 @@ Deferred from Phase 2 to the phase that needs them:
 - Threads attached to work items: deferred again in Phase 3, see below.
 - Checking the budget before a wake (today only per-wake limits apply): Phase 5, with budgets.
 - Hiring, pausing and firing agents after founding (today the template's org is recorded once): Phase 5, with the hiring flow.
-- Fenced wake leases across offices: Phase 7. Today each office wakes only the agents homed on it.
+- Fenced wake leases across offices: Phase 7, part 3. Today each office wakes only the agents homed on it, and the office fence rejects an agent's entries from any other office.
 - API keys in the OS keychain (today environment variables): Phase 7, with key management.
 
 ### Phase 3: Work engine ✅
@@ -141,7 +141,7 @@ Builds the [mesh](MESH.md) on the Phase 1 foundations, in parts, each with its o
 1. Design: ADR-0029.
 2. The sync engine: `MeshPeer` and anti-entropy in `core`, the simulator syncing through it with duplicated and interrupted delivery, and the first invariant checks. ✅ (#114)
 3. Company files in the ledger: `file.written` and `file.removed`, path rules, the three-way merge and the files projection; then values owned by domain events, recording against a baseline, applying remote changes and reloading. ✅ (#115, #116)
-4. Home offices: `agent.rehomed`, `agent move`, the office fence on wakes and work, and the scheduler following moves.
+4. Home offices: `agent.rehomed`, `agent move`, the office fence on wakes and work, and the scheduler following moves. ✅ (#118)
 5. Direct sync: the company key, the mesh listener with sealed and signed messages, `office.advertised`, peers, the sync loop and `office list`.
 6. Pairing: `office invite`, `office join` and `office revoke`.
 7. Two offices in CI: daemons pair, sync both ways, work at their agents' home offices, edit the same files and converge, including after a partition.
