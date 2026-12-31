@@ -1816,14 +1816,20 @@ describe('agents at work', () => {
       body: { approved: true, note: 'Ship it.' },
     });
     expect(signed.body.data.status).toBe('closed');
+    // The CKO is woken to write the goal up, which the demo model leaves to a real one.
+    await company.scheduler.idle();
     const state = company.runner.state;
     expect(state.rejected).toEqual([]);
     expect(state.work.notices).toEqual({});
+    expect(state.knowledge.curation).toEqual([]);
     expect(state.wakes.active).toEqual({});
     const wakes = Object.fromEntries(
       Object.entries(state.wakes.agents).map(([id, a]) => [state.org.agents[id]?.handle, a.wakes]),
     );
-    expect(wakes).toEqual({ ceo: 2, 'eng-head': 2, 'software-engineer': 1, cto: 1 });
+    expect(wakes).toEqual({ ceo: 2, 'eng-head': 2, 'software-engineer': 1, cto: 1, cko: 1 });
+    const cko = state.org.handles.cko;
+    expect(Object.values(state.messaging.messages).filter((m) => m.author === cko)).toEqual([]);
+    expect(Object.values(state.knowledge.pages)).toEqual([]);
   });
 });
 

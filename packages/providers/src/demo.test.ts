@@ -85,6 +85,18 @@ describe('the demo model', () => {
     );
     expect(noted.message).toEqual({ content: 'Noted the answer.', toolCalls: [] });
   });
+
+  it('leaves curation alone, so placeholders never reach the wiki', async () => {
+    const write = { name: 'wiki.write', description: 'Write.', parameters: {} };
+    const curation = await createDemoProvider().complete(
+      request(
+        'You were woken as the curator: 1 closed goal to write up (2026-01-01T00:00Z).\n\n# Closed goals (1, oldest first)',
+        { tools: [send, write] },
+      ),
+    );
+    expect(curation.message.toolCalls).toEqual([]);
+    expect(curation.message.content).toContain('leaves curation to a real model');
+  });
 });
 
 const ORG = `# Organization

@@ -5,6 +5,7 @@ import {
   curatorOf,
   departmentChannelsOf,
   estimateRequestTokens,
+  isCurationNotice,
   type KnowledgeNotice,
   type MessageRecord,
   type OrgIndexEntry,
@@ -13,6 +14,7 @@ import {
   type WorkNotice,
 } from '@directorate/core';
 import { parseChannel, type WakeTriggerKind } from '@directorate/shared';
+import { type CurationLead, curationLead } from './curation-context.js';
 import { type QuestionBriefs, questionBriefs, questionTrigger } from './question-context.js';
 import { type WorkBriefs, workBriefs, workTrigger } from './work-context.js';
 
@@ -79,6 +81,8 @@ export function assembleContext(input: ContextInput): AssembledContext {
   const notice = trigger.notice ?? null;
   const others = input.inbox.filter((m) => m.id !== trigger.message?.id);
   const lead = trigger.notice ? null : (trigger.knowledge ?? null);
+  const curation =
+    lead && isCurationNotice(lead) ? curationLead(input.model, questionAgent(input), lead) : null;
   const briefs = workBriefs(input.model, input.agent.id, notice);
   const questions = questionBriefs(input.model, questionAgent(input), lead);
   const knowledge = input.knowledge ?? [];
@@ -89,6 +93,7 @@ export function assembleContext(input: ContextInput): AssembledContext {
     const system = systemMessage(input, dropped);
     const user = userMessage(
       input,
+      curation,
       dropped.includes('work') ? null : briefs,
       dropped.includes('questions') ? null : questions,
       dropped.includes('knowledge') ? [] : knowledge,
@@ -135,7 +140,7 @@ export function assembleContext(input: ContextInput): AssembledContext {
       ...(dropped.includes('work') ? [] : briefs.shown),
     ];
     const shownKnowledge = [
-      ...(lead ? [lead.item] : []),
+      ...(curation ? curation.shown : lead ? [lead.item] : []),
       ...(dropped.includes('questions') ? [] : questions.shown),
     ];
     return { messages, shown, shownWork, shownKnowledge, omitted: start, dropped, tokens };
@@ -232,7 +237,7 @@ function rules(input: ContextInput): string {
     (tools.includes('knowledge.reject') || tools.includes('wiki.review'))
   ) {
     knowledge.push(
-      '- Review candidates in batches: promote them by writing a page with wiki.write that resolves them (one page for duplicates), and reject the rest with knowledge.reject and a reason. Confirm stale pages with wiki.review, or mark them superseded.',
+      '- As the curator, you are also woken when candidates await your review, pages go stale or a goal closes. Review candidates in batches: promote them by writing a page with wiki.write that resolves them (one page for duplicates), and reject the rest with knowledge.reject and a reason. Confirm stale pages with wiki.review, or mark them superseded.',
     );
   }
   if (tools.includes('knowledge.ask')) {
@@ -263,6 +268,7 @@ function rules(input: ContextInput): string {
 
 function userMessage(
   input: ContextInput,
+  curation: CurationLead | null,
   briefs: WorkBriefs | null,
   questions: QuestionBriefs | null,
   knowledge: readonly KnowledgeExcerpt[],
@@ -283,6 +289,8 @@ function userMessage(
         trigger.notice,
       ),
     );
+  } else if (curation) {
+    lines.push(curation.text);
   } else if (trigger.knowledge) {
     lines.push(questionTrigger(input.model, questionAgent(input), trigger.knowledge));
   } else if (trigger.kind === 'manual' || !trigger.message) {
