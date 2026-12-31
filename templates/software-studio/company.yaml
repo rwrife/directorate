@@ -57,3 +57,10 @@ concurrency:
 # placement:
 #   away_minutes: 60
 #   fallback_minutes: 30
+
+# Optional allowance settings, shown with their default, for a company run on several machines.
+# While an office that hosts agents has gone unheard from for apart_minutes, the offices still in
+# touch spend only their share of what it has not spent of each budget, by how many agents each
+# hosts, so offices that cannot see each other's spend do not each spend what is left.
+# allowances:
+#   apart_minutes: 5

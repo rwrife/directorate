@@ -1,4 +1,7 @@
 import {
+  type ApartView,
+  apartHeadroom,
+  apartViewOf,
   budgetHeadroom,
   type Clock,
   type CompanyDefinition,
@@ -19,6 +22,7 @@ import {
   wakesInLastHour,
 } from '@directorate/core';
 import {
+  allowanceSettings,
   type BudgetThresholdCrossedPayload,
   EVENT_TYPES,
   type EventDraft,
@@ -136,8 +140,8 @@ export interface SchedulerOptions {
   /** The company's knowledge search, shared by its wakes (ADR-0026). */
   readonly search?: KnowledgeSearch;
   /**
-   * What this office observes of the others (ADR-0031), for the CEO's wakes and for moving agents.
-   * Without it, every office is present.
+   * What this office observes of the others (ADR-0031), for the CEO's wakes, for moving agents and
+   * for spending while apart (ADR-0033). Without it, every office is present and in touch.
    */
   readonly offices?: () => Promise<OfficeObservation>;
   /** How often to check tasks for stalls, in milliseconds. Default one minute. */
@@ -201,6 +205,8 @@ export class Scheduler {
   readonly #queue: string[] = [];
   /** Agents with unread triggers that a budget holds back. */
   readonly #held = new Set<string>();
+  /** Which offices this one was in touch with when it last looked (ADR-0033). */
+  #apart: ApartView | null = null;
   /** Each agent's home office, as the projection had it when the scheduler last looked. */
   #homes = new Map<string, string>();
   /** Agents whose last wakes failed for their provider. */
@@ -318,6 +324,7 @@ export class Scheduler {
   /** Tries again the agents a budget held back. */
   async #retryHeld(): Promise<void> {
     if (!this.automatic || this.#stopped || this.#held.size === 0) return;
+    await this.#observeApart();
     const model = await this.#options.state();
     const held = [...this.#held];
     this.#held.clear();
@@ -446,6 +453,9 @@ export class Scheduler {
     if (this.#stopped) return;
     if (events.some((e) => e.type === EVENT_TYPES.budgetSet)) {
       await this.#recordCrossings();
+      await this.#retryHeld();
+    } else if (events.some((e) => e.office !== this.#options.office)) {
+      // An office back in touch may free a share of a budget held apart (ADR-0033).
       await this.#retryHeld();
     }
     if (events.some((e) => e.type === EVENT_TYPES.approvalDecided)) await this.#runApproved();
@@ -641,9 +651,9 @@ export class Scheduler {
   }
 
   /**
-   * The token limit a wake may run with, given its budgets and what running wakes have reserved,
-   * or null if a budget holds it back. Wakes the Board starts and escalations always run, with the
-   * normal limit.
+   * The token limit a wake may run with, given its budgets, this office's share of them while
+   * offices are apart (ADR-0033) and what running wakes have reserved, or null if a budget holds it
+   * back. Wakes the Board starts and escalations always run, with the normal limit.
    */
   #budgetLimit(
     model: CompanyModel,
@@ -653,15 +663,27 @@ export class Scheduler {
   ): number | null {
     const { maxTokensPerWake, contextTokens } = this.#options.limits();
     if (manual || unbudgeted(model, agent, trigger)) return maxTokensPerWake;
-    const headroom = budgetHeadroom(
-      model.governance.budget,
-      budgetScopes(model, agent, trigger),
-      this.#options.clock.now(),
-      (scope) => this.#reserved(scope, agent),
-    );
-    if (headroom === null) return maxTokensPerWake;
+    const scopes = budgetScopes(model, agent, trigger);
+    const now = this.#options.clock.now();
+    const reserved = (scope: string) => this.#reserved(scope, agent);
+    const limits = [
+      budgetHeadroom(model.governance.budget, scopes, now, reserved),
+      this.#apart
+        ? apartHeadroom(model, this.#options.office, scopes, now, this.#apart, reserved)
+        : null,
+    ].filter((left) => left !== null);
+    if (limits.length === 0) return maxTokensPerWake;
+    const headroom = Math.min(...limits);
     if (headroom < contextTokens) return null;
     return Math.min(maxTokensPerWake, headroom);
+  }
+
+  /** Looks again at which offices this one is in touch with, if it observes them. */
+  async #observeApart(): Promise<void> {
+    if (!this.#options.offices) return;
+    const observed = await this.#options.offices();
+    const apartMs = allowanceSettings(this.#options.definition().config).apartMinutes * 60_000;
+    this.#apart = apartViewOf(observed, this.#options.office, this.#options.clock.now(), apartMs);
   }
 
   /** Tokens the other agents' running wakes have reserved against a scope. */
@@ -713,7 +735,9 @@ export class Scheduler {
     let result: WakeResult;
     try {
       // Checked again now that the wake is about to run: other wakes may have reserved or spent
-      // what was left. A manual wake that joined this one makes it manual.
+      // what was left, and offices may have come or gone. A manual wake that joined this one makes
+      // it manual.
+      await this.#observeApart();
       const model = await this.#options.state();
       const halted = this.#options.halted?.(model) ?? null;
       const tokens =

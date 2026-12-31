@@ -1,12 +1,23 @@
 import { type Actor, EVENT_TYPES, type EventDraft } from '@directorate/shared';
 import { describe, expect, it } from 'vitest';
 import {
+  apartHeadroom,
+  apartShare,
+  apartViewOf,
+  type BudgetState,
   budgetHeadroom,
   companyBudgetDraft,
   crossingOf,
   dueCrossings,
+  emptyBudget,
+  type SpendingModel,
   scopeBudget,
+  spendingWeights,
+  spentByOffice,
 } from './budgets.js';
+import type { OfficeRecord } from './company.js';
+import type { AgentRecord } from './org.js';
+import { NOTHING_OBSERVED } from './overseer.js';
 import {
   appendChecked,
   financeTemplateFiles,
@@ -82,6 +93,10 @@ describe('budgets', () => {
       [`agent:${ceo}`]: { '2026-01': 200 },
       [`goal:${goal}`]: { total: 1800 },
     });
+    const office = test.keys.officeId;
+    expect(spentByOffice(governance.budget, 'company', '2026-01')).toEqual({ [office]: 1700 });
+    expect(spentByOffice(governance.budget, `goal:${goal}`, 'total')).toEqual({ [office]: 1800 });
+    expect(spentByOffice(governance.budget, 'department:eng', '2025-12')).toEqual({});
   });
 
   it('records caps from the Board for scopes that exist, with the levels on the company scope', async () => {
@@ -179,6 +194,140 @@ describe('budgets', () => {
     test.clock.advance(31 * DAY);
     expect(dueCrossings(await budget(), test.clock.now())).toEqual([]);
     expect(budgetHeadroom(await budget(), [scope], test.clock.now())).toBe(1200);
+  });
+});
+
+describe('spending while apart', () => {
+  const NOW = Date.parse('2026-01-15T12:00:00Z');
+  const PERIOD = '2026-01';
+  const office = (id: string, status = 'enrolled') => ({ id, status }) as unknown as OfficeRecord;
+  const agent = (id: string, homeOffice: string, department: string | null, status = 'active') =>
+    ({ id, homeOffice, department, status }) as unknown as AgentRecord;
+
+  /** Desk hosts two agents, laptop one and server one in sales; spare hosts none. */
+  const company = (
+    spentBy: BudgetState['spentBy'] = {},
+    caps: Record<string, number> = { company: 1000 },
+  ): SpendingModel => ({
+    org: {
+      departments: {},
+      handles: {},
+      agents: {
+        a1: agent('a1', 'desk', 'eng'),
+        a2: agent('a2', 'desk', null),
+        a3: agent('a3', 'laptop', 'eng'),
+        a4: agent('a4', 'server', 'sales'),
+        a5: agent('a5', 'laptop', 'eng', 'paused'),
+        a6: agent('a6', 'gone', 'eng'),
+      },
+    },
+    offices: {
+      desk: office('desk'),
+      laptop: office('laptop'),
+      server: office('server'),
+      spare: office('spare'),
+      gone: office('gone', 'revoked'),
+    },
+    governance: {
+      budget: {
+        ...emptyBudget(),
+        pauseAt: 0.9,
+        caps: Object.fromEntries(
+          Object.entries(caps).map(([scope, tokens]) => [scope, { tokens, setBy: '', setAt: 0 }]),
+        ),
+        spentBy,
+      },
+    },
+  });
+  const inTouchWith = (...offices: string[]) => ({
+    inTouch: (id: string) => offices.includes(id),
+    forked: () => false,
+  });
+
+  it('weighs each office by its active agents whose spend counts toward the scope', () => {
+    const model = company();
+    const weights = (scope: string, forked?: (id: string) => boolean) =>
+      Object.fromEntries(spendingWeights(model, scope, forked));
+    expect(weights('company')).toEqual({ desk: 2, laptop: 1, server: 1 });
+    expect(weights('goal:gol_1')).toEqual({ desk: 2, laptop: 1, server: 1 });
+    expect(weights('department:eng')).toEqual({ desk: 1, laptop: 1 });
+    expect(weights('agent:a3')).toEqual({ laptop: 1 });
+    expect(weights('agent:a5')).toEqual({});
+    expect(weights('company', (id) => id === 'server')).toEqual({ desk: 2, laptop: 1 });
+  });
+
+  it('leaves the rule to the company-wide check while every office that may spend is in touch', () => {
+    const spentBy = { company: { [PERIOD]: { desk: 300, spare: 50 } } };
+    const model = company(spentBy);
+    expect(apartShare(model, 'desk', 'company', NOW, inTouchWith('laptop', 'server'))).toBeNull();
+    // An office with no agents being apart changes nothing.
+    expect(apartShare(model, 'desk', 'department:eng', NOW, inTouchWith('laptop'))).toBeNull();
+    // Nor does a scope without a cap.
+    expect(apartShare(model, 'desk', 'department:eng', NOW, inTouchWith())).toBeNull();
+    expect(
+      apartHeadroom(model, 'desk', ['company', 'agent:a1'], NOW, inTouchWith('laptop', 'server')),
+    ).toBeNull();
+  });
+
+  it('gives offices in touch their share of what the offices apart have not spent', () => {
+    const spentBy = { company: { [PERIOD]: { desk: 300, laptop: 100, server: 50, spare: 20 } } };
+    const model = company(spentBy);
+    // The pause point is 900. The laptop is apart, with a quarter of the weight, and spent 100.
+    expect(apartShare(model, 'desk', 'company', NOW, inTouchWith('server', 'spare'))).toEqual({
+      scope: 'company',
+      period: PERIOD,
+      apart: ['laptop'],
+      group: ['desk', 'server', 'spare'],
+      allowance: Math.floor((3 * (900 - 100)) / 4),
+      spent: 370,
+    });
+    // Apart from everyone, the desk has half the weight; the others spent 170 between them.
+    const alone = apartShare(model, 'desk', 'company', NOW, inTouchWith());
+    expect(alone).toMatchObject({ apart: ['laptop', 'server'], group: ['desk'], spent: 300 });
+    expect(alone?.allowance).toBe(Math.floor((2 * (900 - 170)) / 4));
+    // The laptop, on its own, may spend its quarter of what the desk and server left.
+    const laptop = apartShare(model, 'laptop', 'company', NOW, inTouchWith());
+    expect(laptop?.allowance).toBe(Math.floor((900 - 370) / 4));
+    expect(apartHeadroom(model, 'desk', ['company'], NOW, inTouchWith(), () => 25)).toBe(
+      365 - 300 - 25,
+    );
+    // An office that spent more than its share before they separated may spend nothing more.
+    const spent = company({ company: { [PERIOD]: { laptop: 850 } } });
+    expect(apartHeadroom(spent, 'laptop', ['company'], NOW, inTouchWith())).toBe(
+      Math.floor((900 - 0) / 4) - 850,
+    );
+    expect(apartShare(spent, 'desk', 'company', NOW, inTouchWith())?.allowance).toBe(
+      Math.floor((2 * (900 - 850)) / 4),
+    );
+  });
+
+  it('takes the tightest of the scopes a wake spends against', () => {
+    const spentBy = {
+      company: { [PERIOD]: { desk: 100 } },
+      'department:eng': { [PERIOD]: { desk: 100, laptop: 200 } },
+    };
+    const model = company(spentBy, { company: 1000, 'department:eng': 500 });
+    // #eng's pause point is 450: the desk may spend half of the 250 the laptop left.
+    expect(
+      apartHeadroom(model, 'desk', ['company', 'department:eng', 'agent:a1'], NOW, inTouchWith()),
+    ).toBe(125 - 100);
+  });
+
+  it('is in touch with offices any office heard from lately', () => {
+    const heard: Record<string, number> = { laptop: NOW - 4 * 60_000, server: NOW - 6 * 60_000 };
+    const view = apartViewOf(
+      { ...NOTHING_OBSERVED, lastHeard: (id) => heard[id] ?? null, forked: (id) => id === 'x' },
+      'desk',
+      NOW,
+      5 * 60_000,
+    );
+    expect(['desk', 'laptop', 'server', 'spare'].map(view.inTouch)).toEqual([
+      true,
+      true,
+      false,
+      false,
+    ]);
+    expect(view.forked('x')).toBe(true);
   });
 });
 
