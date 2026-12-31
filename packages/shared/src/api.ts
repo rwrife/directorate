@@ -216,6 +216,44 @@ export interface CompanyDetail extends CompanySummary {
   definitionProblem: string | null;
   /** Changes to company files that lost to another change and are not settled yet (ADR-0029). */
   fileConflicts: number;
+  /** Why this office cannot act for the Board here; null when it can (ADR-0030). */
+  boardRefusal: string | null;
+  /** Files and wiki pages edited at this office that wait for it to be able to act for the Board. */
+  waitingForBoard: string[];
+}
+
+/** `GET /v1/companies/:slug/board`: the offices that can act for the Board (ADR-0030). */
+export interface BoardView {
+  /**
+   * Whether the Board's entries need a Board key's signature: false in a company made before
+   * Board keys, where every office acts for the Board.
+   */
+  keyed: boolean;
+  /** Why this office cannot act for the Board; null when it can. */
+  refusal: string | null;
+  devices: BoardDeviceInfo[];
+  /** Files and wiki pages edited at this office that wait for it to be able to act for the Board. */
+  waiting: string[];
+}
+
+export interface BoardDeviceInfo {
+  /** The Board key's public half. */
+  key: string;
+  office: string;
+  officeName: string;
+  status: 'enrolled' | 'revoked';
+  /** Whether it is this office's key. */
+  self: boolean;
+  /** The entry that enrolled it, and the one that revoked it. */
+  enrolledBy: string;
+  removedBy: string | null;
+}
+
+/** `POST /v1/companies/:slug/board/:office/grant` and `.../revoke`. */
+export interface BoardChangeResponse {
+  board: BoardView;
+  /** The office whose Board key changed. */
+  office: { id: string; name: string };
 }
 
 /** How this office syncs a company with its other offices (ADR-0029). */

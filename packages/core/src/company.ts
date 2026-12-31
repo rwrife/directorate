@@ -20,7 +20,7 @@ import type { Clock } from './clock.js';
 import type { EventStore } from './event-store.js';
 import { KeyDirectory } from './key-directory.js';
 import { type OfficeKeys, officeIdFromPublicKey } from './keys.js';
-import { Ledger } from './ledger.js';
+import { Ledger, type LedgerOptions } from './ledger.js';
 import type { Projection } from './projection.js';
 
 export type OfficeStatus = 'enrolled' | 'revoked' | 'retired';
@@ -38,6 +38,8 @@ export interface OfficeRecord {
   readonly addresses: readonly string[];
   /** The mesh protocol it last said it speaks; null until it advertises. */
   readonly protocol: number | null;
+  /** The public half of its Board key, as it last advertised; null until it does (ADR-0030). */
+  readonly boardKey: string | null;
 }
 
 export interface CompanyProfile {
@@ -166,6 +168,7 @@ function applyCompanyEvent(state: CompanyState, event: SignedEvent): CompanyStat
           removedBy: null,
           addresses: [],
           protocol: null,
+          boardKey: boardKey ?? null,
         },
       },
     };
@@ -209,6 +212,7 @@ function applyCompanyEvent(state: CompanyState, event: SignedEvent): CompanyStat
             removedBy: null,
             addresses: [],
             protocol: null,
+            boardKey: null,
           },
         },
       };
@@ -217,12 +221,20 @@ function applyCompanyEvent(state: CompanyState, event: SignedEvent): CompanyStat
     case EVENT_TYPES.officeAdvertised: {
       const parsed = parsePayload(officeAdvertisedPayloadSchema, event.payload);
       if (!parsed.ok) return reject(parsed.reason);
-      const { office, addresses, protocol } = parsed.value;
+      const { office, addresses, protocol, boardKey } = parsed.value;
       if (event.actor !== 'system') return reject('Offices advertise themselves as the system');
       if (office !== event.office) return reject('An office advertises only itself');
       return {
         ...state,
-        offices: { ...state.offices, [office]: { ...author, addresses: [...addresses], protocol } },
+        offices: {
+          ...state.offices,
+          [office]: {
+            ...author,
+            addresses: [...addresses],
+            protocol,
+            boardKey: boardKey ?? author.boardKey,
+          },
+        },
       };
     }
 
@@ -314,6 +326,8 @@ export interface FoundCompanyOptions {
   keys: OfficeKeys;
   /** The founding office's Board key: the company's first Board device (ADR-0030). */
   boardKeys?: OfficeKeys | undefined;
+  /** Passed to the ledger: refuses local drafts. */
+  authorize?: LedgerOptions['authorize'];
   store: EventStore;
   clock: Clock;
   name: string;
@@ -362,6 +376,7 @@ export async function foundCompany(
     company,
     keys: options.keys,
     boardKeys: options.boardKeys,
+    authorize: options.authorize,
     store: options.store,
     clock: options.clock,
     trust: directory,
@@ -379,6 +394,8 @@ export interface OpenCompanyOptions {
   keys: OfficeKeys;
   /** This office's Board key (ADR-0030), which has authority only once enrolled. */
   boardKeys?: OfficeKeys | undefined;
+  /** Passed to the ledger: refuses local drafts. */
+  authorize?: LedgerOptions['authorize'];
   store: EventStore;
   clock: Clock;
   /** Required when the store is empty, as on an office that is joining. */
@@ -404,6 +421,7 @@ export async function openCompany(options: OpenCompanyOptions): Promise<CompanyL
     company,
     keys: options.keys,
     boardKeys: options.boardKeys,
+    authorize: options.authorize,
     store: options.store,
     clock: options.clock,
     trust: directory,

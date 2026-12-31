@@ -90,7 +90,12 @@ export function decodePairingCode(code: string): PairingCheck<PairingInvite> {
 export function buildJoinRequest(
   invite: PairingInvite,
   keys: OfficeKeys,
-  input: { readonly name: string; readonly addresses: readonly string[] },
+  input: {
+    readonly name: string;
+    readonly addresses: readonly string[];
+    /** The office's Board key, signed into the request (ADR-0030). */
+    readonly boardKey?: string | undefined;
+  },
 ): JoinRequest {
   const body: Omit<JoinRequest, 'mac' | 'sig'> = {
     v: PAIRING_PROTOCOL,
@@ -100,6 +105,7 @@ export function buildJoinRequest(
     publicKey: keys.publicKey,
     name: input.name,
     addresses: [...input.addresses],
+    ...(input.boardKey && { boardKey: input.boardKey }),
     nonce: randomBytes(32).toString('base64url'),
   };
   const transcript = joinTranscript(invite, body);

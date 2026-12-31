@@ -29,6 +29,8 @@ import {
   type ApiErrorBody,
   type ApprovalDetail,
   type ApprovalSummary,
+  type BoardChangeResponse,
+  type BoardView,
   type BudgetView,
   type CancelResult,
   type CandidateInfo,
@@ -501,6 +503,7 @@ describe('the mesh', () => {
       company: 'acme',
       office: { id: deskId, name: 'Test Office' },
       addresses: [desk.meshUrl],
+      board: false,
     });
     const code = invited.body.data.code;
     const joinWith = (body: unknown) =>
@@ -517,7 +520,9 @@ describe('the mesh', () => {
       through: { id: deskId, name: 'Test Office' },
       office: { id: laptopId, name: 'Laptop' },
       company: { slug: 'acme', id: deskCompany.id, definitionProblem: null, fileConflicts: 0 },
+      board: false,
     });
+    expect(joined.body.data.company.boardRefusal).toContain('cannot act for the Board');
     const copy = laptop.companies.require('acme');
     expect(copy.companyKey).toEqual(deskCompany.companyKey);
     expect(copy.definition.departments).toHaveLength(6);
@@ -538,12 +543,45 @@ describe('the mesh', () => {
     );
     expect(fileEvents).toEqual([]);
 
-    // Both ways: the desk hears where the laptop is, and of the Board's message posted there.
-    const posted = await api(laptop, '/v1/companies/acme/messages', {
+    // The laptop acts for the Board only once an office that can grants it (ADR-0030).
+    const post = () =>
+      api<ApiErrorBody>(laptop, '/v1/companies/acme/messages', {
+        method: 'POST',
+        body: { to: '#company', body: 'Hello from the laptop' },
+      });
+    const refused = await post();
+    expect(refused.status).toBe(403);
+    expect(refused.body.error.message).toBe(
+      `This office cannot act for the Board; grant it with \`directorate board grant acme ${laptopId}\` at an office that can`,
+    );
+    const laptopInvite = await api<ApiErrorBody>(laptop, '/v1/companies/acme/invites', {
       method: 'POST',
-      body: { to: '#company', body: 'Hello from the laptop' },
+      body: {},
     });
-    expect(posted.status).toBe(201);
+    expect(laptopInvite.status).toBe(403);
+    // The desk hears the laptop's Board key, which the laptop advertised, and grants it.
+    await api(laptop, '/v1/companies/acme/mesh/sync', { method: 'POST' });
+    const granted = await api<DataResponse<BoardChangeResponse>>(
+      desk,
+      '/v1/companies/acme/board/Laptop/grant',
+      { method: 'POST' },
+    );
+    expect(granted.status).toBe(200);
+    expect(granted.body.data.office).toEqual({ id: laptopId, name: 'Laptop' });
+    expect(granted.body.data.board.devices.map((d) => [d.officeName, d.status, d.self])).toEqual([
+      ['Test Office', 'enrolled', true],
+      ['Laptop', 'enrolled', false],
+    ]);
+    const again = await api<ApiErrorBody>(desk, '/v1/companies/acme/board/Laptop/grant', {
+      method: 'POST',
+    });
+    expect(again.body.error.message).toBe('Laptop can already act for the Board');
+    await api(laptop, '/v1/companies/acme/mesh/sync', { method: 'POST' });
+    const board = await api<DataResponse<BoardView>>(laptop, '/v1/companies/acme/board');
+    expect(board.body.data).toMatchObject({ keyed: true, refusal: null, waiting: [] });
+
+    // Both ways: the desk hears where the laptop is, and of the Board's message posted there.
+    expect((await post()).status).toBe(201);
     await vi.waitFor(
       async () => {
         const messages = await api<MessagesPage>(
@@ -604,13 +642,16 @@ describe('the mesh', () => {
     expect(laptop.meshUrl).toBeNull();
     const invited = await api<DataResponse<InviteResponse>>(desk, '/v1/companies/acme/invites', {
       method: 'POST',
-      body: { ttl_minutes: 5 },
+      body: { ttl_minutes: 5, board: true },
     });
-    const joined = await api(laptop, '/v1/office/join', {
+    expect(invited.body.data.board).toBe(true);
+    const joined = await api<DataResponse<JoinResponse>>(laptop, '/v1/office/join', {
       method: 'POST',
       body: { code: invited.body.data.code, slug: 'acme-co' },
     });
     expect(joined.status).toBe(201);
+    // The invite enrolled the laptop's Board key with it, so it acts for the Board at once.
+    expect(joined.body.data.board).toBe(true);
     const channel = (daemon: RunningDaemon, slug: string) =>
       api<MessagesPage>(daemon, `/v1/companies/${slug}/channels/%23company/messages`).then((r) =>
         r.body.data.map((m) => m.body),

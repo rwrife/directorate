@@ -60,8 +60,9 @@ try {
     'Daemon started',
   );
   started.add(laptop);
-  const { code } = JSON.parse(directorate('office invite smoke-test --json'));
-  expect(directorate(`office join ${code}`, laptop), 'Joined Smoke Test (smoke-test) through Desk');
+  // With --board, the laptop can act for the Board too, as posting the message below does.
+  const { code } = JSON.parse(directorate('office invite smoke-test --board --json'));
+  expect(directorate(`office join ${code}`, laptop), 'It can act for the Board.');
   directorate('message post smoke-test "#company" "Hello from the laptop"', laptop);
   directorate('office sync smoke-test', laptop);
   expect(directorate('messages smoke-test "#company"'), 'Hello from the laptop');

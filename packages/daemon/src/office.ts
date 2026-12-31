@@ -16,6 +16,11 @@ import type { HomePaths } from './paths.js';
 
 export interface Office {
   readonly keys: OfficeKeys;
+  /**
+   * The key this machine signs the Board's entries with. It has authority in a company only once
+   * the company enrolls it, at founding or with `board grant` (ADR-0030).
+   */
+  readonly boardKeys: OfficeKeys;
   readonly name: string;
   readonly createdAt: string;
   /** Where the key of each company this office belongs to is kept (ADR-0029). */
@@ -47,6 +52,7 @@ export async function loadOrCreateOffice(
     }
     return {
       keys,
+      boardKeys: await loadOrCreateBoardKeys(paths),
       name: info.name ?? defaultName(),
       createdAt: info.createdAt ?? new Date(0).toISOString(),
       companyKeysDir: paths.companyKeysDir,
@@ -57,6 +63,7 @@ export async function loadOrCreateOffice(
   const keys = generateOfficeKeys();
   const office: Office = {
     keys,
+    boardKeys: await loadOrCreateBoardKeys(paths),
     name: (options.name ?? defaultName()).trim().slice(0, 120) || 'office',
     createdAt: new Date(options.clock.now()).toISOString(),
     companyKeysDir: paths.companyKeysDir,
@@ -69,6 +76,21 @@ export async function loadOrCreateOffice(
     { mode: 0o600 },
   );
   return office;
+}
+
+/** The Board key, made on first run, or by the first daemon after an upgrade that added it. */
+async function loadOrCreateBoardKeys(paths: HomePaths): Promise<OfficeKeys> {
+  const existing = await readIfExists(paths.boardKey);
+  if (existing !== undefined) return importPrivateKey(existing.trim());
+  await mkdir(paths.officeDir, { recursive: true, mode: 0o700 });
+  const keys = generateOfficeKeys();
+  try {
+    await writeFile(paths.boardKey, `${exportPrivateKey(keys)}\n`, { mode: 0o600, flag: 'wx' });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    return importPrivateKey(((await readIfExists(paths.boardKey)) ?? '').trim());
+  }
+  return keys;
 }
 
 /** A company's key as this office keeps it, or undefined if it has none (ADR-0029). */

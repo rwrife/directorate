@@ -153,6 +153,8 @@ export const officeAdvertisedPayloadSchema = z.strictObject({
   addresses: z.array(meshAddressSchema).max(MESH_ADDRESSES_MAX),
   /** The mesh protocol version it speaks. */
   protocol: z.number().int().positive(),
+  /** The public half of its Board key, for the Board to grant (ADR-0030). */
+  boardKey: publicKey.optional(),
 });
 export type OfficeAdvertisedPayload = z.infer<typeof officeAdvertisedPayloadSchema>;
 

@@ -2,14 +2,18 @@ import { cp, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { type AddressInfo, connect, createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type {
-  CompanyDetail,
-  DataResponse,
-  InviteResponse,
-  JoinResponse,
-  MeshView,
-  MessageInfo,
-  MessagesPage,
+import { draftHire } from '@directorate/core';
+import {
+  type Actor,
+  type CompanyDetail,
+  type DataResponse,
+  type InviteResponse,
+  type JoinResponse,
+  type MeshView,
+  type MessageInfo,
+  type MessagesPage,
+  type PageDetail,
+  systemIdSource,
 } from '@directorate/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type RunningDaemon, startDaemon } from './daemon.js';
@@ -145,8 +149,11 @@ async function api<T>(office: Office, path: string, body?: unknown): Promise<T> 
   return parsed;
 }
 
-async function pair(inviter: Office, joiner: Office): Promise<JoinResponse> {
-  const invite = await api<DataResponse<InviteResponse>>(inviter, '/companies/acme/invites', {});
+/** Joins `joiner` with an invite from `inviter`, made with `--board` unless `board` is false. */
+async function pair(inviter: Office, joiner: Office, board = true): Promise<JoinResponse> {
+  const invite = await api<DataResponse<InviteResponse>>(inviter, '/companies/acme/invites', {
+    board,
+  });
   const code = { code: invite.data.code };
   return (await api<DataResponse<JoinResponse>>(joiner, '/office/join', code)).data;
 }
@@ -311,6 +318,108 @@ describe('offices of one company', () => {
     );
     for (const office of [desk, laptop]) {
       expect(company(office).runner.state.rejected).toEqual([]);
+    }
+  });
+
+  it('leave hand edits waiting at an office that cannot act for the Board, until it can', async () => {
+    const desk = await open('Desk');
+    const laptop = await open('Laptop');
+    await api(desk, '/companies', { name: 'Acme' });
+    const page = (
+      await api<DataResponse<PageDetail>>(desk, '/companies/acme/wiki', {
+        title: 'Deploys',
+        kind: 'faq',
+        body: 'We ship on Mondays.',
+      })
+    ).data;
+    expect((await pair(desk, laptop, false)).board).toBe(false);
+    await converge([desk, laptop]);
+    await company(laptop).wiki.flush();
+    await expect(post(laptop, '#company', 'Hello')).rejects.toThrow(
+      '403 This office cannot act for the Board',
+    );
+
+    // Hand edits at the laptop wait there, unrecorded...
+    const charter = await read(desk, 'charter.md');
+    const mine = `${charter}\nWe ship on Fridays.\n`;
+    const edited = (await read(laptop, page.path)).replace('Mondays', 'Fridays');
+    await write(laptop, 'charter.md', mine);
+    await write(laptop, page.path, edited);
+    await company(laptop).files.sync();
+    await company(laptop).wiki.reconcile();
+    const waiting = (await api<DataResponse<CompanyDetail>>(laptop, '/companies/acme')).data;
+    expect(waiting).toMatchObject({ waitingForBoard: ['charter.md', page.path].sort() });
+    expect(waiting.boardRefusal).toContain('directorate board grant acme');
+
+    // ...and are not written over while the desk changes the same files.
+    const titled = charter.replace(/^# .*$/m, '# The Acme charter');
+    await write(desk, 'charter.md', titled);
+    await write(desk, page.path, (await read(desk, page.path)).replace('Mondays', 'Tuesdays'));
+    await company(desk).wiki.reconcile();
+    await converge([desk, laptop]);
+    await company(laptop).wiki.flush();
+    expect(await read(laptop, 'charter.md')).toBe(mine);
+    expect(await read(laptop, page.path)).toBe(edited);
+    expect(await read(desk, 'charter.md')).toBe(titled);
+
+    // Once the desk lets the laptop act for the Board, its edits are recorded and merged.
+    await api(desk, '/companies/acme/board/Laptop/grant', {});
+    await converge([desk, laptop]);
+    await company(laptop).wiki.flush();
+    await converge([desk, laptop]);
+    for (const office of [desk, laptop]) {
+      expect(await read(office, 'charter.md')).toBe(`${titled}\nWe ship on Fridays.\n`);
+      expect(company(office).runner.state.rejected).toEqual([]);
+    }
+    expect(company(laptop).files.waiting()).toEqual([]);
+    expect(company(laptop).wiki.waiting()).toEqual([]);
+    await post(laptop, '#company', 'Hello');
+  });
+
+  it('have a hire made at an office that cannot act for the Board filed by one that can', async () => {
+    const desk = await open('Desk');
+    const laptop = await open('Laptop');
+    await api(desk, '/companies', { name: 'Acme' });
+    await pair(desk, laptop, false);
+    await api(desk, '/companies/acme/agents/cto/move', { office: 'Laptop' });
+    await converge([desk, laptop]);
+
+    // The CTO, who works from the laptop, hires. The laptop writes the new agent's file, which
+    // only an office that can act for the Board records.
+    const at = company(laptop);
+    const hire = draftHire({
+      model: at.runner.state,
+      definition: at.definition,
+      request: {
+        handle: 'writer',
+        name: 'Wren Writer',
+        department: 'documentation',
+        reason: 'The docs lag behind.',
+        role: 'technical-writer',
+        persona: 'You write the docs.',
+      },
+      actor: at.runner.state.org.handles.cto as Actor,
+      homeOffice: laptop.daemon.office.keys.officeId,
+      ids: systemIdSource,
+    });
+    if (!hire.ok) throw new Error(hire.reason);
+    await at.ledger.append(hire.draft);
+    await vi.waitFor(() => expect(at.files.waiting()).toEqual(['agents/writer.md']));
+
+    await converge([desk, laptop]);
+    await converge([desk, laptop]);
+    const file = await read(laptop, 'agents/writer.md');
+    expect(await read(desk, 'agents/writer.md')).toBe(file);
+    expect(at.files.waiting()).toEqual([]);
+    const recorded = company(desk).runner.state.files.files['agents/writer.md'];
+    expect(recorded?.entry).toBeDefined();
+    const entries = await company(desk).store.readSince(0, 100_000);
+    expect(entries.find((s) => s.event.id === recorded?.entry)?.event.office).toBe(
+      desk.daemon.office.keys.officeId,
+    );
+    for (const office of [desk, laptop]) {
+      expect(company(office).runner.state.rejected).toEqual([]);
+      expect(company(office).runner.state.files.conflicts).toEqual([]);
     }
   });
 

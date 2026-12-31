@@ -9,6 +9,8 @@ import {
   type ApprovalDetail,
   type ApprovalSummary,
   type ArchivePageRequest,
+  type BoardChangeResponse,
+  type BoardView,
   type BudgetView,
   type CancelResult,
   type CancelWorkRequest,
@@ -205,6 +207,29 @@ export class DaemonClient {
         'POST',
         `/companies/${enc(slug)}/offices/${enc(office)}/revoke`,
         request,
+      )
+    ).data;
+  }
+
+  async board(slug: string): Promise<BoardView> {
+    return (await this.#request<DataResponse<BoardView>>('GET', `/companies/${enc(slug)}/board`))
+      .data;
+  }
+
+  async grantBoard(slug: string, office: string): Promise<BoardChangeResponse> {
+    return (
+      await this.#request<DataResponse<BoardChangeResponse>>(
+        'POST',
+        `/companies/${enc(slug)}/board/${enc(office)}/grant`,
+      )
+    ).data;
+  }
+
+  async revokeBoard(slug: string, office: string): Promise<BoardChangeResponse> {
+    return (
+      await this.#request<DataResponse<BoardChangeResponse>>(
+        'POST',
+        `/companies/${enc(slug)}/board/${enc(office)}/revoke`,
       )
     ).data;
   }

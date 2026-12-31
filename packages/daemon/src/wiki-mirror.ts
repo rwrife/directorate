@@ -37,7 +37,8 @@ import type { Logger } from './logger.js';
  * person edited. Files are written before the log: a file a crash left unlogged has its page's
  * own content, so it is not taken for an edit. People can edit the Markdown in their editor:
  * their edits are recorded as the Board's, or kept as a Board candidate when the page has moved
- * on meanwhile, so neither side is overwritten.
+ * on meanwhile, so neither side is overwritten. At an office that cannot act for the Board
+ * (ADR-0030), edited files wait, neither recorded nor overwritten, until it can.
  */
 
 export const WIKI_DIR = 'wiki';
@@ -79,6 +80,8 @@ export interface WikiMirrorOptions {
     author: GitIdentity,
     event: string,
   ) => Promise<void>;
+  /** Why this office cannot record the Board's entries now, or null if it can (ADR-0030). */
+  readonly boardRefusal?: () => string | null;
 }
 
 const PAGE_EVENTS = new Set<string>([
@@ -94,9 +97,16 @@ export class WikiMirror {
   #queue: Promise<void> = Promise.resolve();
   #pending = false;
   #unsubscribe: (() => void) | null = null;
+  /** Paths of files edited here that wait for this office to be able to act for the Board. */
+  readonly #waiting = new Set<string>();
 
   constructor(options: WikiMirrorOptions) {
     this.#options = options;
+  }
+
+  /** Files in `wiki/` edited here that wait for this office to be able to act for the Board. */
+  waiting(): readonly string[] {
+    return [...this.#waiting].sort();
   }
 
   /** Exports pages whenever an entry changes one. */
@@ -168,25 +178,33 @@ export class WikiMirror {
     const drafts: EventDraft[] = [];
     const handled = new Map<string, string>();
     const files = scan ? await this.#listFiles() : null;
+    /** The paths looked at, and those with drafts, which wait if the Board's entries are refused. */
+    const examined = new Set<string>();
+    const drafted = new Set<string>();
+    const draft = (path: string, value: EventDraft | null) => {
+      if (!value) return;
+      drafts.push(value);
+      drafted.add(path);
+    };
 
     for (const [id, entry] of Object.entries(log.pages)) {
       const page = pages[id];
       files?.delete(entry.path);
       if (!page) continue;
       if (!scan && !this.#needsExport(page, entry)) continue;
+      examined.add(page.path);
       const text = await this.#read(entry.path);
       if (text === undefined) {
         // Deleted outside Directorate: archived by the Board when the company opens. While it
         // runs, the export below writes the file again.
         if (scan && entry.hash !== null && page.status !== 'archived') {
-          drafts.push(archived(page, 'The file was deleted outside Directorate.'));
+          draft(page.path, archived(page, 'The file was deleted outside Directorate.'));
         }
         continue;
       }
       const hash = sha256(text);
       if (hash === entry.hash || hash === entry.handled) continue;
-      const draft = outsideEdit(page, text, entry.revision);
-      if (draft) drafts.push(draft);
+      draft(page.path, outsideEdit(page, text, entry.revision));
       handled.set(id, hash);
     }
 
@@ -196,8 +214,7 @@ export class WikiMirror {
         const page = byPath.get(path);
         if (page) {
           // A page without a logged export: keep the file's text unless it is the page's own.
-          const draft = outsideEdit(page, text, page.revision, { asCandidate: true });
-          if (draft) drafts.push(draft);
+          draft(path, outsideEdit(page, text, page.revision, { asCandidate: true }));
           handled.set(page.id, sha256(text));
           continue;
         }
@@ -209,8 +226,16 @@ export class WikiMirror {
           });
           continue;
         }
-        const draft = newPage(path, text);
-        if (draft) drafts.push(draft);
+        draft(path, newPage(path, text));
+      }
+    }
+
+    const refusal = drafts.length > 0 ? (this.#options.boardRefusal?.() ?? null) : null;
+    this.#wait(scan, examined, refusal ? drafted : new Set(), refusal);
+    if (refusal) {
+      drafts.length = 0;
+      for (const [id] of handled) {
+        if (drafted.has((pages[id] as PageRecord).path)) handled.delete(id);
       }
     }
     if (drafts.length === 0 && handled.size === 0) return false;
@@ -236,6 +261,29 @@ export class WikiMirror {
       entries: accepted.length,
     });
     return accepted.length > 0;
+  }
+
+  /** Notes the files that wait, logging when more do. */
+  #wait(
+    scan: boolean,
+    examined: ReadonlySet<string>,
+    waiting: ReadonlySet<string>,
+    refusal: string | null,
+  ): void {
+    const before = this.waiting().join('\n');
+    if (scan) this.#waiting.clear();
+    for (const path of examined) this.#waiting.delete(path);
+    for (const path of waiting) this.#waiting.add(path);
+    const paths = this.waiting();
+    if (paths.length === 0 || paths.join('\n') === before) return;
+    this.#options.logger.warn(
+      'Not recording edits to wiki files until this office can act for the Board',
+      {
+        slug: this.#options.slug,
+        paths,
+        reason: refusal,
+      },
+    );
   }
 
   /**
@@ -302,7 +350,7 @@ export class WikiMirror {
     );
     for (const page of pages) {
       const entry = log.pages[page.id];
-      if (!this.#needsExport(page, entry)) continue;
+      if (!this.#needsExport(page, entry) || this.#waiting.has(page.path)) continue;
       const file = join(this.#options.dir, ...page.path.split('/'));
       let message: string;
       if (page.status === 'archived') {

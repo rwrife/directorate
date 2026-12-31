@@ -50,11 +50,14 @@ import {
   type AgentMoveRequest,
   type AgentSummary,
   type Autonomy,
+  type BoardChangeResponse,
+  type BoardView,
   type CompanyConfig,
   type CompanyDetail,
   type CompanySummary,
   companyFilePathProblem,
   EVENT_TYPES,
+  type EventDraft,
   type HireRequest,
   type InviteResponse,
   insertYamlKeys,
@@ -63,6 +66,7 @@ import {
   knowledgeSettings,
   MESH_PROTOCOL,
   type MeshView,
+  needsBoardSignature,
   type OffboardRequest,
   type RevokeOfficeRequest,
   type RevokeOfficeResponse,
@@ -131,6 +135,8 @@ export interface HostedCompany {
   companyKey: CompanyKey | null;
   /** Syncs the company with its other offices; null without the company key. */
   sync: MeshSync | null;
+  /** Why this office cannot act for the Board here now, or null if it can (ADR-0030). */
+  readonly boardRefusal: () => string | null;
 }
 
 export interface CompanyServiceOptions {
@@ -311,9 +317,14 @@ export class CompanyService {
     return company;
   }
 
-  /** A single-use invite for the Board to give a new machine (ADR-0029). */
-  invite(slug: string, ttlMinutes: number): InviteResponse {
+  /**
+   * A single-use invite for the Board to give a new machine (ADR-0029). With `board`, the new
+   * office's Board key is enrolled too, so it can act for the Board (ADR-0030).
+   */
+  invite(slug: string, ttlMinutes: number, board = false): InviteResponse {
     const company = this.require(slug);
+    const refusal = company.boardRefusal();
+    if (refusal) throw new ApiError('forbidden', refusal);
     if (!company.companyKey) {
       throw new ApiError('conflict', 'This office has no key for the company, so it cannot invite');
     }
@@ -328,9 +339,11 @@ export class CompanyService {
     const held = this.#invites.add(
       createInvite({ company: company.id, office: self, addresses }),
       ttlMinutes * 60_000,
+      board,
     );
     this.#options.logger.info('Made an invite to the company', {
       slug,
+      board,
       expiresAt: new Date(held.expiresAt).toISOString(),
     });
     return {
@@ -342,6 +355,7 @@ export class CompanyService {
         name: company.runner.state.offices[self]?.name ?? this.#options.office.name,
       },
       addresses: [...addresses],
+      board,
     };
   }
 
@@ -383,17 +397,41 @@ export class CompanyService {
       return refused(403, 'forbidden', `That office was ${existing.status}; it cannot join again`);
     }
     if (!existing && !held.joined) {
-      // Using the invite and enrolling the office happen together.
-      held.joined = { office: request.office };
-      try {
-        await company.ledger.append({
+      const refusal = company.boardRefusal();
+      if (refusal) return refused(403, 'forbidden', refusal);
+      const keyed = !!company.runner.state.company?.boardSince;
+      if (held.board && keyed && !request.boardKey) {
+        return refused(
+          400,
+          'bad_request',
+          'The joining office has no Board key to enroll; update Directorate there, or make an invite without --board',
+        );
+      }
+      const drafts: EventDraft[] = [
+        {
           type: EVENT_TYPES.officeEnrolled,
           actor: 'board',
           subject: request.office,
           payload: { office: request.office, publicKey: request.publicKey, name: request.name },
+        },
+      ];
+      if (held.board && keyed && request.boardKey) {
+        drafts.push({
+          type: EVENT_TYPES.boardEnrolled,
+          actor: 'board',
+          subject: request.office,
+          payload: { key: request.boardKey, office: request.office, name: request.name },
         });
+      }
+      // Using the invite and enrolling the office happen together.
+      held.joined = { office: request.office };
+      try {
+        await company.ledger.append(drafts);
       } catch (error) {
         held.joined = null;
+        if (error instanceof ApiError && error.code === 'forbidden') {
+          return refused(403, 'forbidden', error.message);
+        }
         throw error;
       }
       await company.runner.idle();
@@ -401,6 +439,7 @@ export class CompanyService {
         slug: company.slug,
         office: request.office,
         name: request.name,
+        board: drafts.length > 1,
       });
     }
     held.joined ??= { office: request.office };
@@ -455,6 +494,7 @@ export class CompanyService {
       const joinRequest = buildJoinRequest(invite, office.keys, {
         name: office.name,
         addresses: this.#meshAddresses ?? [],
+        boardKey: office.boardKeys.publicKey,
       });
       let answered: { url: string; answer: unknown };
       try {
@@ -593,6 +633,7 @@ export class CompanyService {
           company: describe(company),
           through: { id: inviter.office, name: inviter.name },
           office: { id: office.keys.officeId, name },
+          board: company.boardRefusal() === null,
         };
       } finally {
         this.#creating.delete(slug);
@@ -635,10 +676,12 @@ export class CompanyService {
     if (!addresses || !company.companyKey) return;
     await company.runner.idle();
     const self = this.#options.office.keys.officeId;
+    const boardKey = this.#options.office.boardKeys.publicKey;
     const recorded = company.runner.state.offices[self];
     if (
       recorded?.status !== 'enrolled' ||
       (recorded.protocol === MESH_PROTOCOL &&
+        recorded.boardKey === boardKey &&
         recorded.addresses.length === addresses.length &&
         recorded.addresses.every((address, i) => address === addresses[i]))
     ) {
@@ -649,7 +692,7 @@ export class CompanyService {
         type: EVENT_TYPES.officeAdvertised,
         actor: 'system',
         subject: self,
-        payload: { office: self, addresses: [...addresses], protocol: MESH_PROTOCOL },
+        payload: { office: self, addresses: [...addresses], protocol: MESH_PROTOCOL, boardKey },
       },
     ]);
     await company.runner.idle();
@@ -699,8 +742,11 @@ export class CompanyService {
         await mkdir(paths.stateDir, { recursive: true });
         store = SqliteEventStore.open(paths.database);
         const { office, clock } = this.#options;
+        const gate = this.#boardGate();
         const founded = await foundCompany({
           keys: office.keys,
+          boardKeys: office.boardKeys,
+          authorize: gate.authorize,
           store,
           clock,
           name: request.name,
@@ -724,6 +770,7 @@ export class CompanyService {
           ...(budget ? [budget] : []),
         ]);
         const company = await this.#host(slug, paths.dir, store, founded, instance.value.company);
+        gate.hosted = company;
         company.companyKey = await createCompanyKey(office, founded.company);
         await this.#advertise(company);
         this.#startSync(company);
@@ -1004,6 +1051,121 @@ export class CompanyService {
       agents,
       events,
     };
+  }
+
+  /** The offices that can act for the company's Board (ADR-0030). */
+  async board(slug: string): Promise<BoardView> {
+    const company = this.require(slug);
+    await company.runner.idle();
+    return boardView(company, this.#options.office);
+  }
+
+  /**
+   * The Board lets another office act for it (ADR-0030), enrolling the Board key the office
+   * advertised. An office joined with an invite made with `--board` can already.
+   */
+  async grantBoard(
+    slug: string,
+    ref: string,
+  ): Promise<BoardChangeResponse & { company: HostedCompany; events: SignedEvent[] }> {
+    const company = this.require(slug);
+    await company.runner.idle();
+    const state = company.runner.state;
+    if (!state.company?.boardSince) {
+      throw new ApiError(
+        'conflict',
+        'This company was made before Board keys, so every office acts for the Board',
+      );
+    }
+    const found = officeByRef(state, ref);
+    if (!found.ok) throw refusal(found.reason);
+    const { office } = found;
+    if (office.status !== 'enrolled')
+      throw new ApiError('conflict', `${office.name} is ${office.status}`);
+    if (
+      Object.values(state.boards).some((b) => b.office === office.id && b.status === 'enrolled')
+    ) {
+      throw new ApiError('conflict', `${office.name} can already act for the Board`);
+    }
+    if (!office.boardKey) {
+      throw new ApiError(
+        'conflict',
+        `${office.name} has not told the company its Board key yet. Start its daemon with the mesh listener on and sync, or invite it again with --board`,
+      );
+    }
+    if (state.boards[office.boardKey]) {
+      throw new ApiError(
+        'conflict',
+        `${office.name}'s Board key was revoked; it cannot be granted again`,
+      );
+    }
+    const events = await this.#recordBoardChange(company, {
+      type: EVENT_TYPES.boardEnrolled,
+      actor: 'board',
+      subject: office.id,
+      payload: { key: office.boardKey, office: office.id, name: office.name },
+    });
+    this.#options.logger.info('Let an office act for the Board', {
+      slug,
+      office: office.id,
+      name: office.name,
+    });
+    return {
+      company,
+      events,
+      board: boardView(company, this.#options.office),
+      office: { id: office.id, name: office.name },
+    };
+  }
+
+  /** The Board stops an office acting for it, which stays enrolled as an office (ADR-0030). */
+  async revokeBoard(
+    slug: string,
+    ref: string,
+  ): Promise<BoardChangeResponse & { company: HostedCompany; events: SignedEvent[] }> {
+    const company = this.require(slug);
+    await company.runner.idle();
+    const state = company.runner.state;
+    const found = officeByRef(state, ref);
+    if (!found.ok) throw refusal(found.reason);
+    const { office } = found;
+    const device = Object.values(state.boards).find(
+      (b) => b.office === office.id && b.status === 'enrolled',
+    );
+    if (!device) throw new ApiError('conflict', `${office.name} cannot act for the Board`);
+    if (!Object.values(state.boards).some((b) => b.status === 'enrolled' && b !== device)) {
+      throw new ApiError(
+        'conflict',
+        `${office.name} is the only office that can act for the Board; grant another first`,
+      );
+    }
+    const events = await this.#recordBoardChange(company, {
+      type: EVENT_TYPES.boardRevoked,
+      actor: 'board',
+      subject: office.id,
+      payload: { key: device.key },
+    });
+    this.#options.logger.info('Stopped an office acting for the Board', {
+      slug,
+      office: office.id,
+      name: office.name,
+    });
+    return {
+      company,
+      events,
+      board: boardView(company, this.#options.office),
+      office: { id: office.id, name: office.name },
+    };
+  }
+
+  async #recordBoardChange(company: HostedCompany, draft: EventDraft): Promise<SignedEvent[]> {
+    const events = await company.ledger.append(draft);
+    await company.runner.idle();
+    const rejected = company.runner.state.rejected.find((r) => r.id === events[0]?.id);
+    if (rejected) {
+      throw new ApiError('conflict', `The change was recorded but rejected: ${rejected.reason}`);
+    }
+    return events;
   }
 
   async #recordChange(
@@ -1302,12 +1464,16 @@ export class CompanyService {
     const store = SqliteEventStore.open(paths.database);
     let company: HostedCompany | undefined;
     try {
+      const gate = this.#boardGate();
       const opened = await openCompany({
         keys: this.#options.office.keys,
+        boardKeys: this.#options.office.boardKeys,
+        authorize: gate.authorize,
         store,
         clock: this.#options.clock,
       });
       company = await this.#host(slug, paths.dir, store, opened, definition.value);
+      gate.hosted = company;
       company.definitionProblem = problem;
       company.companyKey = await this.#companyKey(company);
       this.#startSync(company);
@@ -1499,6 +1665,10 @@ export class CompanyService {
     // which the files mirror writes (ADR-0029).
     const unwatch = opened.ledger.subscribe((events, origin) => {
       const local = origin === 'local';
+      // Directorate's own file writes are the Board's (ADR-0030). An office that cannot act for
+      // the Board leaves them waiting, so offices that can write them for changes made elsewhere.
+      const writes =
+        local || (!!runner.state.company?.boardSince && company.boardRefusal() === null);
       const capped = events.filter(
         (e) =>
           e.type === EVENT_TYPES.budgetSet &&
@@ -1508,11 +1678,19 @@ export class CompanyService {
       const last = capped.at(-1);
       if (local && last) void this.#queueFiles(company, () => this.#writeBudgetBack(company, last));
       // An offboarded agent's file moves out first, so a new hire can take its handle.
-      if (local && events.some((e) => e.type === EVENT_TYPES.agentOffboarded)) {
+      if (writes && events.some((e) => e.type === EVENT_TYPES.agentOffboarded)) {
         void this.#queueFiles(company, () => this.#archiveFiles(company));
       }
-      if (local && events.some((e) => e.type === EVENT_TYPES.agentHired)) {
+      if (writes && events.some((e) => e.type === EVENT_TYPES.agentHired)) {
         void this.#queueFiles(company, () => this.#writeHires(company));
+      }
+      // Wiki edits waiting for this office to act for the Board are recorded once it can; file
+      // edits are, at the start of the next sync round.
+      if (
+        company.wiki.waiting().length > 0 &&
+        events.some((e) => e.type === EVENT_TYPES.boardEnrolled)
+      ) {
+        void company.wiki.reconcile();
       }
       for (const event of events) {
         if (event.type !== EVENT_TYPES.approvalExecuted) continue;
@@ -1544,6 +1722,7 @@ export class CompanyService {
       });
     });
     const git = this.#options.git;
+    const refusal = () => boardRefusal(runner.state, office, slug);
     const wiki = new WikiMirror({
       slug,
       dir,
@@ -1551,6 +1730,7 @@ export class CompanyService {
       ledger: opened.ledger,
       runner,
       logger,
+      boardRefusal: refusal,
       ...(git
         ? {
             commit: (paths, message, author, event) =>
@@ -1569,6 +1749,7 @@ export class CompanyService {
       definition: () => company.definition,
       queue: (task) => this.#queueFiles(company, task),
       reload: () => this.#reloadDefinition(company, 'The company files are invalid'),
+      boardRefusal: refusal,
       ...(git
         ? {
             commit: (paths, message, author, event) =>
@@ -1599,10 +1780,64 @@ export class CompanyService {
       lastSynced: new Map(),
       companyKey: null,
       sync: null,
+      boardRefusal: refusal,
     };
     this.#companies.set(slug, company);
     return company;
   }
+
+  /**
+   * Refuses the Board's entries at an office that cannot act for the Board (ADR-0030), from when
+   * the company is hosted; founding and opening it come first.
+   */
+  #boardGate(): {
+    hosted: HostedCompany | null;
+    authorize: (drafts: readonly EventDraft[]) => void;
+  } {
+    const gate = {
+      hosted: null as HostedCompany | null,
+      authorize: (drafts: readonly EventDraft[]) => {
+        if (!gate.hosted || !drafts.some(needsBoardSignature)) return;
+        const refusal = gate.hosted.boardRefusal();
+        if (refusal) throw new ApiError('forbidden', refusal);
+      },
+    };
+    return gate;
+  }
+}
+
+/**
+ * Why this office cannot act for the Board of a company, or null if it can (ADR-0030): its Board
+ * key must be enrolled, for it. In a company made before Board keys, every office can.
+ */
+export function boardRefusal(state: CompanyModel, office: Office, slug: string): string | null {
+  if (!state.company?.boardSince) return null;
+  const device = state.boards[office.boardKeys.publicKey];
+  if (device?.status === 'enrolled' && device.office === office.keys.officeId) return null;
+  return `This office cannot act for the Board; grant it with \`directorate board grant ${slug} ${office.keys.officeId}\` at an office that can`;
+}
+
+/** The offices that can act for the Board, and what waits for this one to (ADR-0030). */
+export function boardView(company: HostedCompany, office: Office): BoardView {
+  const state = company.runner.state;
+  return {
+    keyed: !!state.company?.boardSince,
+    refusal: company.boardRefusal(),
+    devices: Object.values(state.boards).map((board) => ({
+      key: board.key,
+      office: board.office,
+      officeName: state.offices[board.office]?.name ?? board.name,
+      status: board.status,
+      self: board.key === office.boardKeys.publicKey,
+      enrolledBy: board.enrolledBy,
+      removedBy: board.removedBy,
+    })),
+    waiting: waitingForBoard(company),
+  };
+}
+
+function waitingForBoard(company: HostedCompany): string[] {
+  return [...company.files.waiting(), ...company.wiki.waiting()].sort();
 }
 
 /** The public key of an office enrolled in the company, for checking its mesh messages. */
@@ -1653,6 +1888,8 @@ export function describe(company: HostedCompany): CompanyDetail {
     approvalsWaiting: approvalsWaiting(company),
     definitionProblem: company.definitionProblem,
     fileConflicts: state.files.conflicts.length,
+    boardRefusal: company.boardRefusal(),
+    waitingForBoard: waitingForBoard(company),
   };
 }
 

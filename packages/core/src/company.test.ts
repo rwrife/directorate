@@ -91,6 +91,7 @@ describe('foundCompany', () => {
         removedBy: null,
         addresses: [],
         protocol: null,
+        boardKey: null,
       },
     });
     expect(current.rejected).toEqual([]);
@@ -111,6 +112,7 @@ describe('foundCompany', () => {
     expect(genesis.board?.key).toBe(board.publicKey);
     const state = await new ProjectionRunner(store, companyProjection).rebuild();
     expect(state.company?.boardSince).toBe(genesis.id);
+    expect(state.offices[A.officeId]?.boardKey).toBe(board.publicKey);
     expect(state.boards).toEqual({
       [board.publicKey]: {
         key: board.publicKey,
@@ -198,6 +200,27 @@ describe('companyProjection', () => {
       'Offices advertise themselves as the system',
       'Invalid payload at addresses.0: Give only the scheme, host and port',
     ]);
+  });
+
+  it('records the Board key an office advertises, until it advertises another', async () => {
+    const { ledger, state } = await founded();
+    const board = testBoardKeys(2);
+    const advertise = (boardKey?: string): EventDraft => ({
+      type: EVENT_TYPES.officeAdvertised,
+      actor: 'system',
+      payload: {
+        office: A.officeId,
+        addresses: [],
+        protocol: 1,
+        ...(boardKey ? { boardKey } : {}),
+      },
+    });
+    await ledger.append(advertise(board.publicKey));
+    expect((await state()).offices[A.officeId]?.boardKey).toBe(board.publicKey);
+    // An office that does not name one keeps the one it named.
+    await ledger.append(advertise());
+    expect((await state()).offices[A.officeId]?.boardKey).toBe(board.publicKey);
+    expect((await state()).rejected).toEqual([]);
   });
 
   it('keeps invalid entries in the ledger but rejects them', async () => {

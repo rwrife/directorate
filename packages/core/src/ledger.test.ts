@@ -40,6 +40,23 @@ async function allEvents(store: MemoryEventStore): Promise<SignedEvent[]> {
 }
 
 describe('Ledger.append', () => {
+  it('appends none of a batch the authorize hook refuses', async () => {
+    const seen: number[] = [];
+    const { ledger, store } = await office(A, {
+      authorize: (drafts) => {
+        seen.push(drafts.length);
+        if (drafts.some((d) => d.actor === 'board')) throw new Error('Not the Board');
+      },
+    });
+    await expect(ledger.append([draft(1), { ...draft(2), actor: 'board' }])).rejects.toThrow(
+      'Not the Board',
+    );
+    expect(await store.count()).toBe(0);
+    await ledger.append(draft(3));
+    expect(seen).toEqual([2, 1]);
+    expect((await allEvents(store)).map((e) => e.officeSeq)).toEqual([1]);
+  });
+
   it('signs, chains and timestamps local entries', async () => {
     const { ledger, clock, store } = await office(A);
     const [first] = await ledger.append(draft(1));
