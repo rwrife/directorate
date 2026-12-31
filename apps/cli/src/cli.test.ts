@@ -461,6 +461,15 @@ describe('company commands', () => {
       code: 1,
       stderr: 'error: This is not an invite code; they start with directorate-invite-\n',
     });
+    expect(await cli(['office', 'revoke', 'acme', 'test office'])).toMatchObject({
+      code: 1,
+      stderr:
+        'error: An office cannot revoke itself; revoke it from another office of the company\n',
+    });
+    expect(await cli(['office', 'revoke', 'acme', 'laptop'])).toMatchObject({
+      code: 1,
+      stderr: expect.stringMatching(/^error: There is no enrolled office "laptop"/),
+    });
   });
 });
 

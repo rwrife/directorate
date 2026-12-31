@@ -241,6 +241,32 @@ const COMMANDS: readonly Command[] = [
     },
   },
   {
+    name: ['office', 'revoke'],
+    args: ['<slug>', '<office>'],
+    summary: "Stop trusting one of a company's offices, such as a lost machine",
+    options: { reason: { type: 'string' } },
+    optionHelp: [['--reason <text>', 'Why, for the record']],
+    run: async (ctx) => {
+      const [slug, ref] = ctx.args as [string, string];
+      const reason = typeof ctx.values.reason === 'string' ? ctx.values.reason : undefined;
+      const { client } = await discover(ctx.home);
+      const revoked = await client.revokeOffice(slug, ref, reason ? { reason } : {});
+      if (ctx.json) ctx.print(revoked);
+      else {
+        const lines = [
+          `Revoked ${revoked.office.name} (${revoked.office.id}). Offices refuse its requests and its new entries once they hear of it.`,
+        ];
+        if (revoked.agents.length > 0) {
+          lines.push(
+            `No office wakes ${revoked.agents.map((h) => `@${h}`).join(', ')} until you move them: directorate agent move ${slug} <agent> <office>`,
+          );
+        }
+        ctx.out(lines.join('\n'));
+      }
+      return 0;
+    },
+  },
+  {
     name: ['office', 'sync'],
     args: ['<slug>'],
     summary: 'Sync a company with every office this one can reach, now',

@@ -48,6 +48,8 @@ import {
   type RejectCandidatesRequest,
   type ReviewPageRequest,
   type RevisePageRequest,
+  type RevokeOfficeRequestInput,
+  type RevokeOfficeResponse,
   type SearchResults,
   type SetBudgetRequest,
   type SetGoalRequest,
@@ -191,6 +193,20 @@ export class DaemonClient {
 
   async join(request: JoinCompanyRequest): Promise<JoinResponse> {
     return (await this.#request<DataResponse<JoinResponse>>('POST', '/office/join', request)).data;
+  }
+
+  async revokeOffice(
+    slug: string,
+    office: string,
+    request: RevokeOfficeRequestInput = {},
+  ): Promise<RevokeOfficeResponse> {
+    return (
+      await this.#request<DataResponse<RevokeOfficeResponse>>(
+        'POST',
+        `/companies/${enc(slug)}/offices/${enc(office)}/revoke`,
+        request,
+      )
+    ).data;
   }
 
   async mesh(slug: string): Promise<MeshView> {

@@ -25,10 +25,12 @@ import {
   type ProvidersResponse,
   policyRuleRequestSchema,
   postMessageRequestSchema,
+  type RevokeOfficeResponse,
   rejectCandidatesRequestSchema,
   removePolicyRuleRequestSchema,
   reviewPageRequestSchema,
   revisePageRequestSchema,
+  revokeOfficeRequestSchema,
   type Schema,
   SEARCH_RESULTS_DEFAULT,
   SEARCH_RESULTS_MAX,
@@ -240,6 +242,17 @@ export function createApiHandler(
           { data: companies.invite(request.params.slug as string, input.ttl_minutes) },
           201,
         );
+      },
+    }),
+    route('/companies/:slug/offices/:ref/revoke', {
+      POST: async (request) => {
+        const input = request.body(revokeOfficeRequestSchema);
+        const { office, agents, events } = await companies.revokeOffice(
+          request.params.slug as string,
+          request.params.ref as string,
+          input,
+        );
+        return ok({ data: { office, agents } satisfies RevokeOfficeResponse, events });
       },
     }),
     route('/companies/:slug/mesh/sync', {
