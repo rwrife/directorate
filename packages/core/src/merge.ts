@@ -46,6 +46,37 @@ export function mergeLines(base: string, ours: string, theirs: string): string |
   return merged.join('');
 }
 
+/** One line of a diff: unchanged, removed from the first text, or added in the second. */
+export interface DiffLine {
+  readonly op: ' ' | '-' | '+';
+  readonly text: string;
+}
+
+/**
+ * The lines of `after` against `before`, in order, each marked unchanged, removed or added, with
+ * their endings. Null when the texts are too far apart to compare, as for a merge.
+ */
+export function diffLines(before: string, after: string): DiffLine[] | null {
+  const a = splitLines(before);
+  const b = splitLines(after);
+  const match = matchLines(a, b);
+  if (!match) return null;
+  const lines: DiffLine[] = [];
+  let j = 0;
+  for (let i = 0; i < a.length; i++) {
+    const to = match[i] as number;
+    if (to < 0) {
+      lines.push({ op: '-', text: a[i] as string });
+      continue;
+    }
+    for (; j < to; j++) lines.push({ op: '+', text: b[j] as string });
+    lines.push({ op: ' ', text: a[i] as string });
+    j = to + 1;
+  }
+  for (; j < b.length; j++) lines.push({ op: '+', text: b[j] as string });
+  return lines;
+}
+
 /** Lines with their endings; the last may have none. */
 export function splitLines(text: string): string[] {
   if (text === '') return [];

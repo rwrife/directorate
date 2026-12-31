@@ -39,10 +39,13 @@ import {
   approvalRows,
   boardLines,
   budgetRows,
+  CONFLICT_ID_PREFIX,
   candidateRows,
   channelRows,
   companyCard,
   companyRows,
+  conflictCard,
+  conflictRows,
   eventLine,
   fields,
   goalCard,
@@ -724,6 +727,93 @@ const COMMANDS: readonly Command[] = [
       },
     }),
   ),
+  {
+    name: ['conflict', 'list'],
+    args: ['<slug>'],
+    summary: 'List changes that lost to another and wait to be resolved',
+    options: { all: { type: 'boolean' } },
+    optionHelp: [['--all', 'Include the resolved ones']],
+    run: async (ctx) => {
+      const slug = ctx.args[0] as string;
+      const all = ctx.values.all === true;
+      const { client } = await discover(ctx.home);
+      const view = await client.conflicts(slug, all ? { all } : {});
+      if (ctx.json) ctx.print(view);
+      else if (view.conflicts.length === 0) ctx.out(all ? 'No conflicts' : 'No open conflicts');
+      else
+        ctx.out(
+          [
+            conflictRows(view.conflicts),
+            '',
+            `An owner has ${view.escalateMinutes} minutes before a conflict waits for you too. Look at one with: directorate conflict show ${slug} <id>`,
+          ].join('\n'),
+        );
+      return 0;
+    },
+  },
+  {
+    name: ['conflict', 'show'],
+    args: ['<slug>', '<conflict>'],
+    summary: 'Show a conflict: both sides, what each changed, and how to resolve it',
+    run: async (ctx) => {
+      const [slug, ref] = ctx.args as [string, string];
+      const { client } = await discover(ctx.home);
+      const conflict = await client.conflict(slug, ref);
+      if (ctx.json) ctx.print(conflict);
+      else ctx.out(conflictCard(conflict, slug));
+      return 0;
+    },
+  },
+  {
+    name: ['conflict', 'resolve'],
+    args: ['<slug>', '<conflict>'],
+    summary: 'Resolve a conflict as the Board',
+    options: {
+      against: { type: 'string' },
+      keep: { type: 'string' },
+      file: { type: 'string' },
+      reason: { type: 'string' },
+    },
+    optionHelp: [
+      ['--against <hash>', 'What is there now, as conflict show printed it'],
+      ['--keep <side>', 'current keeps what is there; proposed takes the change that lost'],
+      ['--file <path>', 'Or write the text of this file, the two put together'],
+      ['--reason <text>', 'Why, for the record'],
+    ],
+    run: async (ctx) => {
+      const [slug, ref] = ctx.args as [string, string];
+      const { against, keep, file, reason } = ctx.values;
+      if (typeof against !== 'string') {
+        throw new UsageError('Give --against with the hash conflict show printed');
+      }
+      if (typeof reason !== 'string' || !reason.trim())
+        throw new UsageError('Say why with --reason');
+      if ((keep === undefined) === (file === undefined)) {
+        throw new UsageError('Give --keep current|proposed, or --file <path>');
+      }
+      if (keep !== undefined && keep !== 'current' && keep !== 'proposed') {
+        throw new UsageError('--keep is current or proposed');
+      }
+      const content = typeof file === 'string' ? await readFile(file, 'utf8') : undefined;
+      const { client } = await discover(ctx.home);
+      const { data } = await client.resolveConflict(slug, ref, {
+        against,
+        keep: content === undefined ? (keep as 'current' | 'proposed') : 'merged',
+        ...(content === undefined ? {} : { content }),
+        reason,
+      });
+      if (ctx.json) ctx.print(data);
+      else {
+        const did = {
+          current: 'kept what was there',
+          proposed: 'took the change that lost',
+          merged: 'wrote the merged text',
+        }[data.resolution?.keep ?? 'current'];
+        ctx.out(`Resolved ${data.id.slice(0, CONFLICT_ID_PREFIX)} on ${data.path}: ${did}.`);
+      }
+      return 0;
+    },
+  },
   {
     name: ['agent', 'list'],
     args: ['<slug>'],

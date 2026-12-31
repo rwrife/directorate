@@ -65,6 +65,8 @@ export const EVENT_TYPES = {
   policyRuleRemoved: 'policy.rule_removed',
   fileWritten: 'file.written',
   fileRemoved: 'file.removed',
+  conflictResolved: 'conflict.resolved',
+  conflictEscalated: 'conflict.escalated',
 } as const;
 
 /**

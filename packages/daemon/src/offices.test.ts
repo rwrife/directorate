@@ -6,6 +6,8 @@ import { type BoxKeys, draftHire, openMeshMessage } from '@directorate/core';
 import {
   type Actor,
   type CompanyDetail,
+  type ConflictDetail,
+  type ConflictsView,
   type DataResponse,
   EVENT_TYPES,
   type InviteResponse,
@@ -327,7 +329,7 @@ describe('offices of one company', () => {
     expect(heard(laptop, laptop, desk)).toBeLessThanOrEqual(apart);
   });
 
-  it('keep working through a partition, then converge on messages and edited files', async () => {
+  it('keep working through a partition, converge on messages and edited files, and settle conflicts', async () => {
     const desk = await open('Desk');
     const laptop = await open('Laptop');
     await api(desk, '/companies', { name: 'Acme' });
@@ -364,7 +366,10 @@ describe('offices of one company', () => {
       ]);
       expect(await read(office, 'charter.md')).toBe(`${titled}\nWe ship on Fridays.\n`);
       const detail = await api<DataResponse<CompanyDetail>>(office, '/companies/acme');
-      expect(detail.data).toMatchObject({ fileConflicts: 1, definitionProblem: null });
+      expect(detail.data).toMatchObject({
+        conflicts: { open: 1, waitingForBoard: 1 },
+        definitionProblem: null,
+      });
       expect(company(office).runner.state.rejected).toEqual([]);
     }
     // One CEO edit is kept everywhere; the other is saved at the office that made it.
@@ -375,7 +380,45 @@ describe('offices of one company', () => {
     const loser = conflict?.office === desk.daemon.office.keys.officeId ? desk : laptop;
     const saved = join(company(loser).dir, '.directorate', FILE_CONFLICTS_DIR);
     const [name] = await readdir(saved);
-    expect(await readFile(join(saved, name as string), 'utf8')).toBe(kept === ours ? theirs : ours);
+    const lost = kept === ours ? theirs : ours;
+    expect(await readFile(join(saved, name as string), 'utf8')).toBe(lost);
+
+    // The CEO's file is the Board's. The Board looks at the conflict from the desk and takes the
+    // change that lost.
+    const listed = await api<DataResponse<ConflictsView>>(desk, '/companies/acme/conflicts');
+    expect(listed.data.conflicts).toEqual([
+      expect.objectContaining({ path: 'agents/ceo.md', owner: null, waitsForBoard: true }),
+    ]);
+    const id = (listed.data.conflicts[0] as { id: string }).id;
+    const shown = await api<DataResponse<ConflictDetail>>(desk, `/companies/acme/conflicts/${id}`);
+    expect(shown.data).toMatchObject({ presentText: kept, proposedText: lost });
+    await api(desk, `/companies/acme/conflicts/${id}/resolve`, {
+      against: shown.data.present,
+      keep: 'proposed',
+      reason: 'The other wording reads better',
+    });
+    expect(await read(desk, 'agents/ceo.md')).toBe(lost);
+    // The laptop writes it as soon as the resolution reaches it, without syncing itself.
+    await expect
+      .poll(() => read(laptop, 'agents/ceo.md'), { timeout: 15_000, interval: 100 })
+      .toBe(lost);
+    await converge([desk, laptop]);
+    for (const office of [desk, laptop]) {
+      const detail = await api<DataResponse<CompanyDetail>>(office, '/companies/acme');
+      expect(detail.data.conflicts).toEqual({ open: 0, waitingForBoard: 0 });
+      const all = await api<DataResponse<ConflictsView>>(
+        office,
+        '/companies/acme/conflicts?all=true',
+      );
+      expect(all.data.conflicts).toEqual([
+        expect.objectContaining({
+          id,
+          status: 'resolved',
+          resolution: expect.objectContaining({ by: 'board', keep: 'proposed' }),
+        }),
+      ]);
+      expect(company(office).runner.state.rejected).toEqual([]);
+    }
   });
 
   it('wake each agent only at its home office, wherever its messages are posted', async () => {

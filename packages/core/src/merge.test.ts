@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mergeLines, splitLines } from './merge.js';
+import { diffLines, mergeLines, splitLines } from './merge.js';
 
 const lines = (...items: string[]) => items.map((line) => `${line}\n`).join('');
 
@@ -51,5 +51,25 @@ describe('mergeLines', () => {
     const many = (prefix: string) =>
       Array.from({ length: 2100 }, (_, i) => `${prefix}${i}\n`).join('');
     expect(mergeLines(many('a'), many('b'), many('c'))).toBeNull();
+  });
+});
+
+describe('diffLines', () => {
+  it('marks each line unchanged, removed or added, in order', () => {
+    expect(diffLines(lines('a', 'b', 'c'), lines('a', 'B', 'c', 'd'))).toEqual([
+      { op: ' ', text: 'a\n' },
+      { op: '-', text: 'b\n' },
+      { op: '+', text: 'B\n' },
+      { op: ' ', text: 'c\n' },
+      { op: '+', text: 'd\n' },
+    ]);
+    expect(diffLines('', lines('x'))).toEqual([{ op: '+', text: 'x\n' }]);
+    expect(diffLines(lines('x'), '')).toEqual([{ op: '-', text: 'x\n' }]);
+  });
+
+  it('gives up on texts too far apart to compare', () => {
+    const many = (prefix: string) =>
+      Array.from({ length: 2100 }, (_, i) => `${prefix}${i}\n`).join('');
+    expect(diffLines(many('a'), many('b'))).toBeNull();
   });
 });

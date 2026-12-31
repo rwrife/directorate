@@ -98,6 +98,7 @@ import {
 import { SqliteEventStore, SqliteTextIndex, SqliteVectorStore } from '@directorate/storage-sqlite';
 import { approvalsWaiting } from './approvals.js';
 import { officeCapabilities } from './capabilities.js';
+import { conflictCounts } from './conflicts.js';
 import { ApiError } from './errors.js';
 import { FilesMirror } from './files-mirror.js';
 import { actorIdentity, BOARD_IDENTITY, type GitIdentity, type GitVersioning } from './git.js';
@@ -156,6 +157,8 @@ export interface HostedCompany {
   readonly presence: Presence;
   /** Whether nobody has heard from an office in the company's `placement.away_minutes`. */
   readonly isAway: (office: string) => boolean;
+  /** The office's clock, for views that depend on the time, such as conflicts waiting. */
+  readonly now: () => number;
   /** Reports offices that went away and moves their agents when nobody else does (ADR-0031). */
   readonly overseer: Overseer;
   /** The key that seals messages to the company's other offices; null if this office has none. */
@@ -381,7 +384,7 @@ export class CompanyService {
         };
       }),
       deferred: company.ledger.pendingCount,
-      fileConflicts: state.files.conflicts.length,
+      conflicts: conflictCounts(company),
       definitionProblem: company.definitionProblem,
     };
   }
@@ -2092,6 +2095,7 @@ export class CompanyService {
           this.#options.clock.now(),
           placementSettings(company.definition.config).awayMinutes * 60_000,
         ),
+      now: () => this.#options.clock.now(),
       overseer: new Overseer(),
       companyKey: null,
       sync: null,
@@ -2354,7 +2358,7 @@ export function describe(company: HostedCompany): CompanyDetail {
     repo: { path: company.dir, head: company.head },
     approvalsWaiting: approvalsWaiting(company),
     definitionProblem: company.definitionProblem,
-    fileConflicts: state.files.conflicts.length,
+    conflicts: conflictCounts(company),
     boardRefusal: company.boardRefusal(),
     waitingForBoard: waitingForBoard(company),
   };

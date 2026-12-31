@@ -12,6 +12,9 @@ import type {
   ChannelInfo,
   CompanyDetail,
   CompanySummary,
+  ConflictDetail,
+  ConflictView,
+  DiffLineView,
   EventRecord,
   GoalDetail,
   GoalSummary,
@@ -85,8 +88,13 @@ export function companyCard(company: CompanyDetail): string {
             ['files', `invalid, running on the last valid ones: ${company.definitionProblem}`],
           ] as const)
         : []),
-      ...(company.fileConflicts > 0
-        ? ([['conflicts', `${company.fileConflicts} file changes`]] as const)
+      ...(company.conflicts.open > 0
+        ? ([
+            [
+              'conflicts',
+              `${company.conflicts.open} open, ${company.conflicts.waitingForBoard} waiting for you: directorate conflict list ${company.slug}`,
+            ],
+          ] as const)
         : []),
       ...(company.boardRefusal
         ? ([['board', 'this office cannot act for the Board']] as const)
@@ -385,6 +393,102 @@ export function approvalCard(approval: ApprovalDetail): string {
     );
   }
   return lines.join('\n');
+}
+
+/** Enough of a conflict's id, or of a hash, to name it. */
+export const CONFLICT_ID_PREFIX = 12;
+
+/** Who resolves a conflict, and whether it waits for the Board. */
+function conflictStatus(conflict: ConflictView): string {
+  if (conflict.status === 'resolved') return 'resolved';
+  if (!conflict.owner) return 'the Board resolves it';
+  const owner = `@${conflict.owner.handle}`;
+  return conflict.waitsForBoard
+    ? `${owner}, or the Board: it waits for you`
+    : `${owner} resolves it`;
+}
+
+export function conflictRows(conflicts: readonly ConflictView[]): string {
+  return table(
+    ['id', 'path', 'status', 'lost', 'since', 'reason'],
+    conflicts.map((c) => [
+      c.id.slice(0, CONFLICT_ID_PREFIX),
+      c.path,
+      conflictStatus(c),
+      `${c.lost.by} at ${c.lost.officeName}`,
+      minute(c.since),
+      c.reason,
+    ]),
+  );
+}
+
+/** A conflict: both sides, what each changed from their base, and how to resolve it. */
+export function conflictCard(conflict: ConflictDetail, slug: string): string {
+  const id = conflict.id.slice(0, CONFLICT_ID_PREFIX);
+  const side = (s: ConflictView['lost']) => `${s.by} at ${s.officeName}, ${minute(s.at)}`;
+  const who = (by: string) => (by === 'board' ? 'The Board' : by);
+  const lines = [
+    `Conflict ${id} on ${conflict.path}`,
+    fields([
+      ['status', conflictStatus(conflict)],
+      ['why', conflict.reason],
+      ['lost', side(conflict.lost)],
+      ['kept', conflict.kept ? side(conflict.kept) : 'no file'],
+      ['present', conflict.present ? conflict.present.slice(0, CONFLICT_ID_PREFIX) : 'none'],
+    ]),
+  ];
+  const { escalated, resolution } = conflict;
+  if (escalated) {
+    lines.push('', `${who(escalated.by)} handed it to the Board at ${minute(escalated.at)}:`);
+    lines.push(indent(escalated.reason));
+  }
+  if (resolution) {
+    const kept = {
+      current: 'kept what was there',
+      proposed: 'took the change that lost',
+      merged: 'wrote merged text',
+    }[resolution.keep];
+    lines.push('', `${who(resolution.by)} ${kept} at ${minute(resolution.at)}:`);
+    lines.push(indent(resolution.reason));
+    return lines.join('\n');
+  }
+  lines.push(
+    '',
+    conflict.presentText === null
+      ? 'There is no file now.'
+      : 'What is there now changed from the base:',
+    ...diffText(conflict.changes.present),
+    '',
+    conflict.proposedText === null
+      ? 'The change that lost removes the file.'
+      : 'What the change that lost would have written changed from the base:',
+    ...diffText(conflict.changes.proposed),
+    '',
+    'To resolve it as the Board, keeping what is there or taking the change that lost:',
+    `  directorate conflict resolve ${slug} ${id} --against ${conflict.present?.slice(0, CONFLICT_ID_PREFIX) ?? 'none'} --keep current|proposed --reason <why>`,
+    'or writing the two put together: --file <path> instead of --keep.',
+  );
+  return lines.join('\n');
+}
+
+/** The changed lines of a diff, with two lines around each change. */
+function diffText(diff: readonly DiffLineView[]): string[] {
+  if (diff.length === 0) return ['  (no comparison: the base is not known, or too much changed)'];
+  const near = new Set<number>();
+  diff.forEach((line, index) => {
+    if (line.op === ' ') return;
+    for (let i = index - 2; i <= index + 2; i++) near.add(i);
+  });
+  if (near.size === 0) return ['  (no change)'];
+  const out: string[] = [];
+  let last = -1;
+  diff.forEach((line, index) => {
+    if (!near.has(index)) return;
+    if (last !== -1 && index > last + 1) out.push('  ...');
+    out.push(`  ${line.op} ${line.text}`);
+    last = index;
+  });
+  return out;
 }
 
 export function questionRows(questions: readonly QuestionSummary[]): string {
@@ -840,8 +944,11 @@ export function meshLines(mesh: MeshView): string {
     const entries = mesh.deferred === 1 ? 'entry' : 'entries';
     lines.push('', `${mesh.deferred.toLocaleString('en-US')} ${entries} waiting for earlier ones`);
   }
-  if (mesh.fileConflicts > 0) {
-    lines.push('', `${count(mesh.fileConflicts, 'file change')} lost to another office's change`);
+  if (mesh.conflicts.open > 0) {
+    lines.push(
+      '',
+      `${count(mesh.conflicts.open, 'change')} lost to another and wait to be resolved, ${mesh.conflicts.waitingForBoard} by the Board; see conflict list`,
+    );
   }
   if (mesh.definitionProblem)
     lines.push('', `The company files do not load: ${mesh.definitionProblem}`);

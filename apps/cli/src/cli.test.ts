@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { contentHash, fileContent } from '@directorate/core';
 import { type RunningDaemon, silentLogger, startDaemon } from '@directorate/daemon';
 import {
   type AgentDetail,
@@ -641,7 +642,7 @@ describe('company commands', () => {
         },
       ],
       deferred: 0,
-      fileConflicts: 0,
+      conflicts: { open: 0, waitingForBoard: 0 },
       definitionProblem: null,
     });
     expect(lines).toMatch(/^Offices need Directorate protocol 3; this one speaks 2$/m);
@@ -716,7 +717,7 @@ describe('company commands', () => {
         { ...office, id: 'ofc_b', name: 'Laptop', self: false, away: true },
       ],
       deferred: 0,
-      fileConflicts: 0,
+      conflicts: { open: 0, waitingForBoard: 0 },
       definitionProblem: null,
     };
     const lines = meshLines({
@@ -1494,6 +1495,122 @@ describe('approval commands', () => {
     const again = await cli(['approval', 'deny', 'acme', migrate]);
     expect(again).toMatchObject({ code: 1, stderr: 'error: The approval was already approved\n' });
     expect((await cli(['approval', 'show', 'acme', 'apr_none'])).code).toBe(1);
+  });
+});
+
+describe('conflict commands', () => {
+  const STANDARDS = 'departments/engineering/standards.md';
+
+  beforeEach(async () => {
+    await startInProcess();
+    await cli(['company', 'create', 'Acme']);
+  });
+
+  /** Two changes to the first line of Engineering's standards; the second loses. */
+  async function collide(): Promise<{ id: string; ours: string; theirs: string }> {
+    const company = (daemon as RunningDaemon).companies.require('acme');
+    await company.runner.idle();
+    const original = fileContent(company.runner.state.files, STANDARDS) as string;
+    const ours = original.replace(/^.*$/m, '# Our standards');
+    const theirs = original.replace(/^.*$/m, '# Their standards');
+    const write = (content: string) => ({
+      type: EVENT_TYPES.fileWritten,
+      actor: 'board' as const,
+      payload: { path: STANDARDS, content, base: contentHash(original), resolves: [] },
+    });
+    await company.ledger.append(write(ours));
+    const [lost] = await company.ledger.append(write(theirs));
+    await company.runner.idle();
+    expect(company.runner.state.files.conflicts).toHaveLength(1);
+    return { id: lost?.id as string, ours, theirs };
+  }
+
+  it('lists conflicts, shows one with both sides and resolves it as the Board', async () => {
+    expect((await cli(['conflict', 'list', 'acme'])).stdout).toBe('No open conflicts\n');
+    const { id, ours, theirs } = await collide();
+    const short = id.slice(0, 12);
+
+    const listed = await cli(['conflict', 'list', 'acme']);
+    expect(listed.stdout).toMatch(/^ID\s+PATH\s+STATUS\s+LOST\s+SINCE\s+REASON$/m);
+    expect(listed.stdout).toMatch(
+      new RegExp(`^${short}\\s+${STANDARDS}\\s+@eng-head resolves it\\s+board at Test Office`, 'm'),
+    );
+    expect(listed.stdout).toContain(
+      'An owner has 1440 minutes before a conflict waits for you too.',
+    );
+    expect((await cli(['company', 'show', 'acme'])).stdout).toMatch(
+      /conflicts\s+1 open, 0 waiting for you: directorate conflict list acme/,
+    );
+
+    const shown = await cli(['conflict', 'show', 'acme', short]);
+    const present = contentHash(ours).slice(0, 12);
+    expect(shown.stdout).toMatch(new RegExp(`^Conflict ${short} on ${STANDARDS}\n`));
+    expect(shown.stdout).toMatch(/status\s+@eng-head resolves it/);
+    expect(shown.stdout).toMatch(new RegExp(`present\\s+${present}`));
+    expect(shown.stdout).toContain('  + # Our standards');
+    expect(shown.stdout).toContain('  + # Their standards');
+    expect(shown.stdout).toContain(
+      `directorate conflict resolve acme ${short} --against ${present} --keep current|proposed --reason <why>`,
+    );
+
+    const usage = await cli([
+      'conflict',
+      'resolve',
+      'acme',
+      short,
+      '--against',
+      present,
+      '--reason',
+      'x',
+    ]);
+    expect(usage).toMatchObject({
+      code: 2,
+      stderr: expect.stringContaining('Give --keep current|proposed, or --file <path>'),
+    });
+    const stale = await cli([
+      'conflict',
+      'resolve',
+      'acme',
+      short,
+      '--against',
+      contentHash(theirs).slice(0, 12),
+      '--keep',
+      'current',
+      '--reason',
+      'x',
+    ]);
+    expect(stale).toMatchObject({
+      code: 1,
+      stderr: `error: ${STANDARDS} changed since you looked at it; run conflict show again\n`,
+    });
+
+    const merged = join(home, 'merged.md');
+    await writeFile(merged, theirs.replace('# Their standards', '# Our standards, and theirs'));
+    expect(
+      (
+        await cli([
+          'conflict',
+          'resolve',
+          'acme',
+          short,
+          '--against',
+          present,
+          '--file',
+          merged,
+          '--reason',
+          'Both say it',
+        ])
+      ).stdout,
+    ).toBe(`Resolved ${short} on ${STANDARDS}: wrote the merged text.\n`);
+    const company = (daemon as RunningDaemon).companies.require('acme');
+    expect(await readFile(join(company.dir, ...STANDARDS.split('/')), 'utf8')).toBe(
+      await readFile(merged, 'utf8'),
+    );
+    expect((await cli(['conflict', 'list', 'acme'])).stdout).toBe('No open conflicts\n');
+    expect((await cli(['conflict', 'list', 'acme', '--all'])).stdout).toContain('resolved');
+    expect((await cli(['conflict', 'show', 'acme', short])).stdout).toMatch(
+      /\nThe Board wrote merged text at [^\n]+:\n {2}Both say it\n$/,
+    );
   });
 });
 

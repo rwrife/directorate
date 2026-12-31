@@ -43,7 +43,11 @@ describe('company files', () => {
 
     const v2 = V1.replace('Ship monthly.', 'Ship weekly.');
     const changed = await record(test, write('charter.md', v2, h(V1)));
-    expect((await files(test)).files['charter.md']).toEqual({ hash: h(v2), entry: changed });
+    expect((await files(test)).files['charter.md']).toEqual({
+      hash: h(v2),
+      entry: changed,
+      at: test.clock.now(),
+    });
 
     await record(test, remove('charter.md', h(v2)));
     expect(fileContent(await files(test), 'charter.md')).toBeUndefined();
@@ -82,7 +86,7 @@ describe('company files', () => {
     await record(test, write('charter.md', V1, null));
     const ours = V1.replace('Ship monthly.', 'Ship weekly.');
     const theirs = V1.replace('Ship monthly.', 'Ship daily.');
-    await record(test, write('charter.md', ours, h(V1)));
+    const kept = await record(test, write('charter.md', ours, h(V1)));
     const lost = await record(test, write('charter.md', theirs, h(V1)));
 
     let state = await files(test);
@@ -96,6 +100,11 @@ describe('company files', () => {
         proposed: h(theirs),
         current: h(ours),
         reason: 'It changed the same lines as another change',
+        by: 'board',
+        at: test.clock.now(),
+        kept,
+        since: test.clock.now(),
+        escalated: null,
       },
     ]);
     // Its content stays in the ledger, so the Board can pick it.

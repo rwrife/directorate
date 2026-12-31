@@ -169,7 +169,7 @@ Builds the [mesh](MESH.md) on the Phase 1 foundations, in parts, each with its o
 **Part 4** ([ADR-0032](adr/0032-roaming-part-4-conflicts-and-the-resolution-ladder.md)): conflicts and the resolution ladder. Edits made apart merge, or wait for the agent that owns them to choose, and the Board sees the conflicts that are its own or that nobody settled.
 
 1. Design: ADR-0032.
-2. Conflict records: conflicts and their owners, `conflict.resolved` and `conflict.escalated` from the Board, protocol 4, and `conflict list|show|resolve`.
+2. Conflict records: conflicts and their owners, `conflict.resolved` and `conflict.escalated` from the Board, protocol 4, and `conflict list|show|resolve`. ✅ (#142)
 3. Pages that merge: `baseHash`, the snapshots, and page revisions merged or kept as conflicts.
 4. The owners: the `conflict` notice, the wake, `conflict.resolve` and `conflict.escalate` for agents, and the demo model.
 5. Tests across offices: pages merging, owners and the Board resolving, and conflicts waiting for the Board, across daemons in CI.

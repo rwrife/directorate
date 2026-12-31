@@ -16,7 +16,10 @@ import {
 } from '@directorate/core';
 import { testBoardKeys, testOfficeKeys } from '@directorate/core/testing';
 import {
+  type ApiErrorBody,
   type CompanyDetail,
+  type ConflictDetail,
+  type ConflictsView,
   type DataResponse,
   EVENT_TYPES,
   EVENTS_PAGE_MAX,
@@ -198,7 +201,7 @@ describe('company files in the ledger', () => {
     expect(company.runner.state.files).toEqual((await remote.model()).files);
   });
 
-  it('keeps one side of a conflict, saves the other and counts it', async () => {
+  it('keeps one side of a conflict, saves the other and counts it, and the Board resolves it', async () => {
     const daemon = await founded();
     const remote = await laptop(daemon);
     const original = await readFile(file('charter.md'), 'utf8');
@@ -215,7 +218,88 @@ describe('company files in the ledger', () => {
     expect(name).toMatch(/^charter\.md\.[0-9a-f]{12}$/);
     expect(await readFile(join(saved, name as string), 'utf8')).toBe(ours);
     const detail = await api<DataResponse<CompanyDetail>>(daemon, '/v1/companies/acme');
-    expect(detail.data).toMatchObject({ fileConflicts: 1, definitionProblem: null });
+    expect(detail.data).toMatchObject({
+      conflicts: { open: 1, waitingForBoard: 1 },
+      definitionProblem: null,
+    });
+
+    // The charter is the Board's, so its conflict waits for the Board at once.
+    const listed = await api<DataResponse<ConflictsView>>(daemon, '/v1/companies/acme/conflicts');
+    expect(listed.data.conflicts).toEqual([
+      expect.objectContaining({
+        kind: 'file',
+        path: 'charter.md',
+        status: 'open',
+        owner: null,
+        waitsForBoard: true,
+        lost: expect.objectContaining({ by: 'board', officeName: 'Desk' }),
+        kept: expect.objectContaining({ by: 'board', officeName: 'Laptop' }),
+        resolution: null,
+      }),
+    ]);
+    const id = (listed.data.conflicts[0] as { id: string }).id;
+    const shown = await api<DataResponse<ConflictDetail>>(
+      daemon,
+      `/v1/companies/acme/conflicts/${id.slice(0, 8)}`,
+    );
+    expect(shown.data).toMatchObject({
+      id,
+      present: contentHash(theirs),
+      baseText: original,
+      presentText: theirs,
+      proposedText: ours,
+    });
+    expect(shown.data.changes.present.filter((l) => l.op !== ' ')).toEqual([
+      { op: '-', text: original.split('\n')[0] },
+      { op: '+', text: '# Theirs' },
+    ]);
+    expect(shown.data.changes.proposed.filter((l) => l.op !== ' ')).toEqual([
+      { op: '-', text: original.split('\n')[0] },
+      { op: '+', text: '# Ours' },
+    ]);
+
+    // An edit made since it was shown counts as a change, so resolving against what was shown fails.
+    const edited = `${theirs}\nOne more line.\n`;
+    await writeFile(file('charter.md'), edited);
+    const resolve = (body: unknown) =>
+      api<DataResponse<ConflictDetail> | ApiErrorBody>(
+        daemon,
+        `/v1/companies/acme/conflicts/${id}/resolve`,
+        body,
+      );
+    const stale = await resolve({
+      against: contentHash(theirs).slice(0, 12),
+      keep: 'proposed',
+      reason: 'Ours names it better',
+    });
+    expect(stale).toMatchObject({
+      error: {
+        code: 'conflict',
+        message: 'charter.md changed since you looked at it; run conflict show again',
+      },
+    });
+
+    // Against what is there now, the Board takes the change that lost, and it is written to disk.
+    const resolved = await resolve({
+      against: contentHash(edited).slice(0, 12),
+      keep: 'proposed',
+      reason: 'Ours names it better',
+    });
+    expect(resolved).toMatchObject({
+      data: { status: 'resolved', resolution: { by: 'board', keep: 'proposed' } },
+    });
+    expect(await readFile(file('charter.md'), 'utf8')).toBe(ours);
+    const after = await api<DataResponse<CompanyDetail>>(daemon, '/v1/companies/acme');
+    expect(after.data.conflicts).toEqual({ open: 0, waitingForBoard: 0 });
+    const again = await resolve({ against: 'none', keep: 'current', reason: 'Again' });
+    expect(again).toMatchObject({
+      error: { code: 'conflict', message: 'The conflict was resolved already, by the Board' },
+    });
+
+    // The laptop folds the resolution the same way.
+    await remote.sync();
+    expect(fileContent((await remote.model()).files, 'charter.md')).toBe(ours);
+    expect((await remote.model()).files.conflicts).toEqual([]);
   });
 
   it('writes the autonomy and budget other offices set, and records hand edits as their events', async () => {

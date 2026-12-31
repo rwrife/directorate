@@ -1,5 +1,6 @@
 import type { EventDraft, SignedEvent } from '@directorate/shared';
 import { type CompanyState, companyProjection } from './company.js';
+import { applyConflictEvent } from './conflicts.js';
 import type { EventStore } from './event-store.js';
 import { applyFileEvent, emptyFiles, type FilesState } from './files.js';
 import { applyGovernanceEvent, emptyGovernance, type GovernanceState } from './governance.js';
@@ -17,7 +18,8 @@ import { applyWorkEvent, emptyWork, type WorkState } from './work.js';
  * (an office that is not enrolled, say) never reaches the other parts, and wakes are checked
  * before messaging so a rejected `agent.slept` marks nothing read. Work comes next, then knowledge,
  * which reads work and messages, then governance (ADR-0027), which reads the org, work and wakes,
- * then the company's files (ADR-0029). Rejections from every part are collected in `rejected`.
+ * then the company's files (ADR-0029) and their conflicts (ADR-0032). Rejections from every part
+ * are collected in `rejected`.
  */
 export interface CompanyModel extends CompanyState {
   readonly org: OrgState;
@@ -102,7 +104,9 @@ function applyCompanyModelEvent(model: CompanyModel, event: SignedEvent): Compan
   if ('reject' in knowledge) return reject(knowledge.reject);
   const governance = applyGovernanceEvent(model.governance, { org, work, wakes }, event);
   if ('reject' in governance) return reject(governance.reject);
-  const files = applyFileEvent(model.files, event);
+  const changed = applyFileEvent(model.files, event);
+  if ('reject' in changed) return reject(changed.reject);
+  const files = applyConflictEvent(changed, org, event);
   if ('reject' in files) return reject(files.reject);
   return { ...company, org, messaging, wakes, work, knowledge, governance, files };
 }
