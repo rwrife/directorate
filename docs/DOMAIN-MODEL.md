@@ -213,17 +213,21 @@ A **knowledge candidate** is an answered question (under its `qst_` id) or a pag
 
 ### Approval
 
-A request for a Board decision, created by the policy engine.
+A request for a decision by the Board, and by the CISO first when a review is needed, created when the policy engine gates a tool call or when an agent asks with `approval.request` ([ADR-0027](adr/0027-governance-policy-approvals-budgets-and-hiring.md)).
 
 | Field | Notes |
 |---|---|
-| `kind` | `hire` &#124; `fire` &#124; `spend` &#124; `destructive_action` &#124; `outbound_comms` &#124; `close_goal` &#124; `change_standards` &#124; `raise_budget` |
-| `requested_by`, `subject`, `reason`, `context` | |
-| `status` | `pending` &#124; `approved` &#124; `rejected` &#124; `expired` |
+| `id` | `apr_…` |
+| `requested_by`, `summary`, `reason` | |
+| `tool`, `arguments` | the gated action; null for a decision request |
+| `class`, `rule` | the action class (`plan`, `budget`, `hire`, `policy`, `raise`, `standards`, `external`, `destructive`) and what required approval |
+| `reviewers[]` | in order: the CISO for a review, then `board` |
+| `status` | `pending` &#124; `approved` &#124; `denied` |
+| `executed` | for an action: whether it ran when approved, and why not |
 
 ### Budget and ledger
 
-- **Budget:** `scope` (company, department, goal/initiative, agent), `limit`, `unit` (tokens or currency), `warn_at` (0.8), `pause_at` (1.0), `status` (`ok` &#124; `warning` &#124; `paused`).
+- **Budget:** `scope` (company, department, goal, agent), `limit` in tokens per calendar month (per goal: over its life), `warn_at` (0.8), `pause_at` (1.0), `status` (`ok` &#124; `warning` &#124; `paused`). Caps are `budget.set` entries ([ADR-0027](adr/0027-governance-policy-approvals-budgets-and-hiring.md)); money estimates come later.
 - **Ledger entry:** `agent`, `model`, `tokens_in`, `tokens_out`, `cost_estimate`, `scopes[]`, `office`, `event_id`.
 - **Allowance:** a slice of a budget scope that one office may spend while disconnected: `budget`, `office`, `amount`, `expires`, `spent`. Granted and rebalanced by the CFO under the `allowance` coordination lease. Unused allowance returns on reconnect.
 
