@@ -87,6 +87,8 @@ describe('foundCompany', () => {
         status: 'enrolled',
         enrolledBy: genesis.id,
         removedBy: null,
+        addresses: [],
+        protocol: null,
       },
     });
     expect(current.rejected).toEqual([]);
@@ -136,6 +138,37 @@ describe('companyProjection', () => {
     expect(enrolledOffices(current).map((o) => o.name)).toEqual(['Desktop', 'Laptop']);
     expect(current.offices[C.officeId]?.status).toBe('retired');
     expect(current.rejected).toEqual([]);
+  });
+
+  it('records where an office says it can be reached, only from that office', async () => {
+    const { ledger, state } = await founded();
+    const advertise = (
+      office: string,
+      addresses: string[],
+      actor: EventDraft['actor'] = 'system',
+    ): EventDraft => ({
+      type: EVENT_TYPES.officeAdvertised,
+      actor,
+      payload: { office, addresses, protocol: 1 },
+    });
+    await ledger.append([
+      enroll(B, 'Laptop'),
+      advertise(A.officeId, ['http://desktop.local:7420']),
+      advertise(B.officeId, ['http://attacker.example:7420']),
+      advertise(A.officeId, ['http://elsewhere:7420'], 'board'),
+      advertise(A.officeId, ['http://desktop.local:7420/mesh']),
+    ]);
+    const current = await state();
+    expect(current.offices[A.officeId]).toMatchObject({
+      addresses: ['http://desktop.local:7420'],
+      protocol: 1,
+    });
+    expect(current.offices[B.officeId]).toMatchObject({ addresses: [], protocol: null });
+    expect(current.rejected.map((r) => r.reason)).toEqual([
+      'An office advertises only itself',
+      'Offices advertise themselves as the system',
+      'Invalid payload at addresses.0: Give only the scheme, host and port',
+    ]);
   });
 
   it('keeps invalid entries in the ledger but rejects them', async () => {

@@ -61,3 +61,92 @@ export const meshEnvelopeSchema = z.strictObject({
 export type MeshEnvelope = Omit<z.infer<typeof meshEnvelopeSchema>, 'header'> & {
   header: MeshHeader;
 };
+
+/** Where another office reaches this one: an http or https URL with no path. */
+export const meshAddressSchema = z
+  .url({ protocol: /^https?$/, error: 'Expected an http or https URL' })
+  .max(200)
+  .refine(
+    (address) => /^https?:\/\/[^/?#]+\/?$/.test(address),
+    'Give only the scheme, host and port',
+  );
+
+/** At most this many addresses per office. */
+export const MESH_ADDRESSES_MAX = 8;
+
+/** `mesh` in `config.yaml`: how offices reach each other (ADR-0029). Off without `listen`. */
+export const meshConfigSchema = z.strictObject({
+  /** Where other offices reach this one, as host:port. */
+  listen: z
+    .string()
+    .regex(
+      /^(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+):\d{1,5}$/,
+      'Expected host:port, such as 0.0.0.0:7420',
+    )
+    .refine(
+      (value) => Number(value.slice(value.lastIndexOf(':') + 1)) <= 65_535,
+      'The port must be at most 65535',
+    )
+    .optional(),
+  /** How other offices should address this one; http://<hostname>:<port> by default. */
+  advertise: z.array(meshAddressSchema).max(MESH_ADDRESSES_MAX).optional(),
+  /** Addresses to try besides those other offices advertise. */
+  peers: z.array(meshAddressSchema).max(32).default([]),
+  /** How often to sync with each office. */
+  sync_seconds: z.number().int().min(5).max(3600).default(30),
+});
+export type MeshConfig = z.infer<typeof meshConfigSchema>;
+
+/** Entries in one read or write. */
+export const MESH_PAGE_MAX = 1000;
+
+/** The mesh routes, served on the mesh listener only. */
+export const MESH_PATHS = {
+  office: '/mesh/v1/office',
+  frontier: (company: string) => `/mesh/v1/companies/${company}/frontier`,
+  read: (company: string) => `/mesh/v1/companies/${company}/read`,
+  write: (company: string) => `/mesh/v1/companies/${company}/write`,
+} as const;
+
+/** What `GET /mesh/v1/office` answers, unsealed: which office listens here. */
+export const meshOfficeInfoSchema = z.strictObject({
+  office: officeId,
+  protocol: z.number().int().positive(),
+});
+export type MeshOfficeInfo = z.infer<typeof meshOfficeInfoSchema>;
+
+const count = z.number().int().nonnegative();
+
+export const meshFrontierSchema = z.record(
+  officeId,
+  z.strictObject({ officeSeq: z.number().int().positive(), id: z.string().min(1).max(100) }),
+);
+export const meshReadRequestSchema = z.strictObject({
+  from: z.record(officeId, count),
+  limit: z.number().int().min(1).max(MESH_PAGE_MAX),
+});
+export const meshPageSchema = z.strictObject({
+  entries: z.array(z.unknown()).max(MESH_PAGE_MAX),
+  more: z.boolean(),
+});
+export const meshWriteRequestSchema = z.strictObject({
+  entries: z.array(z.unknown()).max(MESH_PAGE_MAX),
+});
+export const meshWriteResultSchema = z.strictObject({
+  accepted: count,
+  duplicates: count,
+  deferred: count,
+  rejected: z
+    .array(
+      z.strictObject({
+        id: z.string().max(100).nullable(),
+        reason: z.string().max(2000),
+        security: z.boolean(),
+      }),
+    )
+    .max(MESH_PAGE_MAX),
+});
+/** A refusal, sealed when the request opened and plain when it did not. */
+export const meshErrorSchema = z.strictObject({
+  error: z.strictObject({ code: z.string().max(40), message: z.string().max(2000) }),
+});

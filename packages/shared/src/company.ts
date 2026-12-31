@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { OFFICE_ID_REGEX } from './ids.js';
+import { MESH_ADDRESSES_MAX, meshAddressSchema } from './mesh.js';
 
 /**
  * Payloads of company and mesh-membership events (docs/DOMAIN-MODEL.md, docs/MESH.md section 5).
@@ -13,6 +14,7 @@ export const EVENT_TYPES = {
   officeEnrolled: 'office.enrolled',
   officeRevoked: 'office.revoked',
   officeRetired: 'office.retired',
+  officeAdvertised: 'office.advertised',
   departmentConfigLoaded: 'department.config_loaded',
   agentHired: 'agent.hired',
   agentPaused: 'agent.paused',
@@ -98,6 +100,15 @@ export const officeRemovedPayloadSchema = z.strictObject({
   reason: z.string().trim().min(1).max(500),
 });
 export type OfficeRemovedPayload = z.infer<typeof officeRemovedPayloadSchema>;
+
+/** How to reach an office, which only that office records (ADR-0029). */
+export const officeAdvertisedPayloadSchema = z.strictObject({
+  office: officeId,
+  addresses: z.array(meshAddressSchema).max(MESH_ADDRESSES_MAX),
+  /** The mesh protocol version it speaks. */
+  protocol: z.number().int().positive(),
+});
+export type OfficeAdvertisedPayload = z.infer<typeof officeAdvertisedPayloadSchema>;
 
 export type PayloadResult<T> = { ok: true; value: T } | { ok: false; reason: string };
 

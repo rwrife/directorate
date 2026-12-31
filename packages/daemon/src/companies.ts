@@ -49,6 +49,7 @@ import {
   type HireRequest,
   insertYamlKeys,
   knowledgeSettings,
+  MESH_PROTOCOL,
   type OffboardRequest,
   runtimeLimits,
   type SetModelRequest,
@@ -135,6 +136,8 @@ export class CompanyService {
   readonly #creating = new Set<string>();
   /** Each company's writes to its files from the ledger, in order. */
   readonly #fileWrites = new Map<string, Promise<void>>();
+  /** Where other offices reach this one, once the mesh listens (ADR-0029). */
+  #meshAddresses: readonly string[] | null = null;
 
   constructor(options: CompanyServiceOptions) {
     this.#options = options;
@@ -180,6 +183,50 @@ export class CompanyService {
 
   get(slug: string): HostedCompany | undefined {
     return this.#companies.get(slug);
+  }
+
+  /** The company with this id, as other offices name it. */
+  byId(id: string): HostedCompany | undefined {
+    for (const company of this.#companies.values()) if (company.id === id) return company;
+    return undefined;
+  }
+
+  /**
+   * Records where other offices reach this one in each company it can sync, now and as companies
+   * are created or opened, unless the ledger already says so (ADR-0029).
+   */
+  async setMeshAddresses(addresses: readonly string[]): Promise<void> {
+    this.#meshAddresses = [...addresses];
+    for (const company of this.#companies.values()) await this.#advertise(company);
+  }
+
+  async #advertise(company: HostedCompany): Promise<void> {
+    const addresses = this.#meshAddresses;
+    if (!addresses || !company.companyKey) return;
+    await company.runner.idle();
+    const self = this.#options.office.keys.officeId;
+    const recorded = company.runner.state.offices[self];
+    if (
+      recorded?.status !== 'enrolled' ||
+      (recorded.protocol === MESH_PROTOCOL &&
+        recorded.addresses.length === addresses.length &&
+        recorded.addresses.every((address, i) => address === addresses[i]))
+    ) {
+      return;
+    }
+    await company.ledger.append([
+      {
+        type: EVENT_TYPES.officeAdvertised,
+        actor: 'system',
+        subject: self,
+        payload: { office: self, addresses: [...addresses], protocol: MESH_PROTOCOL },
+      },
+    ]);
+    await company.runner.idle();
+    this.#options.logger.info('Advertised this office to the company', {
+      slug: company.slug,
+      addresses,
+    });
   }
 
   require(slug: string): HostedCompany {
@@ -248,6 +295,7 @@ export class CompanyService {
         ]);
         const company = await this.#host(slug, paths.dir, store, founded, instance.value.company);
         company.companyKey = await createCompanyKey(office, founded.company);
+        await this.#advertise(company);
         await saveDefinition(paths.stateDir, instance.value.files);
         await this.#commit(
           company,
@@ -773,6 +821,7 @@ export class CompanyService {
       company.definitionProblem = problem;
       await this.#seedOrg(company);
       company.companyKey = await this.#companyKey(company);
+      await this.#advertise(company);
       const hosted = company;
       // Record edits made while the daemon was down, including to the budget and autonomy, and
       // write what other offices changed (ADR-0029).
@@ -1058,6 +1107,14 @@ export class CompanyService {
     this.#companies.set(slug, company);
     return company;
   }
+}
+
+/** The public key of an office enrolled in the company, for checking its mesh messages. */
+export function enrolledKey(company: HostedCompany): (office: string) => string | undefined {
+  return (office) => {
+    const record = company.runner.state.offices[office];
+    return record?.status === 'enrolled' ? record.publicKey : undefined;
+  };
 }
 
 export function summarize(company: HostedCompany): CompanySummary {

@@ -1,16 +1,24 @@
 import { randomBytes } from 'node:crypto';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
+import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { hostname } from 'node:os';
 import { type Clock, type ModelProvider, ModelRouter, systemClock } from '@directorate/core';
-import { type DaemonInfo, DEFAULT_DAEMON_PORT, daemonInfoSchema } from '@directorate/shared';
+import {
+  type DaemonInfo,
+  DEFAULT_DAEMON_PORT,
+  daemonInfoSchema,
+  type MeshConfig,
+  meshAddressSchema,
+} from '@directorate/shared';
 import { CompanyService } from './companies.js';
 import { GitVersioning } from './git.js';
 import { createApiHandler } from './http.js';
 import { createLogger, type Logger } from './logger.js';
+import { createMeshHandler } from './mesh-server.js';
 import { loadOrCreateOffice, type Office } from './office.js';
 import { type HomePaths, homePaths, resolveHome } from './paths.js';
-import { ProviderHost } from './providers.js';
+import { loadInstallConfig, ProviderHost } from './providers.js';
 import { EventStream } from './stream.js';
 import { DEFAULT_TEMPLATES_DIR, TemplateLibrary } from './templates.js';
 import { VERSION } from './version.js';
@@ -39,6 +47,8 @@ export interface DaemonOptions {
   provider?: ModelProvider;
   /** How often to check `config.yaml` for changes, in milliseconds. Default one second. */
   configCheckMs?: number;
+  /** How offices reach each other (ADR-0029); defaults to `mesh` in `config.yaml`, read once. */
+  mesh?: MeshConfig;
   clock?: Clock;
   logger?: Logger;
 }
@@ -52,6 +62,10 @@ export interface RunningDaemon {
   readonly companies: CompanyService;
   /** The providers from `config.yaml`; absent when the daemon was given its provider. */
   readonly providers: ProviderHost | undefined;
+  /** Where the mesh listens, or null when it is off. */
+  readonly meshUrl: string | null;
+  /** Where this office tells other offices to reach it. */
+  readonly meshAddresses: readonly string[];
   /** Settles once the daemon has fully stopped, whether through `close()` or the API. */
   readonly closed: Promise<void>;
   close(): Promise<void>;
@@ -87,6 +101,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     logger.info('Model providers', { providers: providers.router.providers });
     provider = providers.router;
   }
+  const mesh = options.mesh ?? (await loadInstallConfig(paths.config)).mesh;
   const served = provider;
   const knownProviders = () => (served instanceof ModelRouter ? served.providers : [served.id]);
   const office = await loadOrCreateOffice(paths, {
@@ -155,19 +170,41 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     allowedOrigins: () => origins,
   });
   stream.attach(server);
+  let meshServer: Server | undefined;
 
   try {
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(options.port ?? DEFAULT_DAEMON_PORT, host, () => {
-        server.off('error', reject);
-        resolve();
-      });
-    });
+    await listen(server, options.port ?? DEFAULT_DAEMON_PORT, host);
+    if (mesh?.listen) {
+      meshServer = createServer(createMeshHandler({ companies, office, clock, logger }));
+      meshServer.requestTimeout = 60_000;
+      meshServer.headersTimeout = 15_000;
+      const { host: meshHost, port: meshPort } = splitHostPort(mesh.listen);
+      await listen(meshServer, meshPort, meshHost);
+    }
   } catch (error) {
+    meshServer?.close();
+    server.close();
     providers?.close();
     await companies.close();
     throw error;
+  }
+  let meshUrl: string | null = null;
+  let meshAddresses: string[] = [];
+  if (meshServer && mesh?.listen) {
+    const { host: meshHost } = splitHostPort(mesh.listen);
+    const meshPort = (meshServer.address() as AddressInfo).port;
+    meshUrl = `http://${hostForUrl(meshHost)}:${meshPort}`;
+    const wildcard = ['0.0.0.0', '::', '[::]'].includes(meshHost);
+    meshAddresses = mesh.advertise ?? [
+      `http://${wildcard ? hostname().toLowerCase() : hostForUrl(meshHost)}:${meshPort}`,
+    ];
+    meshAddresses = meshAddresses.filter((address) => {
+      const valid = meshAddressSchema.safeParse(address).success;
+      if (!valid) logger.warn('Not advertising an address other offices cannot use', { address });
+      return valid;
+    });
+    await companies.setMeshAddresses(meshAddresses);
+    logger.info('Mesh listening', { url: meshUrl, advertised: meshAddresses });
   }
   const port = (server.address() as AddressInfo).port;
   hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`]);
@@ -192,10 +229,16 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
   function close(): Promise<void> {
     closing ??= (async () => {
       await stream.close();
-      await new Promise<void>((resolve) => {
-        server.close(() => resolve());
-        server.closeAllConnections();
-      });
+      await Promise.all(
+        [server, meshServer].map(
+          (open) =>
+            open &&
+            new Promise<void>((resolve) => {
+              open.close(() => resolve());
+              open.closeAllConnections();
+            }),
+        ),
+      );
       providers?.close();
       await companies.close();
       const current = await readDaemonInfo(paths.daemonInfo);
@@ -206,7 +249,43 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     return closing;
   }
 
-  return { url, port, token, office, paths, companies, providers, closed, close };
+  return {
+    url,
+    port,
+    token,
+    office,
+    paths,
+    companies,
+    providers,
+    meshUrl,
+    meshAddresses,
+    closed,
+    close,
+  };
+}
+
+function listen(server: Server, port: number, host: string): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, host, () => {
+      server.off('error', reject);
+      resolve();
+    });
+  });
+}
+
+/** `host:port`, with an IPv6 host in brackets, as `mesh.listen` gives it. */
+function splitHostPort(value: string): { host: string; port: number } {
+  const at = value.lastIndexOf(':');
+  const host = value.slice(0, at);
+  return {
+    host: host.startsWith('[') ? host.slice(1, -1) : host,
+    port: Number(value.slice(at + 1)),
+  };
+}
+
+function hostForUrl(host: string): string {
+  return host.includes(':') ? `[${host}]` : host;
 }
 
 /** Reads `daemon.json`, or undefined if it is missing or unreadable. */

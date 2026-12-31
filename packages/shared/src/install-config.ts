@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { type ParseResult, parseYaml, validate } from './company-files.js';
+import { meshConfigSchema } from './mesh.js';
 
 /**
  * Per-install configuration, `<home>/config.yaml` (ADR-0024). It describes this machine, such as
@@ -52,6 +53,8 @@ export const installConfigSchema = z.strictObject({
         }
       }
     }),
+  /** Offices of the same company reaching each other (ADR-0029). Read when the daemon starts. */
+  mesh: meshConfigSchema.optional(),
 });
 export type InstallConfig = z.infer<typeof installConfigSchema>;
 
