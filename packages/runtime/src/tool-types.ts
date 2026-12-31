@@ -22,7 +22,11 @@ export type ToolPlan =
   | { readonly error: string }
   | {
       readonly drafts: readonly EventDraft[];
-      readonly reply: (events: readonly SignedEvent[]) => { readonly [key: string]: JsonValue };
+      /** What the model is told, from the entries written and the company after them. */
+      readonly reply: (
+        events: readonly SignedEvent[],
+        after: CompanyModel,
+      ) => { readonly [key: string]: JsonValue };
     };
 
 /**

@@ -17,7 +17,15 @@ import {
 import { describe, expect, it } from 'vitest';
 import { runWake, type WakeTrigger } from './wake.js';
 
-const TOOLS = ['message.send', 'goal.plan', 'task.assign', 'task.update'];
+const TOOLS = [
+  'message.send',
+  'goal.plan',
+  'task.assign',
+  'task.update',
+  'review.request',
+  'review.submit',
+  'work.audit',
+];
 /** Each wake draws its ids from its own seed, so they never collide. */
 let seed = 100;
 
@@ -261,5 +269,94 @@ describe('work tools', () => {
       { name: 'task.update', arguments: { task: task.slice(0, 12), note: 'Hi.' } },
     ]);
     expect(other).toEqual(['Error: Only the assignee, @dev, works on the task']);
+  });
+
+  it('reviews a task through its gates, then audits its initiative and goal', async () => {
+    const { test, agents } = await setup();
+    const goal = await setGoal(test);
+    await wakeWith(test, agents.ceo, [
+      { name: 'goal.plan', arguments: { goal, initiatives: [initiative('@eng-head')] } },
+    ]);
+    const plan = (await test.model()).work.goals[goal]?.initiatives[0] as string;
+    await wakeWith(test, agents.head, [
+      {
+        name: 'task.assign',
+        arguments: {
+          initiative: plan,
+          title: 'Build the sign-up API',
+          description: 'POST /signup.',
+          dod: ['Returns 201'],
+          assignee: '@dev',
+          kinds: ['code'],
+        },
+      },
+    ]);
+    const task = (await test.model()).work.initiatives[plan]?.tasks[0] as string;
+    const submit = {
+      name: 'review.request',
+      arguments: { task, summary: 'Built it.', result: 'POST /signup returns 201.' },
+    };
+
+    const first = await wakeWith(test, agents.dev, [submit]);
+    expect(first.replies).toEqual([
+      { ok: true, task, round: 1, reviewers: [{ gate: 'qa', reviewer: '@qa-head' }] },
+    ]);
+    const requested = (await test.model()).work.notices[agents.qa]?.[0];
+    const review = await wakeWith(
+      test,
+      agents.qa,
+      [
+        { name: 'review.submit', arguments: { task, verdict: 'changes_requested' } },
+        {
+          name: 'review.submit',
+          arguments: { task, verdict: 'changes_requested', findings: ['Reject duplicate emails.'] },
+        },
+        { name: 'review.submit', arguments: { task, verdict: 'passed' } },
+      ],
+      { kind: 'work', message: null, entry: requested?.entry ?? null },
+    );
+    expect(review.replies).toEqual([
+      'Error: Invalid arguments: Requesting changes needs at least one finding',
+      { ok: true, task, gate: 'qa', round: 1, verdict: 'changes_requested', status: 'in_progress' },
+      'Error: The task is in progress, not in review',
+    ]);
+    // The reviewer saw the result it reviews.
+    expect(review.requests[0]?.messages[1]?.content).toContain(
+      'Result:\nPOST /signup returns 201.',
+    );
+
+    expect((await wakeWith(test, agents.dev, [submit])).replies[0]).toMatchObject({ round: 2 });
+    const passed = await wakeWith(test, agents.qa, [
+      { name: 'review.submit', arguments: { task, gate: '#QA', verdict: 'passed' } },
+    ]);
+    expect(passed.replies).toEqual([
+      { ok: true, task, gate: 'qa', round: 2, verdict: 'passed', status: 'done' },
+    ]);
+
+    // The initiative is finished, so its sponsor audits it, then the CEO audits the goal.
+    const early = await wakeWith(test, agents.ceo, [
+      { name: 'work.audit', arguments: { item: plan, verdict: 'passed', notes: 'Fine.' } },
+      { name: 'work.audit', arguments: { item: task, verdict: 'passed', notes: 'Fine.' } },
+    ]);
+    expect(early.replies).toEqual([
+      'Error: @cto audits it',
+      'Error: Audit an initiative (ini_…) or a goal (gol_…)',
+    ]);
+    const audited = await wakeWith(test, agents.cto, [
+      {
+        name: 'work.audit',
+        arguments: { item: plan.slice(0, 12), verdict: 'passed', notes: 'API done.' },
+      },
+    ]);
+    expect(audited.replies).toEqual([
+      { ok: true, item: plan, verdict: 'passed', status: 'closed' },
+    ]);
+    const closed = await wakeWith(test, agents.ceo, [
+      { name: 'work.audit', arguments: { item: goal, verdict: 'passed', notes: 'Shipped.' } },
+    ]);
+    expect(closed.replies).toEqual([{ ok: true, item: goal, verdict: 'passed', status: 'closed' }]);
+    const model = await test.model();
+    expect(model.rejected).toEqual([]);
+    expect(model.work.notices).toEqual({});
   });
 });

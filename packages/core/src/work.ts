@@ -336,7 +336,10 @@ export function applyWorkEvent(state: WorkState, org: OrgState, event: SignedEve
   }
 }
 
-/** Tells an agent about this entry, unless it wrote it or is not an agent. */
+/**
+ * Tells an agent about this entry. Its author is told too: an entry can give it new work, such as a
+ * task it assigned itself or a goal audit its own initiative audit led to.
+ */
 function notify(
   state: WorkState,
   org: OrgState,
@@ -345,7 +348,7 @@ function notify(
   item: string,
   reason: WorkNoticeReason,
 ): WorkState {
-  if (!agent || agent === event.actor || !org.agents[agent]) return state;
+  if (!agent || !org.agents[agent]) return state;
   const notices = state.notices[agent] ?? [];
   if (notices.some((n) => n.entry === event.id && n.item === item)) return state;
   const notice: WorkNotice = { entry: event.id, item, reason, by: event.actor, at: event.ts };

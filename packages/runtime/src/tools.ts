@@ -4,7 +4,14 @@ import type { Tool } from './tool-types.js';
 import { WORK_TOOLS } from './work-tools.js';
 
 export { MESSAGE_SEND } from './message-tool.js';
-export { GOAL_PLAN, TASK_ASSIGN, TASK_UPDATE } from './work-tools.js';
+export {
+  GOAL_PLAN,
+  REVIEW_REQUEST,
+  REVIEW_SUBMIT,
+  TASK_ASSIGN,
+  TASK_UPDATE,
+  WORK_AUDIT,
+} from './work-tools.js';
 
 /**
  * Tools the runtime implements. An agent is offered the tools that are both in its allowlist and

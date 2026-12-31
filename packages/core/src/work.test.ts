@@ -585,6 +585,20 @@ describe('notices', () => {
     await c.ok('board', EVENT_TYPES.workCancelled, { item: goal, reason: 'Enough.' });
     expect((await c.work()).notices).toEqual({});
   });
+
+  it('tells an author about work its own entry gave it', async () => {
+    const c = await company();
+    const { agents } = c;
+    const goal = await c.goal();
+    const initiative = await c.initiative(goal);
+    const own = await c.task(initiative, { assignee: agents.head, gates: [] });
+    expect(await reasons(c, agents.head)).toEqual(['initiative_created', 'task_assigned']);
+    await c.submit(own, 1, agents.head);
+    // The head cannot accept its own task, so the eng sponsor does, and its review closes the
+    // last task: the sponsor now audits the initiative.
+    await c.review(agents.cto, own, 1, 'acceptance');
+    expect(await reasons(c, agents.cto)).toEqual(['initiative_audit']);
+  });
 });
 
 describe('tool helpers', () => {

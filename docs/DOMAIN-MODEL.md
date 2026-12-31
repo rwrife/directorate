@@ -296,12 +296,12 @@ Names are `<entity>.<past-tense-verb>` and are a starting point, not a contract.
 |---|---|
 | Company | `company.created`, `company.config_changed`, `autonomy.changed` |
 | Org | `agent.proposed`, `agent.hired`, `agent.onboarded`, `agent.paused`, `agent.archived`, `department.config_loaded` |
-| Work | `goal.set`, `initiative.created`, `task.created`, `task.assigned`, `task.status_changed`, `task.stalled`, `task.escalated`, `item.audited`, `goal.closed` |
-| Review | `review.requested`, `review.completed` |
+| Work | `goal.set`, `initiative.created`, `task.created`, `task.updated`, `task.submitted`, `work.audited`, `goal.signed_off`, `work.cancelled`, `task.stalled`, `task.escalated` ([ADR-0025](adr/0025-work-engine-goals-tasks-review-gates-and-stalls.md)) |
+| Review | `review.submitted` |
 | Comms | `message.posted`, `meeting.started`, `meeting.closed`, `memo.proposed`, `memo.resolved`, `announcement.posted` |
 | Knowledge | `question.asked`, `question.answered`, `knowledge.candidate_proposed`, `knowledge.promoted`, `knowledge.rejected`, `knowledge.marked_stale`, `history.compacted` |
 | Governance | `approval.requested`, `approval.resolved`, `policy.denied`, `budget.warning`, `budget.paused`, `budget.raised` |
-| Runtime | `agent.woke`, `agent.slept`, `model.called`, `tool.called`, `tool.denied`, `wake.limit_reached` |
+| Runtime | `agent.woke`, `agent.slept`, `model.called`, `tool.called`, `tool.denied`, `wake.limit_reached`, `trigger.dropped` |
 | Rituals | `standup.compiled`, `retro.completed`, `planning.completed`, `postmortem.completed` |
 | Mesh: membership | `office.enrolled`, `office.revoked`, `office.retired`, `office.capabilities_advertised`, `board_key.enrolled`, `key_epoch.rotated`, `mesh.protocol_floor_raised` |
 | Mesh: coordination | `lease.claimed`, `lease.renewed`, `lease.released`, `lease.expired`, `task.placed`, `task.reassignable`, `agent.rehomed`, `agent.seconded`, `checkpoint.proposed`, `checkpoint.finalized` |

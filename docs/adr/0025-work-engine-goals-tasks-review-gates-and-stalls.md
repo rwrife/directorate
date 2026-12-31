@@ -66,11 +66,11 @@ Phase 3 adds these tools to the runtime. An agent is still offered only the tool
 | Tool | Who has it in the template | Does |
 |---|---|---|
 | `goal.plan` | CEO | Creates initiatives under a goal, each with an owner and a definition of done. |
-| `task.assign` | CEO, CTO, department heads | Creates a task under an initiative, resolving its gates from its kinds. |
+| `task.assign` | department heads, and the CEO and directors who sponsor departments | Creates a task under an initiative, resolving its gates from its kinds. |
 | `task.update` | department heads, individual contributors | Starts a task, records progress or a blocker. |
 | `review.request` | department heads, individual contributors | Submits a task with a summary and its result. |
-| `review.submit` | department heads, directors | Records a verdict for one gate or an acceptance review, with findings. |
-| `work.audit` | directors | Records an audit verdict for an initiative or goal. |
+| `review.submit` | department heads, and the CEO and directors who sponsor departments | Records a verdict for one gate or an acceptance review, with findings. |
+| `work.audit` | the CEO and directors who sponsor departments | Records an audit verdict for an initiative or goal. |
 
 ### Triggers and context
 
@@ -81,7 +81,7 @@ Phase 3 adds these tools to the runtime. An agent is still offered only the tool
   - each reviewer when a task is submitted;
   - the auditor when an item enters auditing;
   - whoever a task escalates to, and the task's creator when it is blocked.
-- Who must act is kept as **notices** in the work projection, not worked out by the scheduler, so notices survive restarts and sync between offices. An entry leaves a notice for each agent it wakes, never for its own author. `agent.slept` lists the notices the wake showed, which clears them; a failed wake clears nothing. Notices about finished or cancelled items are dropped, as are review requests for a round that failed and audit requests once someone audits. An agent with notices left wakes again, after its unread messages.
+- Who must act is kept as **notices** in the work projection, not worked out by the scheduler, so notices survive restarts and sync between offices. An entry leaves a notice for each agent it wakes, its own author included, since an entry can give its author new work (a task it assigned itself, or a goal audit that its own initiative audit led to). `agent.slept` lists the notices the wake showed, which clears them; a failed wake clears nothing. Notices about finished or cancelled items are dropped, as are review requests for a round that failed and audit requests once someone audits. An agent with notices left wakes again, after its unread messages.
 - The hop limit applies only to messages. Work wakes are bounded by the rate limit and by the state machines, since every work trigger needs a state change.
 - The context gains a **Your work** section: the item that triggered the wake in full (definition of done, latest note, the result and findings when reviewing), then the agent's other open items in brief (tasks assigned, reviews and audits awaiting it, initiatives or goals it owns). Under budget pressure, the brief list is trimmed after older inbox messages and before standards.
 

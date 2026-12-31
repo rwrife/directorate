@@ -271,3 +271,34 @@ export const taskUpdateArgumentsSchema = z
   })
   .refine((args) => Boolean(args.status || args.note), 'Give a status, a note or both');
 export type TaskUpdateArguments = z.infer<typeof taskUpdateArgumentsSchema>;
+
+/** Arguments of the `review.request` tool: the assignee submits the next round. */
+export const reviewRequestArgumentsSchema = z.object({
+  task: itemRef,
+  summary: text(2000),
+  result: text(TASK_RESULT_MAX),
+});
+export type ReviewRequestArguments = z.infer<typeof reviewRequestArgumentsSchema>;
+
+/** Arguments of the `review.submit` tool: a verdict on one gate of the current round. */
+export const reviewSubmitArgumentsSchema = z.object({
+  task: itemRef,
+  /** The gate reviewed; it can be left out when the reviewer has only one left. */
+  gate: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .transform((gate) => gate.replace(/^#/, ''))
+    .nullish(),
+  verdict: z.enum(REVIEW_VERDICTS),
+  findings: z.array(text(2000)).max(REVIEW_FINDINGS_MAX).nullish(),
+});
+export type ReviewSubmitArguments = z.infer<typeof reviewSubmitArgumentsSchema>;
+
+/** Arguments of the `work.audit` tool. */
+export const workAuditArgumentsSchema = z.object({
+  item: itemRef,
+  verdict: z.enum(AUDIT_VERDICTS),
+  notes: text(4000),
+});
+export type WorkAuditArguments = z.infer<typeof workAuditArgumentsSchema>;
