@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { type Clock, systemClock } from '@directorate/core';
 import { type DaemonInfo, DEFAULT_DAEMON_PORT, daemonInfoSchema } from '@directorate/shared';
 import { CompanyService } from './companies.js';
+import { GitVersioning } from './git.js';
 import { createApiHandler } from './http.js';
 import { createLogger, type Logger } from './logger.js';
 import { loadOrCreateOffice, type Office } from './office.js';
@@ -26,6 +27,8 @@ export interface DaemonOptions {
   officeName?: string;
   /** Defaults to `DIRECTORATE_TEMPLATES` or the repository's `templates/` folder. */
   templatesDir?: string;
+  /** Version company repos with git (ADR-0006). Defaults to true; skipped if git is not installed. */
+  git?: boolean;
   clock?: Clock;
   logger?: Logger;
 }
@@ -72,12 +75,24 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
   const templates = new TemplateLibrary(
     options.templatesDir ?? process.env.DIRECTORATE_TEMPLATES ?? DEFAULT_TEMPLATES_DIR,
   );
+  let git: GitVersioning | undefined;
+  if (options.git !== false) {
+    if (await GitVersioning.version()) {
+      git = new GitVersioning({
+        name: `Directorate (${office.name})`,
+        email: `${office.keys.officeId.toLowerCase()}@offices.directorate.local`,
+      });
+    } else {
+      logger.warn('git was not found; company files will not be versioned');
+    }
+  }
   const companies = new CompanyService({
     companiesDir: paths.companiesDir,
     office,
     clock,
     templates,
     logger,
+    git,
   });
   await companies.openAll();
 

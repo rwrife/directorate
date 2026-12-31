@@ -14,6 +14,7 @@ Options:
   --port <port>         Port to listen on (default: 7357; 0 picks a free port)
   --office-name <name>  Name for this office when it is first created (default: host name)
   --templates <dir>     Folder of company templates
+  --no-git              Do not version company repos with git
   --log-level <level>   debug, info, warn or error (default: info)
   -v, --version         Print the version
   -h, --help            Print this help
@@ -27,6 +28,7 @@ async function main(): Promise<number> {
       port: { type: 'string' },
       'office-name': { type: 'string' },
       templates: { type: 'string' },
+      'no-git': { type: 'boolean' },
       'log-level': { type: 'string' },
       version: { type: 'boolean', short: 'v' },
       help: { type: 'boolean', short: 'h' },
@@ -56,6 +58,7 @@ async function main(): Promise<number> {
     ...(port === undefined ? {} : { port }),
     ...(values['office-name'] ? { officeName: values['office-name'] } : {}),
     ...(values.templates ? { templatesDir: values.templates } : {}),
+    ...(values['no-git'] ? { git: false } : {}),
     logger,
   });
   await new Promise<void>((resolve) => {

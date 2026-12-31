@@ -100,6 +100,8 @@ export interface CompanyDetail extends CompanySummary {
   }[];
   /** Entries kept in the ledger that had no effect because they were invalid when applied. */
   rejected: number;
+  /** The company repo on this office: its folder, and its git commit (null if not versioned). */
+  repo: { path: string; head: string | null };
 }
 
 /** Every successful response wraps its result in `data`. */
