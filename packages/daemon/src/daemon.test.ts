@@ -10,6 +10,7 @@ import {
   type AgentsPage,
   type ApiErrorBody,
   type CancelResult,
+  type CandidateInfo,
   type ChannelInfo,
   type CompanyDetail,
   type CompanySummary,
@@ -24,6 +25,8 @@ import {
   type MessagesPage,
   type MutationResponse,
   newId,
+  type PageDetail,
+  type PageSummary,
   type SearchResults,
   type StreamMessage,
   type TaskDetail,
@@ -1011,6 +1014,160 @@ describe('knowledge', () => {
     expect((await search(`q=${'x'.repeat(501)}`)).status).toBe(400);
     expect((await search('q=hotfix&limit=51')).status).toBe(400);
     expect((await search('q=hotfix&as=ghost')).status).toBe(404);
+  });
+
+  it('lets the Board publish, revise and archive pages, and lists candidates', async () => {
+    const daemon = await start();
+    await createCompany(daemon, { name: 'Acme' });
+    type Page = MutationResponse<PageDetail> & ApiErrorBody;
+    const wiki = '/v1/companies/acme/wiki';
+    const write = (body: unknown) => api<Page>(daemon, wiki, { method: 'POST', body });
+    const revise = (ref: string, body: unknown) =>
+      api<Page>(daemon, `${wiki}/${encodeURIComponent(ref)}`, { method: 'PATCH', body });
+    const show = (ref: string) =>
+      api<DataResponse<PageDetail> & ApiErrorBody>(daemon, `${wiki}/${encodeURIComponent(ref)}`);
+    const list = (query = '') =>
+      api<DataResponse<PageSummary[]> & ApiErrorBody>(daemon, `${wiki}${query}`);
+
+    const created = await write({ title: 'Release schedule', kind: 'faq', body: 'Fridays.' });
+    expect(created.status).toBe(201);
+    const page = created.body.data;
+    expect(page).toMatchObject({
+      path: 'wiki/faq/release-schedule.md',
+      kind: 'faq',
+      status: 'published',
+      version: 1,
+      restricted: false,
+      acl: null,
+      createdBy: { id: 'board', name: 'board' },
+    });
+    expect(created.body.events).toEqual([
+      expect.objectContaining({ type: 'wiki.page_written', actor: 'board', subject: page.id }),
+    ]);
+    expect(page.revision).toBe(created.body.events[0]?.id);
+    const twin = await write({ title: 'Release schedule', kind: 'faq', body: 'Another copy.' });
+    expect(twin.body.data.path).toBe('wiki/faq/release-schedule-2.md');
+
+    const revised = await revise(page.id, {
+      base: page.revision,
+      title: 'Release schedule and times',
+      body: 'Fridays at noon.',
+    });
+    expect(revised.status).toBe(200);
+    expect(revised.body.data).toMatchObject({
+      version: 2,
+      path: page.path,
+      title: 'Release schedule and times',
+      body: 'Fridays at noon.',
+    });
+    expect(revised.body.data.revisions.map((r) => r.version)).toEqual([1, 2]);
+    const stale = await revise(page.id, { base: page.revision, body: 'Thursdays.' });
+    expect(stale.status).toBe(409);
+    expect(stale.body.error.message).toContain('The page changed since you read it');
+    const same = await revise(page.id, { base: revised.body.data.revision });
+    expect(same.body.error.message).toBe('Nothing to change');
+
+    expect((await show(page.path)).body.data.id).toBe(page.id);
+    expect((await show(page.id.slice(0, -2))).body.data.id).toBe(page.id);
+    expect((await show(page.id.slice(0, 8))).status).toBe(400);
+    expect((await show('pag_nope0000')).status).toBe(404);
+
+    const rota = await write({
+      title: 'Hotfix rota',
+      kind: 'playbook',
+      body: 'Hotfix reviewers rotate weekly.',
+      department: 'qa',
+      acl: { read: ['#qa'] },
+    });
+    expect(rota.body.data).toMatchObject({
+      path: 'wiki/playbooks/hotfix-rota.md',
+      restricted: true,
+    });
+    const search = async (query: string) =>
+      (
+        await api<DataResponse<SearchResults>>(
+          daemon,
+          `/v1/companies/acme/knowledge/search?${query}`,
+        )
+      ).body.data.hits.map((h) => h.ref);
+    expect(await search('q=hotfix&as=software-engineer')).toEqual([]);
+    expect(await search('q=hotfix&as=qa-head')).toEqual([rota.body.data.id]);
+
+    const refused: [unknown, number, string][] = [
+      [{ title: 'X', kind: 'faq', body: 'x', department: 'sales' }, 409, 'no department "sales"'],
+      [{ title: 'X', kind: 'faq', body: 'x', acl: { read: ['@ghost'] } }, 409, 'no agent @ghost'],
+      [{ title: 'X', kind: 'nope', body: 'x' }, 400, 'invalid'],
+      [{ title: 'X', kind: 'faq', body: '  ' }, 400, 'invalid'],
+    ];
+    for (const [body, status, message] of refused) {
+      const result = await write(body);
+      expect(result.status, JSON.stringify(body)).toBe(status);
+      expect(result.body.error.message).toContain(message);
+    }
+
+    const archive = () =>
+      api<Page>(daemon, `${wiki}/${twin.body.data.id}/archive`, {
+        method: 'POST',
+        body: { reason: 'A duplicate.' },
+      });
+    expect((await archive()).body.data.status).toBe('archived');
+    expect((await archive()).status).toBe(409);
+    expect((await list()).body.data.map((p) => p.path)).toEqual([
+      'wiki/faq/release-schedule.md',
+      'wiki/playbooks/hotfix-rota.md',
+    ]);
+    expect((await list('?status=all')).body.data).toHaveLength(3);
+    expect((await list('?status=archived')).body.data.map((p) => p.id)).toEqual([
+      twin.body.data.id,
+    ]);
+    expect((await list('?status=bogus')).status).toBe(400);
+    expect(await search('q=copy')).toEqual([]);
+
+    // An engineer proposes a change; the Board promotes it in a revision that resolves it.
+    const company = daemon.companies.require('acme');
+    const candidate = newId('kcd');
+    await company.ledger.append({
+      type: EVENT_TYPES.knowledgeCandidateProposed,
+      actor: company.runner.state.org.handles['software-engineer'] as `agt_${string}`,
+      payload: {
+        candidate,
+        page: page.id,
+        base: revised.body.data.revision,
+        title: 'Release schedule and times',
+        kind: 'faq',
+        department: null,
+        acl: null,
+        body: 'Fridays at one.',
+        sources: [],
+      },
+    });
+    const candidates = (query = '') =>
+      api<DataResponse<CandidateInfo[]> & ApiErrorBody>(
+        daemon,
+        `/v1/companies/acme/knowledge/candidates${query}`,
+      );
+    expect((await candidates()).body.data).toEqual([
+      expect.objectContaining({
+        id: candidate,
+        source: 'proposal',
+        status: 'pending',
+        proposedBy: expect.objectContaining({ name: '@software-engineer' }),
+        page: page.id,
+        body: 'Fridays at one.',
+      }),
+    ]);
+    const promoted = await revise(page.id, {
+      base: revised.body.data.revision,
+      body: 'Fridays at one.',
+      resolves: [candidate],
+    });
+    expect(promoted.body.data).toMatchObject({ version: 3, candidates: [candidate] });
+    expect((await candidates()).body.data).toEqual([]);
+    expect((await candidates('?status=promoted')).body.data[0]).toMatchObject({
+      id: candidate,
+      resolution: { by: { id: 'board' }, page: page.id },
+    });
+    expect((await candidates('?status=bogus')).status).toBe(400);
   });
 });
 

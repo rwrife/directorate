@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import { AUTONOMY_LEVELS, type Autonomy, SLUG_REGEX } from './company.js';
 import { HANDLE_REGEX } from './company-files.js';
-import type { SignedEvent } from './events.js';
+import { EVENT_ID_REGEX, type SignedEvent } from './events.js';
+import { type PageAcl, type PageKind, type PageStatus, pageFieldSchemas } from './knowledge.js';
 import { MESSAGE_BODY_MAX } from './messaging.js';
 import type { AgentStatus, HireSource } from './org.js';
 import type { WakeLimit, WakeOutcome } from './wake.js';
@@ -404,6 +405,97 @@ export interface CancelResult {
   item: string;
   kind: WorkItemKind;
   cancelled: string[];
+}
+
+/** `POST /v1/companies/:slug/wiki`: the Board publishes a new page (ADR-0026). */
+export const createPageRequestSchema = z.strictObject({
+  title: pageFieldSchemas.title,
+  kind: pageFieldSchemas.kind,
+  body: pageFieldSchemas.body,
+  department: pageFieldSchemas.department.default(null),
+  acl: pageFieldSchemas.acl.default(null),
+  sources: pageFieldSchemas.sources.default([]),
+  resolves: pageFieldSchemas.resolves.default([]),
+});
+export type CreatePageRequest = z.input<typeof createPageRequestSchema>;
+
+/**
+ * `PATCH /v1/companies/:slug/wiki/:page`: the Board writes a new revision. `base` is the revision
+ * it read; fields left out keep their current values. A page's path and kind never change.
+ */
+export const revisePageRequestSchema = z.strictObject({
+  base: z.string().regex(EVENT_ID_REGEX, 'Expected the revision you read'),
+  title: pageFieldSchemas.title.optional(),
+  body: pageFieldSchemas.body.optional(),
+  department: pageFieldSchemas.department.optional(),
+  acl: pageFieldSchemas.acl.optional(),
+  sources: pageFieldSchemas.sources.optional(),
+  resolves: pageFieldSchemas.resolves.optional(),
+});
+export type RevisePageRequest = z.input<typeof revisePageRequestSchema>;
+
+/** `POST /v1/companies/:slug/wiki/:page/archive`. */
+export const archivePageRequestSchema = z.strictObject({
+  reason: z.string().trim().min(1).max(1000),
+});
+export type ArchivePageRequest = z.infer<typeof archivePageRequestSchema>;
+
+/** `GET /v1/companies/:slug/wiki`. */
+export interface PageSummary {
+  id: string;
+  /** Where the page lives in the company repo: `wiki/<folder>/<slug>.md`. */
+  path: string;
+  title: string;
+  kind: PageKind;
+  department: string | null;
+  status: PageStatus;
+  version: number;
+  /** Whether an ACL limits who may read it. */
+  restricted: boolean;
+  updatedAt: string;
+}
+
+export interface RevisionInfo {
+  version: number;
+  /** The entry that wrote it. */
+  revision: string;
+  by: ActorRef;
+  at: string;
+}
+
+export interface PageDetail extends PageSummary {
+  acl: PageAcl | null;
+  body: string;
+  /** The current revision: name it as `base` to revise the page. */
+  revision: string;
+  supersededBy: string | null;
+  /** Candidates its revisions promoted, and the refs they drew on. */
+  candidates: string[];
+  sources: string[];
+  revisions: RevisionInfo[];
+  createdBy: ActorRef;
+  createdAt: string;
+  reviewedAt: string;
+}
+
+/** `GET /v1/companies/:slug/knowledge/candidates`: proposed pages and answered questions. */
+export interface CandidateInfo {
+  id: string;
+  source: 'proposal' | 'question';
+  status: 'pending' | 'promoted' | 'rejected';
+  proposedBy: ActorRef;
+  /** The page it would change, or null for a new page. */
+  page: string | null;
+  title: string;
+  kind: PageKind;
+  department: string | null;
+  acl: PageAcl | null;
+  body: string;
+  sources: string[];
+  /** When the curator was asked to review it, if it has been. */
+  requestedAt: string | null;
+  resolution: { by: ActorRef; page: string | null; reason: string | null; at: string } | null;
+  at: string;
 }
 
 export const SEARCH_RESULTS_DEFAULT = 10;

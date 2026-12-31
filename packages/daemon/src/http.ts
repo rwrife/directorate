@@ -4,8 +4,10 @@ import {
   type AgentsPage,
   API_PREFIX,
   type ApiErrorBody,
+  archivePageRequestSchema,
   cancelWorkRequestSchema,
   createCompanyRequestSchema,
+  createPageRequestSchema,
   EVENTS_PAGE_DEFAULT,
   EVENTS_PAGE_MAX,
   type EventsPage,
@@ -13,6 +15,7 @@ import {
   MESSAGES_PAGE_DEFAULT,
   MESSAGES_PAGE_MAX,
   postMessageRequestSchema,
+  revisePageRequestSchema,
   type Schema,
   SEARCH_RESULTS_DEFAULT,
   SEARCH_RESULTS_MAX,
@@ -37,6 +40,14 @@ import { agentInbox, channelMessages, listChannels, postBoardMessage } from './m
 import { type Office, officeInfo } from './office.js';
 import type { TemplateLibrary } from './templates.js';
 import { wakeAgent } from './wakes.js';
+import {
+  archivePage,
+  createPage,
+  listCandidates,
+  listPages,
+  pageDetail,
+  revisePage,
+} from './wiki.js';
 import {
   cancelWork,
   goalDetail,
@@ -271,6 +282,48 @@ export function createApiHandler(
         const company = companies.require(request.params.slug as string);
         const { result, events } = await cancelWork(company, request.params.item as string, input);
         return ok({ data: result, events });
+      },
+    }),
+    route('/companies/:slug/wiki', {
+      GET: async ({ params, query }) => {
+        const company = companies.require(params.slug as string);
+        await company.runner.idle();
+        return ok({ data: listPages(company, { status: query.get('status') ?? undefined }) });
+      },
+      POST: async (request) => {
+        const input = request.body(createPageRequestSchema);
+        const company = companies.require(request.params.slug as string);
+        const { page, events } = await createPage(company, input);
+        return ok({ data: page, events }, 201);
+      },
+    }),
+    route('/companies/:slug/wiki/:page', {
+      GET: async ({ params }) => {
+        const company = companies.require(params.slug as string);
+        await company.runner.idle();
+        return ok({ data: pageDetail(company, params.page as string) });
+      },
+      PATCH: async (request) => {
+        const input = request.body(revisePageRequestSchema);
+        const company = companies.require(request.params.slug as string);
+        const { page, events } = await revisePage(company, request.params.page as string, input);
+        return ok({ data: page, events });
+      },
+    }),
+    route('/companies/:slug/wiki/:page/archive', {
+      POST: async (request) => {
+        const input = request.body(archivePageRequestSchema);
+        const company = companies.require(request.params.slug as string);
+        const { page, events } = await archivePage(company, request.params.page as string, input);
+        return ok({ data: page, events });
+      },
+    }),
+    route('/companies/:slug/knowledge/candidates', {
+      GET: async ({ params, query }) => {
+        const company = companies.require(params.slug as string);
+        await company.runner.idle();
+        const status = query.get('status') ?? undefined;
+        return ok({ data: listCandidates(company, { status }) });
       },
     }),
     route('/companies/:slug/knowledge/search', {

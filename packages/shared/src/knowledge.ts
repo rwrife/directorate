@@ -137,6 +137,13 @@ const pageContent = {
   sources: unique(ref, REFS_MAX, 'Sources'),
 };
 
+/** The fields a page is written with, for requests that write pages. */
+export const pageFieldSchemas = {
+  ...pageContent,
+  /** Candidates a revision promotes. */
+  resolves: unique(candidateRef, REFS_MAX, 'Candidates'),
+};
+
 export const wikiPageWrittenPayloadSchema = z
   .strictObject({
     page: pageId,
@@ -144,8 +151,7 @@ export const wikiPageWrittenPayloadSchema = z
     base: eventId.nullable(),
     path: pagePath,
     ...pageContent,
-    /** Candidates this revision promotes. */
-    resolves: unique(candidateRef, REFS_MAX, 'Candidates'),
+    resolves: pageFieldSchemas.resolves,
   })
   .refine((p) => pathFolder(p.path) === PAGE_FOLDERS[p.kind], {
     message: 'The path must be in the folder for its kind',
