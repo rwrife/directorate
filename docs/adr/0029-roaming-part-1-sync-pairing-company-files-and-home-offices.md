@@ -94,7 +94,7 @@ Company files sync as ledger events instead of through git. This amends [ADR-001
 
 **Events and paths**
 
-- **The events.** `file.written { path, content, base }` and `file.removed { path, base }`. `base` is the SHA-256 of the bytes the change was made against, or null where there was no file. File changes are therefore signed and attributable like every other change.
+- **The events.** `file.written { path, content, base, resolves }` and `file.removed { path, base, resolves }`. `base` is the SHA-256 of the bytes the change was made against, or null where there was no file. File changes are therefore signed and attributable like every other change.
 - **An allowlist.** Only the company's definition is covered: `company.yaml`, `charter.md`, `departments/<name>/department.yaml` and other `.md` files in a department, and agent files under `agents/`, archived ones included. Each must be UTF-8 text up to 256 KiB. Nothing else in the folder is synced, including secrets and anything machine-specific. Wiki pages are not covered by file events because they have their own.
 - **Path rules.** A path must be relative, use `/` and be in Unicode NFC. It must not contain `.` or `..` segments, and it must not differ from another covered path by case alone. The rules are checked when an event is accepted and again before writing. Writing never follows a symbolic link or Windows reparse point.
 
@@ -111,7 +111,7 @@ A `files` projection holds each path's current content, or a tombstone, and ever
 | A write with base null | The path holds a file | A conflict: the current content stays. |
 | Any change | Its `base` is not a known content | A conflict: the current content stays. |
 
-The merge is line-based, pure and deterministic, and so is the set of known contents. Offices that hold the same events therefore fold them to the same files and the same conflicts, whatever order they arrived in and however often a projection rewound. Content stays in the ledger whichever side wins. A conflict is settled by a later change based on the current content. Part 4 turns conflicts into records with owners.
+The merge is line-based, pure and deterministic, and so is the set of known contents. Offices that hold the same events therefore fold them to the same files and the same conflicts, whatever order they arrived in and however often a projection rewound. Content stays in the ledger whichever side wins. A conflict is settled by a later change to the path that names it in `resolves`, so only an office that has seen a conflict can settle it. Part 4 turns conflicts into records with owners.
 
 **Values owned by domain events**
 
