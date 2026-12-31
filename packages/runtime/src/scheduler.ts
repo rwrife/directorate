@@ -16,6 +16,7 @@ import {
   type SignedEvent,
   type WakeTriggerKind,
 } from '@directorate/shared';
+import { dueWorkEntries } from './heartbeats.js';
 import { runWake, type WakeResult, type WakeTrigger } from './wake.js';
 
 /**
@@ -25,6 +26,9 @@ import { runWake, type WakeResult, type WakeTrigger } from './wake.js';
  * sleeps it wakes once more, messages first. Wakes run at most `maxActiveAgents` at a time.
  * Messages at the hop limit wake no one, and automatic wakes beyond the hourly rate limit are
  * dropped; both are recorded as `trigger.dropped`. Work has no hop limit.
+ *
+ * While agents wake by themselves, the scheduler also watches its agents' tasks (ADR-0025): once a
+ * minute, and whenever a review lands, it records the stalls and escalations that are due.
  */
 
 /** Entries that can leave work notices. */
@@ -54,6 +58,8 @@ export interface SchedulerOptions {
   /** Wake agents for messages, mentions and work. When false, only manual wakes run. Default true. */
   readonly automatic?: boolean;
   readonly ids?: IdSource;
+  /** How often to check tasks for stalls, in milliseconds. Default one minute. */
+  readonly heartbeatCheckMs?: number;
   /** Called after every wake, for logging. */
   readonly onWake?: (agent: string, result: WakeResult) => void;
   /** Called when scheduling itself fails; wakes record their own failures. */
@@ -80,6 +86,7 @@ export class Scheduler {
   readonly #runs = new Set<Promise<void>>();
   readonly #abort = new AbortController();
   #unsubscribe: (() => void) | undefined;
+  #ticker: ReturnType<typeof setInterval> | undefined;
   #work: Promise<unknown> = Promise.resolve();
   #started = false;
   #stopped = false;
@@ -100,7 +107,38 @@ export class Scheduler {
     this.#unsubscribe = this.#options.ledger.subscribe((events) => {
       this.#serially(() => this.#onEntries(events));
     });
-    if (this.automatic) await this.#serially(() => this.#wakeForUnread());
+    if (!this.automatic) return;
+    await this.#serially(() => this.#wakeForUnread());
+    await this.checkWork();
+    this.#ticker = setInterval(() => {
+      void this.checkWork();
+    }, this.#options.heartbeatCheckMs ?? 60_000);
+    this.#ticker.unref();
+  }
+
+  /**
+   * Records the stalls and escalations due on this office's tasks now, and returns them. Runs
+   * once a minute and after reviews while agents wake by themselves.
+   */
+  async checkWork(): Promise<SignedEvent[]> {
+    let written: SignedEvent[] = [];
+    await this.#serially(async () => {
+      written = await this.#recordDueWork();
+    });
+    return written;
+  }
+
+  async #recordDueWork(): Promise<SignedEvent[]> {
+    if (this.#stopped) return [];
+    const model = await this.#options.state();
+    const heartbeatMs = this.#options.limits().heartbeatMinutes * 60_000;
+    const drafts = dueWorkEntries(
+      model,
+      this.#options.office,
+      this.#options.clock.now(),
+      heartbeatMs,
+    );
+    return drafts.length > 0 ? this.#options.ledger.append(drafts) : [];
   }
 
   /** Stops watching, drops queued wakes and interrupts running ones, waiting for them to end. */
@@ -108,6 +146,7 @@ export class Scheduler {
     if (this.#stopped) return;
     this.#stopped = true;
     this.#unsubscribe?.();
+    clearInterval(this.#ticker);
     await this.#work.catch(() => {});
     for (const agent of this.#queue.splice(0)) {
       const slot = this.#slots.get(agent);
@@ -206,6 +245,8 @@ export class Scheduler {
       if (drop) dropped.push(droppedWorkDraft(agent, notice.entry, drop));
     }
     if (dropped.length > 0) await this.#options.ledger.append(dropped);
+    // A review may have pushed a task past the thrash limit.
+    if (events.some((e) => e.type === EVENT_TYPES.reviewSubmitted)) await this.#recordDueWork();
   }
 
   /** Queues every agent with unread triggers, as after a restart. */
