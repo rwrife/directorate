@@ -1,0 +1,23 @@
+{
+  "name": "@directorate/runtime",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The native agent runtime: context assembly, tools and the bounded wake loop.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@directorate/core": "workspace:*",
+    "@directorate/shared": "workspace:*"
+  },
+  "devDependencies": {
+    "@directorate/providers": "workspace:*"
+  }
+}

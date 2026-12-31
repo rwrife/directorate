@@ -1,0 +1,114 @@
+import { type Actor, EVENT_TYPES, type EventDraft } from '@directorate/shared';
+import { describe, expect, it } from 'vitest';
+import { draftMessage } from './messaging.js';
+import { foundTestCompany, type TestCompany } from './testing/index.js';
+import { wakesInLastHour } from './wakes.js';
+
+const WAKE = 'wak_01ARYZ6S41TSV4RRFFQ69G5FAV';
+const OTHER_WAKE = 'wak_01BX5ZZKBKACTAV9WEVGEMMVRZ';
+
+async function setup() {
+  const test = await foundTestCompany();
+  const dev = (await test.model()).org.handles.dev as Actor;
+  return { test, dev };
+}
+
+const woke = (actor: Actor, wake = WAKE): EventDraft => ({
+  type: EVENT_TYPES.agentWoke,
+  actor,
+  payload: { wake, trigger: { kind: 'manual', message: null } },
+});
+
+const slept = (actor: Actor, read: string[] = [], wake = WAKE): EventDraft => ({
+  type: EVENT_TYPES.agentSlept,
+  actor,
+  payload: {
+    wake,
+    outcome: 'completed',
+    modelCalls: 1,
+    inputTokens: 100,
+    outputTokens: 20,
+    read,
+    error: null,
+  },
+});
+
+const called = (actor: Actor, wake = WAKE): EventDraft => ({
+  type: EVENT_TYPES.modelCalled,
+  actor,
+  payload: {
+    wake,
+    model: 'mock/scripted',
+    inputTokens: 100,
+    outputTokens: 20,
+    latencyMs: 5,
+    stopReason: 'end',
+  },
+});
+
+async function boardPost(test: TestCompany, to: string, body: string): Promise<string> {
+  const model = await test.model();
+  const drafted = draftMessage(model.org, model.messaging, { author: 'board', to, body, hops: 0 });
+  if (!drafted.ok) throw new Error(drafted.reason);
+  const [event] = await test.ledger.append(drafted.draft);
+  return event?.id as string;
+}
+
+describe('wakes', () => {
+  it('tracks the active wake and usage, and marks what the agent read', async () => {
+    const { test, dev } = await setup();
+    const message = await boardPost(test, '@dev', 'Hello');
+    await test.ledger.append([woke(dev), called(dev), called(dev)]);
+    let model = await test.model();
+    expect(model.wakes.active[dev]).toMatchObject({ wake: WAKE, trigger: 'manual' });
+    expect(model.wakes.agents[dev]).toMatchObject({
+      wakes: 1,
+      modelCalls: 2,
+      inputTokens: 200,
+      outputTokens: 40,
+    });
+
+    await test.ledger.append(slept(dev, [message]));
+    model = await test.model();
+    expect(model.rejected).toEqual([]);
+    expect(model.wakes.active[dev]).toBeUndefined();
+    expect(model.wakes.agents[dev]?.lastOutcome).toBe('completed');
+    expect(model.messaging.read[dev]).toEqual({ [message]: true });
+  });
+
+  it('rejects wake entries outside the current wake or from non-agents', async () => {
+    const { test, dev } = await setup();
+    const message = await boardPost(test, '@dev', 'Hello');
+    await test.ledger.append([
+      woke('board'),
+      called(dev),
+      woke(dev),
+      called(dev, OTHER_WAKE),
+      slept(dev, [message], OTHER_WAKE),
+    ]);
+    const model = await test.model();
+    expect(model.rejected.map((r) => r.reason)).toEqual([
+      'Only a hired agent can wake',
+      'The agent is not awake',
+      'The entry belongs to a wake that is not the current one',
+      'The entry belongs to a wake that is not the current one',
+    ]);
+    // The rejected agent.slept marked nothing read.
+    expect(model.messaging.read[dev]).toBeUndefined();
+    expect(model.wakes.active[dev]?.wake).toBe(WAKE);
+  });
+
+  it('lets a new wake supersede one that never ended, and counts wakes per hour', async () => {
+    const { test, dev } = await setup();
+    await test.ledger.append(woke(dev, OTHER_WAKE));
+    test.clock.advance(30 * 60_000);
+    await test.ledger.append(woke(dev));
+    test.clock.advance(45 * 60_000);
+    const model = await test.model();
+    expect(model.rejected).toEqual([]);
+    expect(model.wakes.active[dev]?.wake).toBe(WAKE);
+    expect(model.wakes.agents[dev]?.wakes).toBe(2);
+    expect(wakesInLastHour(model.wakes, dev, test.clock.now())).toBe(1);
+    expect(wakesInLastHour(model.wakes, dev, test.clock.now() - 20 * 60_000)).toBe(2);
+  });
+});

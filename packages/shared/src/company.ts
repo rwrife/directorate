@@ -16,6 +16,12 @@ export const EVENT_TYPES = {
   departmentConfigLoaded: 'department.config_loaded',
   agentHired: 'agent.hired',
   messagePosted: 'message.posted',
+  agentWoke: 'agent.woke',
+  modelCalled: 'model.called',
+  toolCalled: 'tool.called',
+  toolDenied: 'tool.denied',
+  wakeLimitReached: 'wake.limit_reached',
+  agentSlept: 'agent.slept',
 } as const;
 
 export const AUTONOMY_LEVELS = ['supervised', 'balanced', 'autonomous'] as const;

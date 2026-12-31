@@ -2,6 +2,7 @@ import {
   draftMessage,
   inboxOf,
   type MessageRecord,
+  messagesWithPrefix,
   postingDenial,
   resolveRecipient,
 } from '@directorate/core';
@@ -76,9 +77,7 @@ export async function postBoardMessage(
   let replyTo: string | null = null;
   if (request.replyTo) {
     const prefix = request.replyTo;
-    const matches = (messaging.channels[recipient.channel] ?? []).filter((id) =>
-      id.startsWith(prefix),
-    );
+    const matches = messagesWithPrefix(messaging, recipient.channel, prefix);
     const where = channelInfo(company, recipient.channel).name;
     if (matches.length === 0) throw new ApiError('bad_request', `No message ${prefix} in ${where}`);
     if (matches.length > 1) {
