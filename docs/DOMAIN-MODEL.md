@@ -74,7 +74,7 @@ Defined in config (`departments/<name>/department.yaml`) only; agents cannot cre
 
 ### Agent
 
-An employee. Source of truth is `agents/<id>.md`; the database holds an index.
+An employee. Its definition (persona, model, tools) lives in `agents/<handle>.md`; its identity and lifecycle (hire, pause, archive, home office) are ledger events; the database holds an index joining the two ([ADR-0023](adr/0023-native-agent-loop-org-records-and-messaging.md)).
 
 | Field | Notes |
 |---|---|
@@ -167,8 +167,8 @@ A department's living `standards.md`. Changing standards is an approval-gated ac
 
 | Entity | Notes |
 |---|---|
-| Channel | kinds: `department`, `dm`, `company`, `thread` |
-| Message | `author`, `channel`, `thread?`, `body`, `mentions[]`, `refs[]` (to tasks, wiki, events) |
+| Channel | kinds: `department`, `dm`, `company`, `thread`. Ids are deterministic: `company`, `dept:<department>`, `dm:<a>:<b>` (sorted actor ids) ([ADR-0023](adr/0023-native-agent-loop-org-records-and-messaging.md)) |
+| Message | `author`, `channel`, `thread?`, `body`, `mentions[]`, `refs[]` (to tasks, wiki, events), `hops` (reply depth, used to stop agent-to-agent loops) |
 | Thread | attached to a goal, initiative or task |
 
 ### Memo and Decision
