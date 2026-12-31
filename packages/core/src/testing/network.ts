@@ -1,12 +1,7 @@
 import { EVENT_TYPES, type EventDraft, type IdSource, type SignedEvent } from '@directorate/shared';
 import { VirtualClock } from '../clock.js';
-import {
-  type CompanyLedger,
-  type CompanyState,
-  companyProjection,
-  foundCompany,
-  openCompany,
-} from '../company.js';
+import { type CompanyLedger, foundCompany, openCompany } from '../company.js';
+import { type CompanyModel, companyModelProjection } from '../company-model.js';
 import type { KeyDirectory } from '../key-directory.js';
 import type { OfficeKeys } from '../keys.js';
 import type { Ledger } from '../ledger.js';
@@ -44,7 +39,7 @@ export interface SimulatedOffice {
   readonly store: MemoryEventStore;
   readonly ledger: Ledger;
   readonly directory: KeyDirectory;
-  readonly runner: ProjectionRunner<CompanyState>;
+  readonly runner: ProjectionRunner<CompanyModel>;
 }
 
 export interface NetworkOptions {
@@ -113,7 +108,7 @@ export class SimulatedNetwork {
 
     const offices: SimulatedOffice[] = [];
     const add = (index: number, opened: CompanyLedger, store: MemoryEventStore): void => {
-      const runner = new ProjectionRunner(store, companyProjection, { snapshotEvery: 8 });
+      const runner = new ProjectionRunner(store, companyModelProjection, { snapshotEvery: 8 });
       runner.follow(opened.ledger);
       offices.push({
         index,

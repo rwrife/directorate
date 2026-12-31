@@ -1,10 +1,51 @@
 import { AUTONOMY_LEVELS, EVENT_TYPES, type EventDraft } from '@directorate/shared';
 import { describe, expect, it } from 'vitest';
-import { companyProjection } from './company.js';
+import { companyModelProjection } from './company-model.js';
+import { contentHash, fileContent } from './files.js';
 import { ProjectionRunner } from './projection.js';
-import { meshViolations, SimulatedNetwork } from './testing/index.js';
+import { meshViolations, SimulatedNetwork, type SimulatedOffice } from './testing/index.js';
 
 const noted = (n: number): EventDraft => ({ type: 'test.noted', actor: 'system', payload: { n } });
+
+const CHARTER_LINES = 6;
+
+/**
+ * The Board at one office edits a line of the charter, as that office sees it, so offices that
+ * have not synced make concurrent changes that merge or conflict. Sometimes it settles the
+ * conflicts it can see, and sometimes it removes the charter.
+ */
+function charterEdit(office: SimulatedOffice, random: () => number, step: number): EventDraft {
+  const files = office.runner.state.files;
+  const current = fileContent(files, 'charter.md');
+  const resolves =
+    random() < 0.5
+      ? files.conflicts.filter((c) => c.path === 'charter.md').map((c) => c.change)
+      : [];
+  if (current === undefined) {
+    const content = Array.from({ length: CHARTER_LINES }, (_, i) => `line ${i}\n`).join('');
+    return {
+      type: EVENT_TYPES.fileWritten,
+      actor: 'board',
+      payload: { path: 'charter.md', content, base: null, resolves },
+    };
+  }
+  const base = contentHash(current);
+  if (random() < 0.05) {
+    return {
+      type: EVENT_TYPES.fileRemoved,
+      actor: 'board',
+      payload: { path: 'charter.md', base, resolves },
+    };
+  }
+  const lines = current.split('\n');
+  const line = Math.floor(random() * CHARTER_LINES);
+  lines[line] = `line ${line} by ${office.name} at ${step}`;
+  return {
+    type: EVENT_TYPES.fileWritten,
+    actor: 'board',
+    payload: { path: 'charter.md', content: lines.join('\n'), base, resolves },
+  };
+}
 
 async function expectConverged(network: SimulatedNetwork): Promise<void> {
   const orders = await Promise.all(
@@ -17,7 +58,7 @@ async function expectConverged(network: SimulatedNetwork): Promise<void> {
     expect(office.ledger.pendingCount).toBe(0);
   }
   // Incremental updates with rewinds must match a fold from scratch.
-  const fresh = new ProjectionRunner(network.office(0).store, companyProjection);
+  const fresh = new ProjectionRunner(network.office(0).store, companyModelProjection);
   expect(await fresh.rebuild()).toEqual(states[0]);
   expect(await meshViolations(network)).toEqual([]);
 }
@@ -26,6 +67,8 @@ describe('mesh convergence (simulated)', () => {
   let rewinds = 0;
   let duplicates = 0;
   let interruptions = 0;
+  let merges = 0;
+  let conflicts = 0;
 
   it.each(Array.from({ length: 24 }, (_, i) => i + 1))(
     'seed %i: any delivery order, loss, duplication, interruption, partition and skew converges',
@@ -35,7 +78,7 @@ describe('mesh convergence (simulated)', () => {
       for (let step = 0; step < 80; step++) {
         const roll = random();
         const index = Math.floor(random() * network.offices.length);
-        if (roll < 0.45) {
+        if (roll < 0.35) {
           network.office(index).clock.advance(Math.floor(random() * 40));
           const count = 1 + Math.floor(random() * 3);
           await network.append(
@@ -43,13 +86,16 @@ describe('mesh convergence (simulated)', () => {
             Array.from({ length: count }, (_, n) => noted(n)),
           );
         } else if (roll < 0.5) {
+          network.office(index).clock.advance(Math.floor(random() * 40));
+          await network.append(index, charterEdit(network.office(index), random, step));
+        } else if (roll < 0.53) {
           const autonomy = AUTONOMY_LEVELS[Math.floor(random() * AUTONOMY_LEVELS.length)];
           await network.append(index, {
             type: EVENT_TYPES.autonomyChanged,
             actor: 'board',
             payload: { autonomy: autonomy ?? 'balanced' },
           });
-        } else if (roll < 0.55) {
+        } else if (roll < 0.56) {
           if (random() < 0.5) network.partition([0], [1, 2]);
           else network.heal();
         } else {
@@ -68,6 +114,21 @@ describe('mesh convergence (simulated)', () => {
       await expectConverged(network);
       rewinds += network.offices.reduce((n, o) => n + o.runner.stats.rewinds, 0);
       interruptions += network.interruptions;
+      const events = await network.office(0).store.readOrdered(null, 100_000);
+      const recorded = new Set(
+        events.flatMap((e) =>
+          e.type === EVENT_TYPES.fileWritten
+            ? [contentHash(String((e.payload as { content: string }).content))]
+            : [],
+        ),
+      );
+      const { files } = network.office(0).runner.state;
+      merges += Object.keys(files.contents).filter((hash) => !recorded.has(hash)).length;
+      conflicts += events.filter(
+        (e) =>
+          e.type.startsWith('file.') && (e.payload as { resolves?: unknown[] }).resolves?.length,
+      ).length;
+      conflicts += files.conflicts.length;
     },
   );
 
@@ -75,6 +136,11 @@ describe('mesh convergence (simulated)', () => {
     expect(rewinds).toBeGreaterThan(0);
     expect(duplicates).toBeGreaterThan(0);
     expect(interruptions).toBeGreaterThan(0);
+  });
+
+  it('exercised concurrent file changes that merged and that conflicted', () => {
+    expect(merges).toBeGreaterThan(0);
+    expect(conflicts).toBeGreaterThan(0);
   });
 
   it('keeps working while partitioned and merges on reconnect', async () => {

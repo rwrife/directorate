@@ -1,5 +1,6 @@
 import type { EventDraft, SignedEvent } from '@directorate/shared';
 import { type CompanyState, companyProjection } from './company.js';
+import { applyFileEvent, emptyFiles, type FilesState } from './files.js';
 import { applyGovernanceEvent, emptyGovernance, type GovernanceState } from './governance.js';
 import { applyKnowledgeEvent, emptyKnowledge, type KnowledgeState } from './knowledge.js';
 import { applyMessagingEvent, emptyMessaging, type MessagingState } from './messaging.js';
@@ -13,8 +14,8 @@ import { applyWorkEvent, emptyWork, type WorkState } from './work.js';
  * same history in the same order. Membership rules run first: an entry the company state rejects
  * (an office that is not enrolled, say) never reaches the other parts, and wakes are checked
  * before messaging so a rejected `agent.slept` marks nothing read. Work comes next, then knowledge,
- * which reads work and messages, then governance (ADR-0027), which reads the org, work and wakes.
- * Rejections from every part are collected in `rejected`.
+ * which reads work and messages, then governance (ADR-0027), which reads the org, work and wakes,
+ * then the company's files (ADR-0029). Rejections from every part are collected in `rejected`.
  */
 export interface CompanyModel extends CompanyState {
   readonly org: OrgState;
@@ -23,6 +24,7 @@ export interface CompanyModel extends CompanyState {
   readonly work: WorkState;
   readonly knowledge: KnowledgeState;
   readonly governance: GovernanceState;
+  readonly files: FilesState;
 }
 
 export const companyModelProjection: Projection<CompanyModel> = {
@@ -35,6 +37,7 @@ export const companyModelProjection: Projection<CompanyModel> = {
     work: emptyWork(),
     knowledge: emptyKnowledge(),
     governance: emptyGovernance(),
+    files: emptyFiles(),
   }),
   apply: applyCompanyModelEvent,
 };
@@ -48,6 +51,7 @@ function applyCompanyModelEvent(model: CompanyModel, event: SignedEvent): Compan
     work: model.work,
     knowledge: model.knowledge,
     governance: model.governance,
+    files: model.files,
   };
   // The company projection keeps `rejected` unless it rejects this entry.
   if (company.rejected !== model.rejected) return { ...company, ...unchanged };
@@ -76,7 +80,9 @@ function applyCompanyModelEvent(model: CompanyModel, event: SignedEvent): Compan
   if ('reject' in knowledge) return reject(knowledge.reject);
   const governance = applyGovernanceEvent(model.governance, { org, work, wakes }, event);
   if ('reject' in governance) return reject(governance.reject);
-  return { ...company, org, messaging, wakes, work, knowledge, governance };
+  const files = applyFileEvent(model.files, event);
+  if ('reject' in files) return reject(files.reject);
+  return { ...company, org, messaging, wakes, work, knowledge, governance, files };
 }
 
 /**
