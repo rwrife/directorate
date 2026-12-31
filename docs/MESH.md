@@ -154,7 +154,8 @@ Event envelope (extends the [single-office envelope](ARCHITECTURE.md#6-event-sto
 | `parents[]` | ids of the author's previous entry and the latest entries it had seen from other offices |
 | `key_epoch` | which company key epoch encrypts it in transit |
 | `type`, `actor`, `subject`, `payload`, `causation_id`, `correlation_id` | as before |
-| `sig` | signature by the office key over the canonical envelope |
+| `board` | on the Board's entries: a Board key and its signature over the envelope without `board` and `sig` ([ADR-0030](adr/0030-roaming-part-2-trust-between-offices.md)) |
+| `sig` | signature by the office key over the canonical envelope, `board` included |
 
 This keeps ADR-0004's goals (append-only, tamper-evident, replayable) while allowing concurrent writers. It is still tamper-**evident**, not tamper-proof.
 
@@ -499,6 +500,7 @@ A mesh is only trustworthy if its failure modes are testable offline, so the tes
   5. After a merge, at most one claim per `(scope, epoch)` is effective.
   6. A revoked office's post-frontier entries are never applied.
   7. A forked office's entries from its fork on, on any branch, are never applied.
+  8. In a company with Board keys, the Board's entries are applied only with a valid signature by a Board key enrolled for their office, and never beyond that key's revocation frontier.
 - **Record/replay** of real model calls still applies, so mesh scenarios run offline in CI.
 
 ## 17. Open questions

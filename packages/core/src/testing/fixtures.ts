@@ -13,6 +13,12 @@ export function testOfficeKeys(n: number): OfficeKeys {
   return officeKeysFromSeed(new Uint8Array(32).fill(n));
 }
 
+/** Deterministic Board keys (ADR-0030), distinct from every `testOfficeKeys(n)`. */
+export function testBoardKeys(n: number): OfficeKeys {
+  if (!Number.isInteger(n) || n < 1 || n > 127) throw new RangeError('n must be 1..127');
+  return officeKeysFromSeed(new Uint8Array(32).fill(128 + n));
+}
+
 export function staticTrust(...keys: OfficeKeys[]): TrustResolver {
   const map = new Map(keys.map((k) => [k.officeId, k.publicKey]));
   return { publicKeyFor: (office) => map.get(office) };

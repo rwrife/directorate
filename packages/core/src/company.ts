@@ -1,10 +1,13 @@
 import {
   type Autonomy,
   autonomyChangedPayloadSchema,
+  boardEnrolledPayloadSchema,
+  boardRevokedPayloadSchema,
   type CompanyCreatedPayload,
   companyCreatedPayloadSchema,
   EVENT_TYPES,
   type IdSource,
+  type JsonValue,
   newId,
   officeAdvertisedPayloadSchema,
   officeEnrolledPayloadSchema,
@@ -46,6 +49,23 @@ export interface CompanyProfile {
   readonly foundingOffice: string;
   readonly createdAt: number;
   readonly genesis: string;
+  /**
+   * The entry from which the Board's entries need a Board signature (ADR-0030): the genesis entry
+   * of a company founded with a Board key. Null in a company made before Board keys.
+   */
+  readonly boardSince: string | null;
+}
+
+/** A Board device: an office's Board key, which lets it act for the Board (ADR-0030). */
+export interface BoardRecord {
+  readonly key: string;
+  readonly office: string;
+  readonly name: string;
+  readonly status: 'enrolled' | 'revoked';
+  /** Entry that enrolled the key (the genesis entry for the founding office's). */
+  readonly enrolledBy: string;
+  /** Entry that revoked it, or revoked or retired its office, if any. */
+  readonly removedBy: string | null;
 }
 
 /** An entry that is kept in the ledger but had no effect, because it was invalid when applied. */
@@ -59,6 +79,8 @@ export interface RejectedEntry {
 export interface CompanyState {
   readonly company: CompanyProfile | null;
   readonly offices: Readonly<Record<string, OfficeRecord>>;
+  /** Board keys by public key. */
+  readonly boards: Readonly<Record<string, BoardRecord>>;
   readonly rejected: readonly RejectedEntry[];
 }
 
@@ -68,11 +90,12 @@ export interface CompanyState {
  * revoked or retired), and membership changes not made by the Board are rejected.
  *
  * On its own it judges a removal by fold order. Run with a `TrustJudge` (ADR-0030), a removal also
- * voids the removed office's entries beyond its frontier, however early they sort.
+ * voids the removed office's entries beyond its frontier, however early they sort, and the Board's
+ * entries count only with a Board key's signature.
  */
 export const companyProjection: Projection<CompanyState> = {
   name: 'company',
-  initial: () => ({ company: null, offices: {}, rejected: [] }),
+  initial: () => ({ company: null, offices: {}, boards: {}, rejected: [] }),
   apply: applyCompanyEvent,
   void: (state, event, reason) => ({
     ...state,
@@ -83,6 +106,11 @@ export const companyProjection: Projection<CompanyState> = {
 /** Offices whose entries are currently accepted. */
 export function enrolledOffices(state: CompanyState): OfficeRecord[] {
   return Object.values(state.offices).filter((office) => office.status === 'enrolled');
+}
+
+/** Board keys that can currently act for the Board. */
+export function enrolledBoards(state: CompanyState): BoardRecord[] {
+  return Object.values(state.boards).filter((board) => board.status === 'enrolled');
 }
 
 function applyCompanyEvent(state: CompanyState, event: SignedEvent): CompanyState {
@@ -102,6 +130,7 @@ function applyCompanyEvent(state: CompanyState, event: SignedEvent): CompanyStat
       return reject('The founding office must write company.created');
     if (!keyMatches(founder.office, founder.publicKey))
       return reject('Public key does not match the office');
+    const boardKey = payload.boardKey;
     return {
       ...state,
       company: {
@@ -113,7 +142,20 @@ function applyCompanyEvent(state: CompanyState, event: SignedEvent): CompanyStat
         foundingOffice: founder.office,
         createdAt: event.ts,
         genesis: event.id,
+        boardSince: boardKey ? event.id : null,
       },
+      boards: boardKey
+        ? {
+            [boardKey]: {
+              key: boardKey,
+              office: founder.office,
+              name: founder.name,
+              status: 'enrolled',
+              enrolledBy: event.id,
+              removedBy: null,
+            },
+          }
+        : {},
       offices: {
         [founder.office]: {
           id: founder.office,
@@ -184,6 +226,43 @@ function applyCompanyEvent(state: CompanyState, event: SignedEvent): CompanyStat
       };
     }
 
+    case EVENT_TYPES.boardEnrolled: {
+      const parsed = parsePayload(boardEnrolledPayloadSchema, event.payload);
+      if (!parsed.ok) return reject(parsed.reason);
+      const { key, office, name } = parsed.value;
+      if (event.actor !== 'board') return reject('Only the Board can enroll a Board key');
+      if (!state.company.boardSince) return reject('This company was made before Board keys');
+      if (state.offices[office]?.status !== 'enrolled') return reject('Office is not enrolled');
+      const existing = state.boards[key];
+      if (existing) return reject(`Board key is already ${existing.status}`);
+      if (enrolledBoards(state).some((board) => board.office === office))
+        return reject('The office already has a Board key');
+      return {
+        ...state,
+        boards: {
+          ...state.boards,
+          [key]: { key, office, name, status: 'enrolled', enrolledBy: event.id, removedBy: null },
+        },
+      };
+    }
+
+    case EVENT_TYPES.boardRevoked: {
+      const parsed = parsePayload(boardRevokedPayloadSchema, event.payload);
+      if (!parsed.ok) return reject(parsed.reason);
+      if (event.actor !== 'board') return reject('Only the Board can revoke a Board key');
+      const target = state.boards[parsed.value.key];
+      if (!target) return reject('Board key is not enrolled');
+      if (target.status !== 'enrolled') return reject(`Board key is already ${target.status}`);
+      if (enrolledBoards(state).length === 1) return reject('Cannot revoke the last Board key');
+      return {
+        ...state,
+        boards: {
+          ...state.boards,
+          [target.key]: { ...target, status: 'revoked', removedBy: event.id },
+        },
+      };
+    }
+
     case EVENT_TYPES.officeRevoked:
     case EVENT_TYPES.officeRetired: {
       const parsed = parsePayload(officeRemovedPayloadSchema, event.payload);
@@ -196,6 +275,14 @@ function applyCompanyEvent(state: CompanyState, event: SignedEvent): CompanyStat
       if (target.status !== 'enrolled') return reject(`Office is already ${target.status}`);
       if (enrolledOffices(state).length === 1)
         return reject('Cannot remove the last enrolled office');
+      // Removing an office removes its Board key too.
+      const boards = { ...state.boards };
+      for (const board of enrolledBoards(state)) {
+        if (board.office === payload.office)
+          boards[board.key] = { ...board, status: 'revoked', removedBy: event.id };
+      }
+      if (state.company.boardSince && enrolledBoards({ ...state, boards }).length === 0)
+        return reject('Cannot remove the office with the last Board key');
       return {
         ...state,
         offices: {
@@ -206,6 +293,7 @@ function applyCompanyEvent(state: CompanyState, event: SignedEvent): CompanyStat
             removedBy: event.id,
           },
         },
+        boards,
       };
     }
 
@@ -224,6 +312,8 @@ function keyMatches(office: string, publicKey: string): boolean {
 
 export interface FoundCompanyOptions {
   keys: OfficeKeys;
+  /** The founding office's Board key: the company's first Board device (ADR-0030). */
+  boardKeys?: OfficeKeys | undefined;
   store: EventStore;
   clock: Clock;
   name: string;
@@ -256,6 +346,7 @@ export async function foundCompany(
       publicKey: options.keys.publicKey,
       name: options.officeName,
     },
+    ...(options.boardKeys && { boardKey: options.boardKeys.publicKey }),
   });
   if (!parsed.ok) throw new TypeError(parsed.reason);
   const payload: CompanyCreatedPayload = parsed.value;
@@ -270,6 +361,7 @@ export async function foundCompany(
   const ledger = await Ledger.open({
     company,
     keys: options.keys,
+    boardKeys: options.boardKeys,
     store: options.store,
     clock: options.clock,
     trust: directory,
@@ -278,13 +370,15 @@ export async function foundCompany(
     type: EVENT_TYPES.companyCreated,
     actor: 'board',
     subject: company,
-    payload,
+    payload: payload as JsonValue,
   });
   return { company, ledger, directory, genesis: genesis as SignedEvent };
 }
 
 export interface OpenCompanyOptions {
   keys: OfficeKeys;
+  /** This office's Board key (ADR-0030), which has authority only once enrolled. */
+  boardKeys?: OfficeKeys | undefined;
   store: EventStore;
   clock: Clock;
   /** Required when the store is empty, as on an office that is joining. */
@@ -309,6 +403,7 @@ export async function openCompany(options: OpenCompanyOptions): Promise<CompanyL
   const ledger = await Ledger.open({
     company,
     keys: options.keys,
+    boardKeys: options.boardKeys,
     store: options.store,
     clock: options.clock,
     trust: directory,

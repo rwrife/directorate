@@ -12,7 +12,7 @@ import { KeyDirectory } from './key-directory.js';
 import type { OfficeKeys } from './keys.js';
 import { MemoryEventStore } from './memory-event-store.js';
 import { ProjectionRunner } from './projection.js';
-import { buildChain, testOfficeKeys } from './testing/index.js';
+import { buildChain, testBoardKeys, testOfficeKeys } from './testing/index.js';
 
 const A = testOfficeKeys(1);
 const B = testOfficeKeys(2);
@@ -78,7 +78,9 @@ describe('foundCompany', () => {
       foundingOffice: A.officeId,
       createdAt: clock.now(),
       genesis: genesis.id,
+      boardSince: null,
     });
+    expect(current.boards).toEqual({});
     expect(current.offices).toEqual({
       [A.officeId]: {
         id: A.officeId,
@@ -92,6 +94,33 @@ describe('foundCompany', () => {
       },
     });
     expect(current.rejected).toEqual([]);
+  });
+
+  it('enrolls the founding office’s Board key, which signs the genesis entry', async () => {
+    const board = testBoardKeys(1);
+    const store = new MemoryEventStore();
+    const { genesis } = await foundCompany({
+      keys: A,
+      boardKeys: board,
+      store,
+      clock: new VirtualClock(),
+      name: 'Acme Studio',
+      slug: 'acme-studio',
+      officeName: 'Desktop',
+    });
+    expect(genesis.board?.key).toBe(board.publicKey);
+    const state = await new ProjectionRunner(store, companyProjection).rebuild();
+    expect(state.company?.boardSince).toBe(genesis.id);
+    expect(state.boards).toEqual({
+      [board.publicKey]: {
+        key: board.publicKey,
+        office: A.officeId,
+        name: 'Desktop',
+        status: 'enrolled',
+        enrolledBy: genesis.id,
+        removedBy: null,
+      },
+    });
   });
 
   it('validates settings before writing anything', async () => {

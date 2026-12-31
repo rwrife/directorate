@@ -18,7 +18,7 @@ import {
   syncWith,
   type WriteResult,
 } from '../sync.js';
-import { TEST_EPOCH_MS, testOfficeKeys } from './fixtures.js';
+import { TEST_EPOCH_MS, testBoardKeys, testOfficeKeys } from './fixtures.js';
 
 /** Small, fast, seedable PRNG (mulberry32) so simulations are reproducible. */
 export function seededRandom(seed: number): () => number {
@@ -36,6 +36,8 @@ export interface SimulatedOffice {
   readonly index: number;
   readonly name: string;
   readonly keys: OfficeKeys;
+  /** Its Board key, enrolled when the network is made, if it has one (ADR-0030). */
+  readonly boardKeys: OfficeKeys | null;
   readonly clock: VirtualClock;
   readonly store: MemoryEventStore;
   readonly ledger: Ledger;
@@ -46,6 +48,11 @@ export interface SimulatedOffice {
 export interface NetworkOptions {
   /** Number of offices, all enrolled by the first. Default 3. */
   offices?: number;
+  /**
+   * How many offices, from the first, are Board devices (ADR-0030). Default all of them. With 0,
+   * the company is one made before Board keys.
+   */
+  boards?: number;
   seed?: number;
   /** Per-office clock offset from the shared start time, in ms. */
   skewMs?: readonly number[];
@@ -99,6 +106,8 @@ export class SimulatedNetwork {
       throw new RangeError('A network needs at least one office');
     const random = seededRandom(options.seed ?? 1);
     const keys = Array.from({ length: count }, (_, i) => testOfficeKeys(i + 1));
+    const boards = options.boards ?? count;
+    const boardKeys = keys.map((_, i) => (i < boards ? testBoardKeys(i + 1) : null));
     const clocks = keys.map((_, i) => new VirtualClock(TEST_EPOCH_MS + (options.skewMs?.[i] ?? 0)));
     const founderKeys = keys[0] as OfficeKeys;
     const founderClock = clocks[0] as VirtualClock;
@@ -115,6 +124,7 @@ export class SimulatedNetwork {
         index,
         name: `office-${index + 1}`,
         keys: keys[index] as OfficeKeys,
+        boardKeys: boardKeys[index] ?? null,
         clock: clocks[index] as VirtualClock,
         store,
         ledger: opened.ledger,
@@ -126,6 +136,7 @@ export class SimulatedNetwork {
     const founderStore = new MemoryEventStore();
     const founded = await foundCompany({
       keys: founderKeys,
+      boardKeys: boardKeys[0] ?? undefined,
       store: founderStore,
       clock: founderClock,
       name: 'Simulated Studio',
@@ -138,6 +149,7 @@ export class SimulatedNetwork {
       const store = new MemoryEventStore();
       const opened = await openCompany({
         keys: keys[i] as OfficeKeys,
+        boardKeys: boardKeys[i] ?? undefined,
         store,
         clock: clocks[i] as VirtualClock,
         company: founded.company,
@@ -155,6 +167,19 @@ export class SimulatedNetwork {
         payload: {
           office: office.keys.officeId,
           publicKey: office.keys.publicKey,
+          name: office.name,
+        },
+      });
+    }
+    for (const office of offices.slice(1)) {
+      if (!office.boardKeys) continue;
+      await network.append(0, {
+        type: EVENT_TYPES.boardEnrolled,
+        actor: 'board',
+        subject: office.keys.officeId,
+        payload: {
+          key: office.boardKeys.publicKey,
+          office: office.keys.officeId,
           name: office.name,
         },
       });
@@ -187,6 +212,7 @@ export class SimulatedNetwork {
     const clock = new VirtualClock(original.clock.now());
     const opened = await openCompany({
       keys: original.keys,
+      boardKeys: original.boardKeys ?? undefined,
       store,
       clock,
       company: this.company,
@@ -201,6 +227,7 @@ export class SimulatedNetwork {
       index: this.offices.length,
       name: `${original.name} (restored)`,
       keys: original.keys,
+      boardKeys: original.boardKeys,
       clock,
       store,
       ledger: opened.ledger,

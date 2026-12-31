@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { type Actor, ED25519_PUBLIC_KEY_REGEX } from './events.js';
 import { OFFICE_ID_REGEX } from './ids.js';
 import { MESH_ADDRESSES_MAX, meshAddressSchema } from './mesh.js';
 
@@ -15,6 +16,8 @@ export const EVENT_TYPES = {
   officeRevoked: 'office.revoked',
   officeRetired: 'office.retired',
   officeAdvertised: 'office.advertised',
+  boardEnrolled: 'board.enrolled',
+  boardRevoked: 'board.revoked',
   departmentConfigLoaded: 'department.config_loaded',
   agentHired: 'agent.hired',
   agentPaused: 'agent.paused',
@@ -61,6 +64,33 @@ export const EVENT_TYPES = {
   fileRemoved: 'file.removed',
 } as const;
 
+/**
+ * Event types only the Board records, whatever actor they name (ADR-0030): trust facts, the
+ * company's settings and files, and its departments. Directorate's own writes of company files
+ * record hand edits, so they are the Board's too.
+ */
+export const BOARD_EVENT_TYPES: ReadonlySet<string> = new Set([
+  EVENT_TYPES.companyCreated,
+  EVENT_TYPES.autonomyChanged,
+  EVENT_TYPES.officeEnrolled,
+  EVENT_TYPES.officeRevoked,
+  EVENT_TYPES.officeRetired,
+  EVENT_TYPES.boardEnrolled,
+  EVENT_TYPES.boardRevoked,
+  EVENT_TYPES.departmentConfigLoaded,
+  EVENT_TYPES.fileWritten,
+  EVENT_TYPES.fileRemoved,
+]);
+
+/**
+ * Whether an entry is the Board's, so must carry a Board key's signature once the company has
+ * Board keys (ADR-0030): every entry whose actor is the Board, and every entry of a type only the
+ * Board records.
+ */
+export function needsBoardSignature(event: { readonly type: string; readonly actor: Actor }) {
+  return event.actor === 'board' || BOARD_EVENT_TYPES.has(event.type);
+}
+
 export const AUTONOMY_LEVELS = ['supervised', 'balanced', 'autonomous'] as const;
 export type Autonomy = (typeof AUTONOMY_LEVELS)[number];
 
@@ -69,7 +99,7 @@ export const SLUG_REGEX = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const officeId = z.string().regex(OFFICE_ID_REGEX, 'Expected an office id');
 const publicKey = z
   .string()
-  .regex(/^[A-Za-z0-9_-]{43}$/, 'Expected a base64url Ed25519 public key');
+  .regex(ED25519_PUBLIC_KEY_REGEX, 'Expected a base64url Ed25519 public key');
 const displayName = z.string().trim().min(1).max(120);
 
 export const officeIdentitySchema = z.strictObject({
@@ -86,6 +116,11 @@ export const companyCreatedPayloadSchema = z.strictObject({
   autonomy: z.enum(AUTONOMY_LEVELS),
   /** The office that founds the company is its first member. It must be the event's author. */
   foundingOffice: officeIdentitySchema,
+  /**
+   * The founding office's Board key, the company's first Board device, which signs this entry
+   * (ADR-0030). Absent in companies made before Board keys.
+   */
+  boardKey: publicKey.optional(),
 });
 export type CompanyCreatedPayload = z.infer<typeof companyCreatedPayloadSchema>;
 
@@ -94,6 +129,17 @@ export type AutonomyChangedPayload = z.infer<typeof autonomyChangedPayloadSchema
 
 export const officeEnrolledPayloadSchema = officeIdentitySchema;
 export type OfficeEnrolledPayload = z.infer<typeof officeEnrolledPayloadSchema>;
+
+/** Lets an office's Board key act for the Board (ADR-0030). A Board key belongs to one office. */
+export const boardEnrolledPayloadSchema = z.strictObject({
+  key: publicKey,
+  office: officeId,
+  name: displayName,
+});
+export type BoardEnrolledPayload = z.infer<typeof boardEnrolledPayloadSchema>;
+
+export const boardRevokedPayloadSchema = z.strictObject({ key: publicKey });
+export type BoardRevokedPayload = z.infer<typeof boardRevokedPayloadSchema>;
 
 export const officeRemovedPayloadSchema = z.strictObject({
   office: officeId,

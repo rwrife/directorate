@@ -1,16 +1,26 @@
-import { EVENT_TYPES, type EventDraft, type SignedEvent } from '@directorate/shared';
+import {
+  type Autonomy,
+  EVENT_TYPES,
+  type EventDraft,
+  type JsonValue,
+  type SignedEvent,
+} from '@directorate/shared';
 import { describe, expect, it } from 'vitest';
 import { inCausalPast, newestInPast } from './causal.js';
 import { VirtualClock } from './clock.js';
 import { openCompany } from './company.js';
 import { type CompanyModel, companyModelRunner } from './company-model.js';
-import { compareEventOrder } from './events.js';
+import { compareEventOrder, signEvent } from './events.js';
+import { decodeHlc, encodeHlc } from './hlc.js';
+import type { OfficeKeys } from './keys.js';
 import { MemoryEventStore } from './memory-event-store.js';
 import {
   meshViolations,
   SimulatedNetwork,
+  type SimulatedOffice,
   seededRandom,
   TEST_EPOCH_MS,
+  testBoardKeys,
   testOfficeKeys,
 } from './testing/index.js';
 
@@ -22,6 +32,56 @@ const revoke = (office: string): EventDraft => ({
   subject: office,
   payload: { office, reason: 'laptop lost' },
 });
+
+const autonomy = (level: Autonomy): EventDraft => ({
+  type: EVENT_TYPES.autonomyChanged,
+  actor: 'board',
+  payload: { autonomy: level },
+});
+
+const revokeBoard = (key: string): EventDraft => ({
+  type: EVENT_TYPES.boardRevoked,
+  actor: 'board',
+  payload: { key },
+});
+
+/**
+ * The office's next entry, citing every head it holds, signed outside its ledger with a Board key
+ * of the test's choosing, and stored at the office.
+ */
+async function signNext(
+  office: SimulatedOffice,
+  draft: EventDraft,
+  board: OfficeKeys,
+): Promise<SignedEvent> {
+  const heads = [...office.ledger.frontier()];
+  const own = office.ledger.frontier().get(office.keys.officeId);
+  const others = heads.filter(([id]) => id !== office.keys.officeId).map(([, head]) => head.id);
+  const wall = Math.max(...heads.map(([, head]) => decodeHlc(head.hlc).wall)) + 1;
+  const entry = signEvent(
+    {
+      v: 1,
+      company: office.ledger.company,
+      office: office.keys.officeId,
+      officeSeq: (own?.officeSeq ?? 0) + 1,
+      hlc: encodeHlc({ wall, logical: 0 }),
+      parents: [...(own ? [own.id] : []), ...others],
+      keyEpoch: 0,
+      type: draft.type,
+      actor: draft.actor,
+      subject: draft.subject ?? null,
+      payload: draft.payload as JsonValue,
+      causationId: null,
+      correlationId: null,
+      ts: wall,
+    },
+    office.keys,
+    board,
+  );
+  expect((await office.ledger.ingest([entry])).accepted).toHaveLength(1);
+  await office.runner.idle();
+  return entry;
+}
 
 const everything = async (network: SimulatedNetwork, index: number): Promise<SignedEvent[]> =>
   network.office(index).store.readOrdered(null, 100_000);
@@ -306,5 +366,168 @@ describe('forks (ADR-0030)', () => {
     }
     expect(reasons(network.office(0).runner.state).map(([id]) => id)).not.toContain(later?.id);
     expect(await meshViolations(network)).toEqual([]);
+  });
+});
+
+describe('Board keys (ADR-0030)', () => {
+  it('refuses the Board’s entries from an office without an enrolled Board key, everywhere', async () => {
+    const network = await SimulatedNetwork.create({ offices: 3, boards: 1, seed: 21 });
+    const server = network.office(1);
+    const bystander = network.office(2).keys.officeId;
+    expect(server.boardKeys).toBeNull();
+    server.clock.advance(10);
+    const unsigned = await network.append(1, [autonomy('autonomous'), revoke(bystander)]);
+    // A key of its own making, which the company never enrolled.
+    const forged = await signNext(server, autonomy('supervised'), testBoardKeys(9));
+    await network.syncAll();
+
+    for (const office of network.offices) {
+      const state = office.runner.state;
+      expect(reasons(state)).toEqual(
+        [...unsigned, forged].map((e) => [e.id, 'Not signed by a Board key']),
+      );
+      expect(state.company?.autonomy).toBe('balanced');
+      expect(state.offices[bystander]?.status).toBe('enrolled');
+    }
+    network.office(0).clock.advance(50);
+    await network.append(0, autonomy('supervised'));
+    await network.syncAll();
+    expect(network.office(2).runner.state.company?.autonomy).toBe('supervised');
+    expect(await meshViolations(network)).toEqual([]);
+  });
+
+  it('voids a Board key’s entries beyond its revocation, however early they sort, and keeps its office', async () => {
+    const network = await SimulatedNetwork.create({ offices: 3, seed: 22 });
+    const laptop = network.office(1);
+    const key = (laptop.boardKeys as OfficeKeys).publicKey;
+    laptop.clock.advance(5);
+    await network.append(1, autonomy('supervised'));
+    await network.syncAll();
+
+    network.partition([0], [1, 2]);
+    network.office(0).clock.advance(60_000);
+    const [revocation] = await network.append(0, revokeBoard(key));
+    const [late] = await network.append(1, [autonomy('autonomous'), noted(1)]);
+    expect(compareEventOrder(late as SignedEvent, revocation as SignedEvent)).toBe(-1);
+    network.heal();
+    await network.syncAll();
+
+    for (const office of network.offices) {
+      const state = office.runner.state;
+      expect(reasons(state)).toEqual([
+        [late?.id, 'Signed by the Board key of office-2 after it was revoked'],
+      ]);
+      expect(state.company?.autonomy).toBe('supervised');
+      expect(state.boards[key]).toMatchObject({ status: 'revoked', removedBy: revocation?.id });
+      expect(state.offices[laptop.keys.officeId]?.status).toBe('enrolled');
+      expect(state).toEqual(network.office(0).runner.state);
+    }
+    expect(await meshViolations(network)).toEqual([]);
+    const entries = await everything(network, 0);
+    for (const seed of [1, 2, 3]) {
+      expect(await foldDelivered(network, shuffledBatches(entries, seed))).toEqual(
+        network.office(0).runner.state,
+      );
+    }
+  });
+
+  it('lets the first of two Board devices revoking each other’s keys win, in every order', async () => {
+    const network = await SimulatedNetwork.create({ offices: 3, seed: 23 });
+    const [desk, laptop] = [network.office(0), network.office(1)];
+    const [deskKey, laptopKey] = [desk, laptop].map((o) => (o.boardKeys as OfficeKeys).publicKey);
+    network.partition([0], [1], [2]);
+    desk.clock.advance(10);
+    const [first] = await network.append(0, revokeBoard(laptopKey as string));
+    laptop.clock.advance(20);
+    const [second] = await network.append(1, revokeBoard(deskKey as string));
+    const stores = await Promise.all([0, 1].map((i) => everything(network, i)));
+
+    const states: CompanyModel[] = [];
+    for (const order of [stores, [...stores].reverse()]) {
+      states.push(await foldDelivered(network, order));
+    }
+    network.heal();
+    await network.syncAll();
+    states.push(...network.offices.map((o) => o.runner.state));
+    for (const state of states) {
+      expect(state.boards[deskKey as string]?.status).toBe('enrolled');
+      expect(state.boards[laptopKey as string]).toMatchObject({
+        status: 'revoked',
+        removedBy: first?.id,
+      });
+      expect(reasons(state)).toEqual([
+        [second?.id, 'Signed by the Board key of office-2 after it was revoked'],
+      ]);
+      expect(state).toEqual(states[0]);
+    }
+    expect(await meshViolations(network)).toEqual([]);
+  });
+
+  it('revokes an office’s Board key with the office, and never the last Board key', async () => {
+    const network = await SimulatedNetwork.create({ offices: 3, boards: 2, seed: 24 });
+    const [desk, laptop] = [network.office(0), network.office(1)];
+    const [removal] = await network.append(0, revoke(laptop.keys.officeId));
+    const [last, self] = await network.append(0, [
+      revokeBoard((desk.boardKeys as OfficeKeys).publicKey),
+      revoke(desk.keys.officeId),
+    ]);
+    const state = desk.runner.state;
+    expect(state.boards[(laptop.boardKeys as OfficeKeys).publicKey]).toMatchObject({
+      status: 'revoked',
+      removedBy: removal?.id,
+    });
+    expect(reasons(state)).toEqual([
+      [last?.id, 'Cannot revoke the last Board key'],
+      [self?.id, 'Cannot remove the office with the last Board key'],
+    ]);
+  });
+
+  it('counts a Board key’s entries only once its enrollment is in their past', async () => {
+    const network = await SimulatedNetwork.create({ offices: 2, boards: 1, seed: 25 });
+    const server = network.office(1);
+    const key = testBoardKeys(2);
+    const office = server.keys.officeId;
+    network.partition([0], [1]);
+    network.office(0).clock.advance(10);
+    await network.append(0, {
+      type: EVENT_TYPES.boardEnrolled,
+      actor: 'board',
+      subject: office,
+      payload: { key: key.publicKey, office, name: 'office-2' },
+    });
+    server.clock.advance(20);
+    const early = await signNext(server, autonomy('autonomous'), key);
+    network.heal();
+    await network.syncAll();
+    await signNext(server, autonomy('supervised'), key);
+    await network.syncAll();
+
+    for (const each of network.offices) {
+      expect(reasons(each.runner.state)).toEqual([
+        [early.id, 'Signed by the Board key of office-2 before it was enrolled'],
+      ]);
+      expect(each.runner.state.company?.autonomy).toBe('supervised');
+    }
+    expect(await meshViolations(network)).toEqual([]);
+  });
+
+  it('counts unsigned Board entries in a company made before Board keys', async () => {
+    const network = await SimulatedNetwork.create({ offices: 2, boards: 0, seed: 26 });
+    const office = network.office(1).keys.officeId;
+    network.office(1).clock.advance(10);
+    const [, enrolled] = await network.append(1, [
+      autonomy('autonomous'),
+      {
+        type: EVENT_TYPES.boardEnrolled,
+        actor: 'board',
+        subject: office,
+        payload: { key: testBoardKeys(2).publicKey, office, name: 'office-2' },
+      },
+    ]);
+    await network.syncAll();
+    const state = network.office(0).runner.state;
+    expect(state.company?.boardSince).toBeNull();
+    expect(state.company?.autonomy).toBe('autonomous');
+    expect(reasons(state)).toEqual([[enrolled?.id, 'This company was made before Board keys']]);
   });
 });

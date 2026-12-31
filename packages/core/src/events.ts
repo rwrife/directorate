@@ -1,4 +1,5 @@
 import {
+  BOARD_SIGNATURE_DOMAIN,
   canonicalJson,
   EVENT_SIGNATURE_DOMAIN,
   type SignedEvent,
@@ -33,6 +34,7 @@ function unsignedPart(event: UnsignedEvent): UnsignedEvent {
     causationId: event.causationId,
     correlationId: event.correlationId,
     ts: event.ts,
+    ...(event.board && { board: { key: event.board.key, sig: event.board.sig } }),
   };
 }
 
@@ -44,13 +46,26 @@ function signatureMessage(id: string): Uint8Array {
   return utf8(EVENT_SIGNATURE_DOMAIN + id);
 }
 
-export function signEvent(event: UnsignedEvent, keys: OfficeKeys): SignedEvent {
+/** What a Board key signs: the hash of the entry without its signatures. */
+function boardSignatureMessage(event: UnsignedEvent): Uint8Array {
+  const { board: _, ...rest } = unsignedPart(event);
+  return utf8(BOARD_SIGNATURE_DOMAIN + computeEventId(rest));
+}
+
+/**
+ * Signs an entry with the office's key and, with `board`, first with that Board key (ADR-0030),
+ * so the office signature covers the Board's.
+ */
+export function signEvent(event: UnsignedEvent, keys: OfficeKeys, board?: OfficeKeys): SignedEvent {
   if (keys.officeId !== event.office) {
     throw new EventValidationError(`Keys for ${keys.officeId} cannot sign for ${event.office}`);
   }
   const parsed = unsignedEventSchema.safeParse(event);
   if (!parsed.success) throw new EventValidationError(describeIssue(parsed.error.issues[0]));
   const unsigned = unsignedPart(event);
+  if (board) {
+    unsigned.board = { key: board.publicKey, sig: signBytes(board, boardSignatureMessage(event)) };
+  }
   const id = computeEventId(unsigned);
   return { ...unsigned, id, sig: signBytes(keys, signatureMessage(id)) };
 }
@@ -77,6 +92,14 @@ export function checkEventIntegrity(input: unknown): IntegrityResult {
 
 export function verifyEventSignature(event: SignedEvent, publicKey: string): boolean {
   return verifyBytes(publicKey, signatureMessage(event.id), event.sig);
+}
+
+/** Whether the entry carries a Board signature that holds for the key it names. */
+export function verifyBoardSignature(event: UnsignedEvent): boolean {
+  return (
+    event.board !== undefined &&
+    verifyBytes(event.board.key, boardSignatureMessage(event), event.board.sig)
+  );
 }
 
 /**

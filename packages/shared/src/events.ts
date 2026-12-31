@@ -11,10 +11,15 @@ import { OFFICE_ID_REGEX } from './ids.js';
  *
  * `id` is the SHA-256 (hex) of the canonical JSON of every other field except `sig`; `sig` is the
  * office's Ed25519 signature over `EVENT_SIGNATURE_DOMAIN + id`.
+ *
+ * An entry the Board makes also carries `board`: a Board key and its Ed25519 signature over
+ * `BOARD_SIGNATURE_DOMAIN` and the hash of every field but `board` and `sig` (ADR-0030). The office
+ * signature covers it, so nobody can move a Board signature to another entry.
  */
 
 export const ENVELOPE_VERSION = 1;
 export const EVENT_SIGNATURE_DOMAIN = 'directorate/event/v1:';
+export const BOARD_SIGNATURE_DOMAIN = 'directorate/board/v1:';
 export const MAX_EVENT_PARENTS = 64;
 
 export const EVENT_ID_REGEX = /^[0-9a-f]{64}$/;
@@ -22,9 +27,18 @@ export const EVENT_TYPE_REGEX = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
 export const ACTOR_REGEX = /^(board|system|overseer|agt_[0-9A-HJKMNP-TV-Z]{26})$/;
 export const COMPANY_ID_REGEX = /^cmp_[0-9A-HJKMNP-TV-Z]{26}$/;
 const HLC_REGEX = /^\d{15}-\d{6}$/;
+export const ED25519_PUBLIC_KEY_REGEX = /^[A-Za-z0-9_-]{43}$/;
+const ED25519_SIGNATURE_REGEX = /^[A-Za-z0-9_-]{86}$/;
 
 /** Who performed an action: the Board, the deterministic system or Overseer, or an agent. */
 export type Actor = 'board' | 'system' | 'overseer' | `agt_${string}`;
+
+/** A Board key's signature on an entry (ADR-0030). */
+export interface BoardSignature {
+  /** The Board key's raw Ed25519 public key, base64url. */
+  key: string;
+  sig: string;
+}
 
 export interface UnsignedEvent<P = JsonValue> {
   v: typeof ENVELOPE_VERSION;
@@ -42,6 +56,8 @@ export interface UnsignedEvent<P = JsonValue> {
   correlationId: string | null;
   /** Wall-clock milliseconds when written. Informational only; ordering uses `hlc`. */
   ts: number;
+  /** Present on entries the Board makes; see above. */
+  board?: BoardSignature;
 }
 
 export interface SignedEvent<P = JsonValue> extends UnsignedEvent<P> {
@@ -70,11 +86,17 @@ export const unsignedEventSchema = z.strictObject({
   causationId: z.union([eventId, z.null()]),
   correlationId: nullableRef,
   ts: z.number().int().min(0),
+  board: z
+    .strictObject({
+      key: z.string().regex(ED25519_PUBLIC_KEY_REGEX, 'Expected a base64url Ed25519 public key'),
+      sig: z.string().regex(ED25519_SIGNATURE_REGEX, 'Expected a base64url Ed25519 signature'),
+    })
+    .optional(),
 });
 
 export const signedEventSchema = unsignedEventSchema.extend({
   id: eventId,
-  sig: z.string().regex(/^[A-Za-z0-9_-]{86}$/, 'Expected a base64url Ed25519 signature'),
+  sig: z.string().regex(ED25519_SIGNATURE_REGEX, 'Expected a base64url Ed25519 signature'),
 });
 
 /** What callers supply; the ledger fills in company, office, sequence, clock and parents. */

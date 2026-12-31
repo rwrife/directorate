@@ -1,17 +1,21 @@
-import { EVENT_TYPES, type SignedEvent } from '@directorate/shared';
+import { EVENT_TYPES, needsBoardSignature, type SignedEvent } from '@directorate/shared';
 import { inCausalPast, newestInPast } from './causal.js';
 import { type CompanyState, companyProjection } from './company.js';
 import type { EventStore, OrderCursor } from './event-store.js';
-import { compareEventOrder } from './events.js';
+import { compareEventOrder, verifyBoardSignature } from './events.js';
 import type { Judge } from './projection.js';
 
-/** The entries that enroll and remove offices: the trust facts of ADR-0030. */
+/** The entries that enroll and remove offices and Board keys: the trust facts of ADR-0030. */
 const TRUST_FACTS: ReadonlySet<string> = new Set([
   EVENT_TYPES.companyCreated,
   EVENT_TYPES.officeEnrolled,
   EVENT_TYPES.officeRevoked,
   EVENT_TYPES.officeRetired,
+  EVENT_TYPES.boardEnrolled,
+  EVENT_TYPES.boardRevoked,
 ]);
+
+const NOT_SIGNED = 'Not signed by a Board key';
 
 export function isTrustFact(event: Pick<SignedEvent, 'type'>): boolean {
   return TRUST_FACTS.has(event.type);
@@ -29,6 +33,16 @@ export interface OfficeRange {
   readonly removal: 'revoked' | 'retired' | null;
 }
 
+/** Which of an office's entries its Board key signs with effect, by sequence number. */
+export interface BoardRange {
+  readonly office: string;
+  readonly name: string;
+  /** Its office's first entry with the key's enrollment in its causal past; Infinity until then. */
+  readonly from: number;
+  /** Its office's last entry within the frontier of the key's removal; Infinity until removed. */
+  readonly through: number;
+}
+
 const PAGE = 1000;
 
 /**
@@ -44,6 +58,10 @@ const PAGE = 1000;
  *
  * An office that signed two entries at one sequence number has forked: none of its entries from
  * there on count, on any branch, trust facts included.
+ *
+ * In a company founded with a Board key, the Board's entries count only with a valid signature by
+ * a Board key of their author, trusted at the entry in the same way: trust facts by the keys
+ * accepted before them, every other entry by its office's range for the key.
  */
 export class TrustJudge implements Judge {
   readonly #store: EventStore;
@@ -53,6 +71,9 @@ export class TrustJudge implements Judge {
   #voids: ReadonlyMap<string, string> = new Map();
   #ranges: ReadonlyMap<string, OfficeRange> = new Map();
   #forkedAt: ReadonlyMap<string, number> = new Map();
+  #boards: ReadonlyMap<string, BoardRange> = new Map();
+  #boardSince: string | null = null;
+  readonly #boardSigned = new Map<string, boolean>();
   readonly #inPast = new Map<string, boolean>();
   readonly #frontiers = new Map<string, number>();
   readonly #firsts = new Map<string, number>();
@@ -64,6 +85,11 @@ export class TrustJudge implements Judge {
   /** Each office's range as decided so far. */
   ranges(): ReadonlyMap<string, OfficeRange> {
     return this.#ranges;
+  }
+
+  /** Each Board key's range as decided so far, by key. */
+  boardRanges(): ReadonlyMap<string, BoardRange> {
+    return this.#boards;
   }
 
   async refresh(stored: readonly SignedEvent[]): Promise<OrderCursor | null> {
@@ -91,14 +117,19 @@ export class TrustJudge implements Judge {
         [...forkedAt].some(([office, seq]) => this.#forkedAt.get(office) !== seq);
       this.#forkedAt = forkedAt;
     }
-    const waiting = stored.some((event) => this.#ranges.get(event.office)?.from === Infinity);
+    const unplaced = new Set(
+      [...this.#boards.values()].filter((b) => b.from === Infinity).map((b) => b.office),
+    );
+    const waiting = stored.some(
+      (event) => this.#ranges.get(event.office)?.from === Infinity || unplaced.has(event.office),
+    );
     if (!factsChanged && !forksChanged && !waiting) return null;
     if (factsChanged) this.#ordered = [...this.#facts.values()].sort(compareEventOrder);
 
-    const voids = this.#voids;
-    const ranges = this.#ranges;
+    const before = { voids: this.#voids, ranges: this.#ranges, boards: this.#boards };
+    const boardSince = this.#boardSince;
     await this.#decide();
-    return this.#earliestChange(voids, ranges);
+    return this.#earliestChange(before, boardSince);
   }
 
   verdict(event: SignedEvent): string | null {
@@ -109,6 +140,47 @@ export class TrustJudge implements Judge {
     if (event.officeSeq < range.from) return `Written by ${range.name} before it was enrolled`;
     if (event.officeSeq > range.through)
       return `Written by ${range.name} after it was ${range.removal}`;
+    if (this.#boardSince && needsBoardSignature(event)) return this.#boardVerdict(event);
+    return null;
+  }
+
+  #boardVerdict(event: SignedEvent): string | null {
+    const board = event.board && this.#boards.get(event.board.key);
+    if (!board || board.office !== event.office || !this.#signed(event)) return NOT_SIGNED;
+    if (event.officeSeq < board.from)
+      return `Signed by the Board key of ${board.name} before it was enrolled`;
+    if (event.officeSeq > board.through)
+      return `Signed by the Board key of ${board.name} after it was revoked`;
+    return null;
+  }
+
+  /** Whether the entry's Board signature holds. */
+  #signed(event: SignedEvent): boolean {
+    let signed = this.#boardSigned.get(event.id);
+    if (signed === undefined) {
+      signed = verifyBoardSignature(event);
+      this.#boardSigned.set(event.id, signed);
+    }
+    return signed;
+  }
+
+  /** Why a trust fact is not the Board's, judged by the facts accepted before it; null if it is. */
+  async #factVerdict(state: CompanyState, fact: SignedEvent): Promise<string | null> {
+    if (!state.company) {
+      // The genesis entry enrolls the Board key that signs it.
+      const { boardKey } = (isRecord(fact.payload) ? fact.payload : {}) as { boardKey?: unknown };
+      if (boardKey === undefined) return null;
+      return fact.board?.key === boardKey && this.#signed(fact) ? null : NOT_SIGNED;
+    }
+    // The projection refuses facts from offices it does not trust, saying why.
+    if (!state.company.boardSince || state.offices[fact.office]?.status !== 'enrolled') return null;
+    const board = fact.board && state.boards[fact.board.key];
+    if (!board || board.office !== fact.office || !this.#signed(fact)) return NOT_SIGNED;
+    if (board.status !== 'enrolled')
+      return `Signed by the Board key of ${board.name} after it was revoked`;
+    const enrollment = this.#facts.get(board.enrolledBy);
+    if (enrollment && !(await this.#past(enrollment, fact)))
+      return `Signed by the Board key of ${board.name} before it was enrolled`;
     return null;
   }
 
@@ -132,6 +204,11 @@ export class TrustJudge implements Judge {
         voids.set(fact.id, `Written by ${author.name} before it was enrolled`);
         continue;
       }
+      const unsigned = await this.#factVerdict(state, fact);
+      if (unsigned) {
+        voids.set(fact.id, unsigned);
+        continue;
+      }
       state = companyProjection.apply(state, fact);
     }
 
@@ -148,8 +225,22 @@ export class TrustJudge implements Judge {
         removal: office.status === 'enrolled' ? null : office.status,
       });
     }
+    const boards = new Map<string, BoardRange>();
+    for (const board of Object.values(state.boards)) {
+      const enrollment = this.#facts.get(board.enrolledBy);
+      if (!enrollment) continue;
+      const removal = board.removedBy ? this.#facts.get(board.removedBy) : undefined;
+      boards.set(board.key, {
+        office: board.office,
+        name: board.name,
+        from: await this.#first(board.office, enrollment),
+        through: removal ? await this.#frontier(removal, board.office, enrollment) : Infinity,
+      });
+    }
     this.#voids = voids;
     this.#ranges = ranges;
+    this.#boards = boards;
+    this.#boardSince = state.company?.boardSince ?? null;
   }
 
   /** The first sequence number of `office` with `enrollment` in its past, or Infinity. */
@@ -177,10 +268,11 @@ export class TrustJudge implements Judge {
 
   /** The newest entry of `office` in `removal`'s past: the last one that keeps its effect. */
   async #frontier(removal: SignedEvent, office: string, enrollment: SignedEvent): Promise<number> {
-    const known = this.#frontiers.get(removal.id);
+    const key = `${removal.id}>${enrollment.id}`;
+    const known = this.#frontiers.get(key);
     if (known !== undefined) return known;
     const seq = await newestInPast(this.#store, removal, office, enrollment.hlc);
-    this.#frontiers.set(removal.id, seq);
+    this.#frontiers.set(key, seq);
     return seq;
   }
 
@@ -194,19 +286,32 @@ export class TrustJudge implements Judge {
   }
 
   async #earliestChange(
-    voids: ReadonlyMap<string, string>,
-    ranges: ReadonlyMap<string, OfficeRange>,
+    before: {
+      voids: ReadonlyMap<string, string>;
+      ranges: ReadonlyMap<string, OfficeRange>;
+      boards: ReadonlyMap<string, BoardRange>;
+    },
+    boardSince: string | null,
   ): Promise<OrderCursor | null> {
     let earliest: OrderCursor | null = null;
     const consider = (entry: OrderCursor | undefined): void => {
       if (entry && (!earliest || compareEventOrder(entry, earliest) < 0)) earliest = entry;
     };
-    for (const id of new Set([...voids.keys(), ...this.#voids.keys()])) {
-      if (voids.get(id) !== this.#voids.get(id)) consider(this.#facts.get(id));
+    for (const id of new Set([...before.voids.keys(), ...this.#voids.keys()])) {
+      if (before.voids.get(id) !== this.#voids.get(id)) consider(this.#facts.get(id));
     }
-    for (const office of new Set([...ranges.keys(), ...this.#ranges.keys()])) {
-      const seq = firstAffected(ranges.get(office), this.#ranges.get(office));
+    for (const office of new Set([...before.ranges.keys(), ...this.#ranges.keys()])) {
+      const seq = firstAffected(before.ranges.get(office), this.#ranges.get(office));
       if (seq !== null) consider(await this.#earliestAt(office, seq));
+    }
+    for (const key of new Set([...before.boards.keys(), ...this.#boards.keys()])) {
+      const [was, is] = [before.boards.get(key), this.#boards.get(key)];
+      const seq = firstAffected(was, is);
+      const office = (is ?? was)?.office;
+      if (seq !== null && office) consider(await this.#earliestAt(office, seq));
+    }
+    if (boardSince !== this.#boardSince) {
+      for (const id of [boardSince, this.#boardSince]) if (id) consider(this.#facts.get(id));
     }
     return earliest;
   }
@@ -231,13 +336,20 @@ export class TrustJudge implements Judge {
   }
 }
 
+type Range = Pick<OfficeRange, 'from' | 'through'> & Partial<OfficeRange>;
+
 /** The first sequence number whose verdict differs between two ranges, or null if none does. */
-function firstAffected(before: OfficeRange | undefined, after: OfficeRange | undefined) {
+function firstAffected(before: Range | undefined, after: Range | undefined) {
   if (!before || !after) return before || after ? 1 : null;
   let seq = Infinity;
   if (before.from !== after.from) seq = Math.min(seq, before.from, after.from);
   if (before.through !== after.through || before.removal !== after.removal)
     seq = Math.min(seq, before.through + 1, after.through + 1);
-  if (before.forkedAt !== after.forkedAt) seq = Math.min(seq, before.forkedAt, after.forkedAt);
+  if (before.forkedAt !== after.forkedAt)
+    seq = Math.min(seq, before.forkedAt ?? Infinity, after.forkedAt ?? Infinity);
   return seq === Infinity ? null : seq;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

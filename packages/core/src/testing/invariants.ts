@@ -1,6 +1,6 @@
-import type { SignedEvent } from '@directorate/shared';
+import { needsBoardSignature, type SignedEvent } from '@directorate/shared';
 import { newestInPast } from '../causal.js';
-import { verifyEventSignature } from '../events.js';
+import { compareEventOrder, verifyBoardSignature, verifyEventSignature } from '../events.js';
 import { isTrustFact } from '../trust.js';
 import type { SimulatedNetwork } from './network.js';
 
@@ -14,6 +14,9 @@ import type { SimulatedNetwork } from './network.js';
  *    Trust facts are exempt: they take effect in fold order.
  * 7. A forked office's entries from the first sequence number it signed twice never take effect,
  *    on any branch, trust facts included (ADR-0030).
+ * 8. In a company with Board keys, the Board's entries take effect only with a valid signature by
+ *    a Board key the company enrolled for their office, and never beyond the frontier of that
+ *    key's removal; trust facts never after it in fold order (ADR-0030).
  *
  * The others join as the features they guard land (ADR-0029, ADR-0030).
  */
@@ -58,6 +61,27 @@ export async function meshViolations(network: SimulatedNetwork): Promise<string[
         if (event.officeSeq > frontier) {
           violations.push(`${where(event)} took effect after its office was revoked`);
         }
+      }
+    }
+
+    if (!state.company?.boardSince) continue;
+    for (const event of events) {
+      if (rejected.has(event.id) || !needsBoardSignature(event)) continue;
+      const board = event.board && state.boards[event.board.key];
+      if (!board || board.office !== event.office || !verifyBoardSignature(event)) {
+        violations.push(`${where(event)} took effect without a Board key's signature`);
+      }
+    }
+    for (const board of Object.values(state.boards)) {
+      const removal = board.removedBy ? byId.get(board.removedBy) : undefined;
+      if (!removal) continue;
+      const frontier = await newestInPast(office.store, removal, board.office);
+      for (const event of events) {
+        if (rejected.has(event.id) || event.board?.key !== board.key) continue;
+        const after = isTrustFact(event)
+          ? compareEventOrder(removal, event) < 0
+          : needsBoardSignature(event) && event.officeSeq > frontier;
+        if (after) violations.push(`${where(event)} took effect after its Board key was revoked`);
       }
     }
   }
