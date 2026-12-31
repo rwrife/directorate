@@ -74,6 +74,7 @@ const WORK_TYPES: ReadonlySet<string> = new Set([
   EVENT_TYPES.workCancelled,
   EVENT_TYPES.taskStalled,
   EVENT_TYPES.taskEscalated,
+  EVENT_TYPES.agentOffboarded,
 ]);
 
 /** Entries that can leave governance notices (ADR-0027). */
@@ -378,6 +379,8 @@ export class Scheduler {
     }
     if (events.some((e) => e.type === EVENT_TYPES.approvalDecided)) await this.#runApproved();
     if (!this.automatic) return;
+    const resumed = events.filter((e) => e.type === EVENT_TYPES.agentResumed);
+    if (resumed.length > 0) await this.#wakeResumed(resumed);
     const posted = events.filter((e) => e.type === EVENT_TYPES.messagePosted);
     const work = new Set(events.filter((e) => WORK_TYPES.has(e.type)).map((e) => e.id));
     const knowledge = new Set(events.filter((e) => KNOWLEDGE_TYPES.has(e.type)).map((e) => e.id));
@@ -428,6 +431,17 @@ export class Scheduler {
     if (dropped.length > 0) await this.#options.ledger.append(dropped);
     // A review may have pushed a task past the thrash limit.
     if (events.some((e) => e.type === EVENT_TYPES.reviewSubmitted)) await this.#recordDueWork();
+  }
+
+  /** Wakes agents the Board resumed for what reached them while they were paused. */
+  async #wakeResumed(events: readonly SignedEvent[]): Promise<void> {
+    const model = await this.#options.state();
+    for (const event of events) {
+      const agent = (event.payload as { agent?: string }).agent ?? '';
+      if (!this.#wakeable(model, agent)) continue;
+      const trigger = nextTrigger(model, agent, this.#options.limits().maxHops);
+      if (trigger) this.#enqueue(agent, trigger, model);
+    }
   }
 
   /** Queues every agent with unread triggers, as after a restart. */

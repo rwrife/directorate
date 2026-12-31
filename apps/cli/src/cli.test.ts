@@ -369,6 +369,59 @@ describe('agent commands', () => {
     expect((await cli(['agent', 'show', 'acme'])).code).toBe(2);
   });
 
+  it('pauses, resumes and offboards agents', async () => {
+    const paused = await cli([
+      'agent',
+      'pause',
+      'acme',
+      '@software-engineer',
+      '--reason',
+      'On leave.',
+    ]);
+    expect(paused).toMatchObject({ code: 0, stdout: '@software-engineer is paused\n' });
+    expect((await cli(['agent', 'show', 'acme', 'software-engineer'])).stdout).toMatch(
+      /^\s+paused\s+\S+ \S+: On leave\.$/m,
+    );
+    expect(await cli(['agent', 'pause', 'acme', 'software-engineer'])).toMatchObject({
+      code: 1,
+      stderr: 'error: @software-engineer is already paused\n',
+    });
+    expect((await cli(['agent', 'resume', 'acme', 'software-engineer'])).stdout).toBe(
+      '@software-engineer is active\n',
+    );
+
+    expect(await cli(['agent', 'offboard', 'acme', 'software-engineer'])).toMatchObject({
+      code: 2,
+      stderr: expect.stringContaining('Give a handoff note with --handoff or --file'),
+    });
+    const offboarded = await cli([
+      'agent',
+      'offboard',
+      'acme',
+      'software-engineer',
+      '--handoff',
+      'See the notes.',
+    ]);
+    expect(offboarded).toMatchObject({
+      code: 0,
+      stdout: 'Offboarded @software-engineer; its open tasks went to @eng-head\n',
+    });
+    const agents = JSON.parse(
+      (await cli(['agent', 'list', 'acme', '--json'])).stdout,
+    ) as AgentsPage;
+    const gone = agents.data.find((a) => a.handle === 'software-engineer');
+    expect(gone?.status).toBe('archived');
+    expect((await cli(['agent', 'show', 'acme', gone?.id as string])).stdout).toMatch(
+      /^\s+offboarded\s+\S+ \S+, work handed to @eng-head: See the notes\.$/m,
+    );
+    expect(
+      await cli(['agent', 'offboard', 'acme', 'eng-head', '--handoff', 'Notes.']),
+    ).toMatchObject({
+      code: 1,
+      stderr: 'error: @eng-head heads #engineering, so it cannot be offboarded yet\n',
+    });
+  });
+
   it('hires an agent like a colleague or for a new role, and reports refused hires', async () => {
     const hired = await cli([
       'agent',

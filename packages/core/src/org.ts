@@ -3,6 +3,8 @@ import {
   type AgentHiredPayload,
   type AgentStatus,
   agentHiredPayloadSchema,
+  agentOffboardedPayloadSchema,
+  agentStatusPayloadSchema,
   departmentConfigLoadedPayloadSchema,
   EVENT_TYPES,
   type EventDraft,
@@ -50,6 +52,18 @@ export interface AgentRecord {
   /** The colleague who shows a runtime hire around. */
   readonly buddy: string | null;
   readonly reason: string;
+  /** The Board's last pause, resumption or offboarding; null if there was none. */
+  readonly statusChange: AgentStatusChange | null;
+}
+
+export interface AgentStatusChange {
+  readonly entry: string;
+  readonly status: AgentStatus;
+  /** The reason given, or for an offboarding, the handoff note. */
+  readonly note: string;
+  /** Who took over an offboarded agent's work. */
+  readonly successor: string | null;
+  readonly at: number;
 }
 
 export interface OrgState {
@@ -128,6 +142,7 @@ export function applyOrgEvent(org: OrgState, company: CompanyState, event: Signe
         definition: payload.definition ?? null,
         buddy,
         reason: payload.reason ?? '',
+        statusChange: null,
       };
       return {
         ...org,
@@ -136,9 +151,99 @@ export function applyOrgEvent(org: OrgState, company: CompanyState, event: Signe
       };
     }
 
+    case EVENT_TYPES.agentPaused:
+    case EVENT_TYPES.agentResumed: {
+      const parsed = parsePayload(agentStatusPayloadSchema, event.payload);
+      if (!parsed.ok) return { reject: parsed.reason };
+      if (event.actor !== 'board') return { reject: 'Only the Board pauses and resumes agents' };
+      const record = org.agents[parsed.value.agent];
+      if (!record) return { reject: 'There is no such agent' };
+      const status: AgentStatus = event.type === EVENT_TYPES.agentPaused ? 'paused' : 'active';
+      if (record.status === 'archived') return { reject: `@${record.handle} was offboarded` };
+      if (record.status === status) {
+        return {
+          reject:
+            status === 'paused'
+              ? `@${record.handle} is already paused`
+              : `@${record.handle} is not paused`,
+        };
+      }
+      const statusChange = {
+        entry: event.id,
+        status,
+        note: parsed.value.reason,
+        successor: null,
+        at: event.ts,
+      };
+      return {
+        ...org,
+        agents: { ...org.agents, [record.id]: { ...record, status, statusChange } },
+      };
+    }
+
+    case EVENT_TYPES.agentOffboarded: {
+      const parsed = parsePayload(agentOffboardedPayloadSchema, event.payload);
+      if (!parsed.ok) return { reject: parsed.reason };
+      if (event.actor !== 'board') return { reject: 'Only the Board offboards agents' };
+      const { agent, handoff, successor } = parsed.value;
+      const refused = offboardingRefusal(org, agent, successor);
+      if (refused) return { reject: refused };
+      const record = org.agents[agent] as AgentRecord;
+      const { [record.handle]: _freed, ...handles } = org.handles;
+      const archived: AgentRecord = {
+        ...record,
+        status: 'archived',
+        statusChange: {
+          entry: event.id,
+          status: 'archived',
+          note: handoff,
+          successor,
+          at: event.ts,
+        },
+      };
+      return { ...org, agents: { ...org.agents, [agent]: archived }, handles };
+    }
+
     default:
       return org;
   }
+}
+
+/**
+ * Why the Board may not offboard `agent` with this successor, or null (ADR-0027). The successor is
+ * the agent's manager or an active colleague in its department (another director, for a
+ * director). Department heads, sponsors and managers wait until they can be replaced at runtime.
+ */
+export function offboardingRefusal(org: OrgState, agent: string, successor: string): string | null {
+  const record = org.agents[agent];
+  if (!record) return 'There is no such agent';
+  if (record.status === 'archived') return `@${record.handle} was already offboarded`;
+  const departments = Object.values(org.departments).sort((a, b) => (a.id < b.id ? -1 : 1));
+  const headed = departments.find((d) => d.head === record.handle);
+  if (headed) return `@${record.handle} heads #${headed.id}, so it cannot be offboarded yet`;
+  const sponsored = departments.find((d) => d.sponsor === record.handle);
+  if (sponsored) {
+    return `@${record.handle} sponsors #${sponsored.id}, so it cannot be offboarded yet`;
+  }
+  const reports = Object.values(org.agents)
+    .filter((a) => a.reportsTo === record.handle && a.status !== 'archived')
+    .map((a) => `@${a.handle}`)
+    .sort();
+  if (reports.length > 0) {
+    return `@${record.handle} manages ${reports.join(', ')}, so it cannot be offboarded yet`;
+  }
+  const next = org.agents[successor];
+  if (successor === agent) return 'An agent cannot succeed itself';
+  if (next?.status !== 'active') return 'The successor must be an active agent';
+  const manager = record.reportsTo === 'board' ? undefined : org.handles[record.reportsTo];
+  const colleague =
+    record.department === null ? next.tier === 1 : next.department === record.department;
+  if (successor !== manager && !colleague) {
+    const team =
+      record.department === null ? 'another director' : `a colleague in #${record.department}`;
+    return `The successor must be @${record.handle}'s manager or ${team}`;
+  }
+  return null;
 }
 
 /**
@@ -257,7 +362,8 @@ export function buildOrgIndex(definition: CompanyDefinition, org: OrgState): Org
     const file = files.get(record.id);
     files.delete(record.id);
     const recorded = record.definition;
-    if (!file && !recorded) {
+    // An offboarded agent's file is moved to agents/archived/.
+    if (!file && !recorded && record.status !== 'archived') {
       problems.push({
         kind: 'missing_definition',
         handle: record.handle,

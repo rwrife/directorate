@@ -173,6 +173,17 @@ export interface AgentActivity {
   lastOutcome: WakeOutcome | null;
 }
 
+export interface AgentStatusChangeInfo {
+  /** The ledger entry. */
+  entry: string;
+  status: AgentStatus;
+  /** The reason the Board gave, or for an offboarding, the handoff note. */
+  note: string;
+  /** Who took over an offboarded agent's work. */
+  successor: ActorRef | null;
+  at: string;
+}
+
 /** `GET /v1/companies/:slug/agents/:ref`, where `ref` is an agent id or handle. */
 export interface AgentDetail extends AgentSummary {
   source: HireSource;
@@ -184,6 +195,8 @@ export interface AgentDetail extends AgentSummary {
   buddy: ActorRef | null;
   /** Why it was hired; empty for founding members. */
   reason: string;
+  /** The Board's last pause, resumption or offboarding; null if there was none. */
+  statusChange: AgentStatusChangeInfo | null;
   tools: string[];
   skills: string[];
   /** The agent's file in the company repo; null if it is missing. */

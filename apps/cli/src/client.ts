@@ -28,6 +28,7 @@ import {
   type MessageInfo,
   type MessagesPage,
   type MutationResponse,
+  type OffboardRequestInput,
   type OfficeInfo,
   type PageDetail,
   type PageSummary,
@@ -201,6 +202,35 @@ export class DaemonClient {
   /** The Board hires an individual contributor. */
   hire(slug: string, request: HireRequestInput): Promise<MutationResponse<AgentDetail>> {
     return this.#request('POST', `/companies/${enc(slug)}/agents`, request, randomUUID());
+  }
+
+  /** The Board pauses an agent, so it does not wake, or resumes it. */
+  setAgentStatus(
+    slug: string,
+    ref: string,
+    action: 'pause' | 'resume',
+    reason: string,
+  ): Promise<MutationResponse<AgentDetail>> {
+    return this.#request(
+      'POST',
+      `/companies/${enc(slug)}/agents/${enc(ref)}/${action}`,
+      { reason },
+      randomUUID(),
+    );
+  }
+
+  /** The Board offboards an agent, handing its open tasks to the successor. */
+  offboard(
+    slug: string,
+    ref: string,
+    request: OffboardRequestInput,
+  ): Promise<MutationResponse<AgentDetail>> {
+    return this.#request(
+      'POST',
+      `/companies/${enc(slug)}/agents/${enc(ref)}/offboard`,
+      request,
+      randomUUID(),
+    );
   }
 
   /** The Board wakes an agent; resolves once it is asleep again. */

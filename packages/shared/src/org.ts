@@ -24,6 +24,8 @@ export const HIRE_REASON_MAX = 2000;
 export const HIRE_PERSONA_MAX = 20_000;
 export const HIRE_TOOLS_MAX = 64;
 export const HIRE_SKILLS_MAX = 32;
+export const STATUS_REASON_MAX = 2000;
+export const HANDOFF_MAX = 10_000;
 
 /**
  * What an agent hired at runtime is, recorded with the hire (ADR-0027): the daemon writes its file
@@ -115,3 +117,34 @@ export const hireRequestSchema = z
   );
 export type HireRequest = z.infer<typeof hireRequestSchema>;
 export type HireRequestInput = z.input<typeof hireRequestSchema>;
+
+/** The Board pauses or resumes an agent (ADR-0027). A paused agent does not wake. */
+export const agentStatusPayloadSchema = z.strictObject({
+  agent: agentId,
+  reason: z.string().trim().max(STATUS_REASON_MAX),
+});
+export type AgentStatusPayload = z.infer<typeof agentStatusPayloadSchema>;
+
+/**
+ * The Board offboards an agent (ADR-0027): it is archived, its handle is freed and its open tasks
+ * move to the successor, with the handoff note.
+ */
+export const agentOffboardedPayloadSchema = z.strictObject({
+  agent: agentId,
+  handoff: z.string().trim().min(1).max(HANDOFF_MAX),
+  successor: agentId,
+});
+export type AgentOffboardedPayload = z.infer<typeof agentOffboardedPayloadSchema>;
+
+export const agentStatusRequestSchema = z.strictObject({
+  reason: z.string().trim().max(STATUS_REASON_MAX).default(''),
+});
+export type AgentStatusRequest = z.infer<typeof agentStatusRequestSchema>;
+
+export const offboardRequestSchema = z.strictObject({
+  handoff: z.string().trim().min(1, 'A handoff note is required').max(HANDOFF_MAX),
+  /** An agent id or handle; the agent's manager when absent. */
+  successor: z.string().trim().min(1).max(100).optional(),
+});
+export type OffboardRequest = z.infer<typeof offboardRequestSchema>;
+export type OffboardRequestInput = z.input<typeof offboardRequestSchema>;

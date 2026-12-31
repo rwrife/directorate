@@ -2,6 +2,7 @@ import {
   ACCEPTANCE_GATE,
   type Actor,
   type AuditVerdict,
+  agentOffboardedPayloadSchema,
   agentSleptPayloadSchema,
   type EscalationReason,
   EVENT_TYPES,
@@ -137,6 +138,15 @@ export interface EscalationRecord {
   readonly at: number;
 }
 
+/** A task handed over when the Board offboarded its assignee (ADR-0027). */
+export interface HandoffRecord {
+  readonly entry: string;
+  readonly from: string;
+  readonly to: string;
+  readonly note: string;
+  readonly at: number;
+}
+
 export interface TaskRecord extends WorkItem {
   readonly initiative: string;
   readonly goal: string;
@@ -159,6 +169,7 @@ export interface TaskRecord extends WorkItem {
   readonly lastActivityAt: number;
   readonly stalls: readonly StallRecord[];
   readonly escalations: readonly EscalationRecord[];
+  readonly handoffs: readonly HandoffRecord[];
 }
 
 /** Why an agent is told about a work entry: what it is expected to do next. */
@@ -174,7 +185,8 @@ export type WorkNoticeReason =
   | 'changes_requested'
   | 'review_requested'
   | 'task_stalled'
-  | 'task_escalated';
+  | 'task_escalated'
+  | 'task_handed_over';
 
 /** A work entry that needs an agent's attention and wakes it (ADR-0025). */
 export interface WorkNotice {
@@ -326,6 +338,8 @@ export function applyWorkEvent(state: WorkState, org: OrgState, event: SignedEve
       return stall(state, org, event);
     case EVENT_TYPES.taskEscalated:
       return escalate(state, org, event);
+    case EVENT_TYPES.agentOffboarded:
+      return handOver(state, org, event);
     case EVENT_TYPES.agentSlept: {
       // Already checked by the wake reducer.
       const slept = parsePayload(agentSleptPayloadSchema, event.payload);
@@ -640,6 +654,7 @@ function createTask(state: WorkState, org: OrgState, event: SignedEvent): WorkRe
     lastActivityAt: event.ts,
     stalls: [],
     escalations: [],
+    handoffs: [],
     cancellation: null,
     createdBy: event.actor,
     entry: event.id,
@@ -660,6 +675,49 @@ function createTask(state: WorkState, org: OrgState, event: SignedEvent): WorkRe
     tasks: { ...state.tasks, [task.id]: task },
   };
   return notify(after, org, event, task.assignee, task.id, 'task_assigned');
+}
+
+/**
+ * Moves an offboarded agent's open tasks to its successor, who is told with the handoff note, and
+ * drops the notices it had not seen (ADR-0027). Its goals and initiatives, which only directors
+ * and heads own, cannot be handed over yet.
+ */
+function handOver(state: WorkState, org: OrgState, event: SignedEvent): WorkResult {
+  const parsed = parsePayload(agentOffboardedPayloadSchema, event.payload);
+  // Already checked by the org reducer.
+  if (!parsed.ok) return state;
+  const { agent, successor, handoff } = parsed.value;
+  const owned = [...Object.values(state.goals), ...Object.values(state.initiatives)].filter(
+    (item) =>
+      item.owner === agent && ('initiatives' in item ? isOpenGoal(item) : isOpenInitiative(item)),
+  );
+  if (owned.length > 0) {
+    return {
+      reject: `${actorName(org, agent)} owns open goals or initiatives, so it cannot be offboarded yet`,
+    };
+  }
+  const tasks = Object.values(state.tasks).filter((t) => t.assignee === agent && isOpenTask(t));
+  if (tasks.length > 0 && org.agents[successor]?.tier === 1) {
+    return { reject: 'A director cannot take over tasks: name a successor in the department' };
+  }
+  const { [agent]: _dropped, ...notices } = state.notices;
+  let after: WorkState = { ...state, notices };
+  for (const task of tasks) {
+    const handoffRecord: HandoffRecord = {
+      entry: event.id,
+      from: agent,
+      to: successor,
+      note: handoff,
+      at: event.ts,
+    };
+    after = putTask(after, {
+      ...worked(task, event.ts),
+      assignee: successor,
+      handoffs: [...task.handoffs, handoffRecord],
+    });
+    after = notify(after, org, event, successor, task.id, 'task_handed_over');
+  }
+  return after;
 }
 
 /** Records that someone worked on a task, which clears any stall. */

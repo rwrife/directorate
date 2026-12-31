@@ -1218,3 +1218,47 @@ describe('the scheduler and hiring', () => {
     });
   });
 });
+
+describe('the scheduler, pausing and offboarding', () => {
+  it('wakes no paused agent, and wakes it once resumed for what reached it', async () => {
+    const { test, ids, scheduler } = await setup();
+    await scheduler.start();
+    const status = (type: string) =>
+      appendChecked(test, { type, actor: 'board', payload: { agent: ids.dev, reason: '' } });
+    expect(await status(EVENT_TYPES.agentPaused)).toBeUndefined();
+    const dm = await boardPost(test, '@dev', 'Are you there?');
+    await scheduler.idle();
+    expect(await wokeFor(test, ids.dev)).toEqual([]);
+    expect(await scheduler.wake(ids.dev)).toMatchObject({ status: 'skipped' });
+
+    expect(await status(EVENT_TYPES.agentResumed)).toBeUndefined();
+    await scheduler.idle();
+    expect(await wokeFor(test, ids.dev)).toEqual([{ kind: 'message', message: dm.id }]);
+  });
+
+  it("wakes the successor with an offboarded agent's task and the handoff note", async () => {
+    const { test, ids, provider, scheduler } = await setup();
+    const { task } = await seedWork(test);
+    await scheduler.start();
+    await scheduler.idle();
+    const before = provider.requests.length;
+    await appendChecked(test, {
+      type: EVENT_TYPES.agentOffboarded,
+      actor: 'board',
+      payload: { agent: ids.dev, handoff: 'Half done; see the notes.', successor: ids.head },
+    });
+    await scheduler.idle();
+    const woke = provider.requests.slice(before);
+    expect(woke.map((r) => r.metadata?.agent)).toEqual(['eng-head']);
+    const trigger = woke[0]?.messages[1]?.content ?? '';
+    expect(trigger).toMatch(
+      /^You were woken because there is work for you: a task was handed over to you \(the Board at /,
+    );
+    expect(trigger).toContain(`<work id="${task}" kind="task">`);
+    expect(trigger).toContain('Assigned to @eng-head by @eng-head.');
+    expect(trigger).toMatch(
+      /Handed over from @dev to @eng-head when the Board offboarded @dev at \S+\. Handoff note:\nHalf done; see the notes\./,
+    );
+    expect((await test.model()).work.notices[ids.head] ?? []).toEqual([]);
+  });
+});

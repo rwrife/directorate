@@ -138,6 +138,7 @@ export function agentCard(agent: AgentDetail): string {
       ],
       ...(agent.reason ? [['why', agent.reason] as [string, string]] : []),
       ...(agent.buddy ? [['buddy', agent.buddy.name] as [string, string]] : []),
+      ...(agent.statusChange ? [statusChange(agent.statusChange)] : []),
       ['activity', activity(agent.activity)],
     ]),
   ];
@@ -147,6 +148,18 @@ export function agentCard(agent: AgentDetail): string {
 }
 
 const TIERS = { 1: 'director', 2: 'department head', 3: 'individual contributor' } as const;
+
+function statusChange(change: NonNullable<AgentDetail['statusChange']>): [string, string] {
+  const when = minute(change.at);
+  if (change.status === 'archived') {
+    return [
+      'offboarded',
+      `${when}, work handed to ${change.successor?.name ?? '-'}: ${change.note}`,
+    ];
+  }
+  const what = change.status === 'paused' ? 'paused' : 'resumed';
+  return [what, change.note ? `${when}: ${change.note}` : when];
+}
 
 function activity(a: AgentDetail['activity']): string {
   if (a.wakes === 0) return 'never woken';

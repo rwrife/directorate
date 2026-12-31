@@ -92,7 +92,7 @@ Design: [ADR-0027](adr/0027-governance-policy-approvals-budgets-and-hiring.md). 
 3. Policy and approvals: the policy engine, gated tool calls, approvals executed when approved, the `governance` trigger, `approval.request`, and the Board's queue. ✅ (#95, #96)
 4. The CFO: `budget.manage`, a `budget` notice for each threshold crossed, its budget context, and raising the company's cap through an approval. ✅ (#97)
 5. Hiring: `org.propose_hire`, hires with their definition, agent files written from the ledger, buddies and onboarding packets. ✅ (#98, #99).
-6. Pausing and offboarding: the Board's commands, handoff notes and reassigned work.
+6. Pausing and offboarding: the Board's commands, handoff notes and reassigned work. ✅ (#100).
 7. Security review: `policy.manage`, `approval.review` and review of tool grants.
 8. An offline simulation: the demo model hires through an approval, and a budget pauses work until the Board raises it.
 

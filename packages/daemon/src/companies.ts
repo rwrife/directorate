@@ -1,4 +1,4 @@
-import { access, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, normalize, sep } from 'node:path';
 import {
   type AgentRecord,
@@ -9,15 +9,19 @@ import {
   companyBudgetDraft,
   companyModelProjection,
   draftHire,
+  draftOffboarding,
+  draftStatusChange,
   emptyBudget,
   foundCompany,
   instantiateTemplate,
   type KeyDirectory,
   KnowledgeSearch,
   type Ledger,
+  type LifecycleDraft,
   loadCompany,
   type ModelProvider,
   ModelProviderError,
+  modelDenial,
   nextReviewer,
   type OrgIndex,
   type OrgIndexEntry,
@@ -40,6 +44,7 @@ import {
   type HireRequest,
   insertYamlKeys,
   knowledgeSettings,
+  type OffboardRequest,
   runtimeLimits,
   type SignedEvent,
   SLUG_REGEX,
@@ -281,14 +286,7 @@ export class CompanyService {
       homeOffice: this.#options.office.keys.officeId,
       ids: systemIdSource,
     });
-    if (!hire.ok) {
-      const kind = /already|taken/.test(hire.reason)
-        ? 'conflict'
-        : /^There is no/.test(hire.reason)
-          ? 'not_found'
-          : 'bad_request';
-      throw new ApiError(kind, hire.reason);
-    }
+    if (!hire.ok) throw refusal(hire.reason);
     const events = await company.ledger.append(hire.draft);
     await company.runner.idle();
     const rejected = company.runner.state.rejected.find((r) => r.id === events[0]?.id);
@@ -297,6 +295,56 @@ export class CompanyService {
     }
     await this.#queueFiles(company, () => this.#writeHires(company));
     return { company, agent: hire.payload.agent, events };
+  }
+
+  /** The Board pauses an agent, so it does not wake, or resumes it (ADR-0027). */
+  async setAgentStatus(
+    slug: string,
+    ref: string,
+    status: 'paused' | 'active',
+    reason: string,
+  ): Promise<{ company: HostedCompany; agent: string; events: SignedEvent[] }> {
+    const company = this.require(slug);
+    await company.runner.idle();
+    const drafted = draftStatusChange(company.runner.state.org, ref, status, reason);
+    return { company, ...(await this.#recordChange(company, drafted)) };
+  }
+
+  /**
+   * The Board offboards an agent (ADR-0027): its open tasks go to the successor with the handoff
+   * note. The response waits for its file to be moved to `agents/archived/`.
+   */
+  async offboard(
+    slug: string,
+    ref: string,
+    request: OffboardRequest,
+  ): Promise<{ company: HostedCompany; agent: string; events: SignedEvent[] }> {
+    const company = this.require(slug);
+    await company.runner.idle();
+    const drafted = draftOffboarding(company.runner.state.org, ref, request);
+    const recorded = await this.#recordChange(company, drafted);
+    await this.#queueFiles(company, () => this.#archiveFiles(company));
+    return { company, ...recorded };
+  }
+
+  /** Records one of the Board's changes to an agent, unless the rules refuse it. */
+  async #recordChange(
+    company: HostedCompany,
+    drafted: LifecycleDraft,
+  ): Promise<{ agent: string; events: SignedEvent[] }> {
+    if (!drafted.ok) throw refusal(drafted.reason);
+    const denied = modelDenial(company.runner.state, drafted.draft, {
+      office: this.#options.office.keys.officeId,
+      ts: this.#options.clock.now(),
+    });
+    if (denied) throw refusal(denied);
+    const events = await company.ledger.append(drafted.draft);
+    await company.runner.idle();
+    const rejected = company.runner.state.rejected.find((r) => r.id === events[0]?.id);
+    if (rejected) {
+      throw new ApiError('conflict', `The change was recorded but rejected: ${rejected.reason}`);
+    }
+    return { agent: drafted.agent.id, events };
   }
 
   /**
@@ -359,16 +407,7 @@ export class CompanyService {
       written.push({ record, path });
     }
     if (written.length === 0) return;
-    const loaded = loadCompany(await readCompanyRepo(company.dir));
-    if (loaded.ok) {
-      company.definition = loaded.value;
-    } else {
-      const first = loaded.problems[0];
-      this.#options.logger.error('The company files are invalid after a hire', {
-        slug: company.slug,
-        problem: `${first?.path}: ${first?.message}`,
-      });
-    }
+    await this.#reloadDefinition(company, 'The company files are invalid after a hire');
     for (const { record, path } of written) {
       await this.#commit(
         company,
@@ -383,6 +422,55 @@ export class CompanyService {
         path,
       });
     }
+  }
+
+  /**
+   * Moves the file of each offboarded agent still in `agents/` to `agents/archived/` (ADR-0027),
+   * which frees its handle for a new hire, reloads the company's definition and commits each move as
+   * the Board. A name already taken there gets the agent's id appended.
+   */
+  async #archiveFiles(company: HostedCompany): Promise<void> {
+    const org = company.runner.state.org;
+    const moved: { record: AgentRecord; from: string; to: string }[] = [];
+    for (const file of company.definition.agents) {
+      const record = org.agents[file.frontmatter.id ?? ''];
+      if (record?.status !== 'archived') continue;
+      const name = file.path.slice('agents/'.length, -'.md'.length);
+      let to = `agents/archived/${name}.md`;
+      if (await exists(join(company.dir, to))) to = `agents/archived/${name}-${record.id}.md`;
+      await mkdir(join(company.dir, 'agents', 'archived'), { recursive: true });
+      await rename(join(company.dir, file.path), join(company.dir, to));
+      moved.push({ record, from: file.path, to });
+    }
+    if (moved.length === 0) return;
+    await this.#reloadDefinition(company, 'The company files are invalid after an offboarding');
+    for (const { record, from, to } of moved) {
+      await this.#commit(
+        company,
+        `Offboard @${record.handle} (${record.name})`,
+        record.statusChange?.entry,
+        BOARD_IDENTITY,
+        [from, to],
+      );
+      this.#options.logger.info("Archived an offboarded agent's file", {
+        slug: company.slug,
+        handle: record.handle,
+        path: to,
+      });
+    }
+  }
+
+  async #reloadDefinition(company: HostedCompany, problem: string): Promise<void> {
+    const loaded = loadCompany(await readCompanyRepo(company.dir));
+    if (loaded.ok) {
+      company.definition = loaded.value;
+      return;
+    }
+    const first = loaded.problems[0];
+    this.#options.logger.error(problem, {
+      slug: company.slug,
+      problem: `${first?.path}: ${first?.message}`,
+    });
   }
 
   /**
@@ -501,6 +589,7 @@ export class CompanyService {
       await this.#seedOrg(company);
       await this.#reconcileBudget(company);
       const hosted = company;
+      await this.#queueFiles(hosted, () => this.#archiveFiles(hosted));
       await this.#queueFiles(hosted, () => this.#writeHires(hosted));
       company.wiki.start();
       await company.wiki.reconcile();
@@ -665,6 +754,10 @@ export class CompanyService {
       );
       const last = capped.at(-1);
       if (last) void this.#queueFiles(company, () => this.#writeBudgetBack(company, last));
+      // An offboarded agent's file moves out first, so a new hire can take its handle.
+      if (events.some((e) => e.type === EVENT_TYPES.agentOffboarded)) {
+        void this.#queueFiles(company, () => this.#archiveFiles(company));
+      }
       if (events.some((e) => e.type === EVENT_TYPES.agentHired)) {
         void this.#queueFiles(company, () => this.#writeHires(company));
       }
@@ -821,6 +914,15 @@ export function agentDetail(company: HostedCompany, entry: OrgIndexEntry): Agent
     hirer: ref(entry.hirer),
     buddy: entry.buddy ? ref(entry.buddy) : null,
     reason: entry.reason,
+    statusChange: entry.statusChange
+      ? {
+          entry: entry.statusChange.entry,
+          status: entry.statusChange.status,
+          note: entry.statusChange.note,
+          successor: entry.statusChange.successor ? ref(entry.statusChange.successor) : null,
+          at: new Date(entry.statusChange.at).toISOString(),
+        }
+      : null,
     tools: [...entry.tools],
     skills: [...entry.skills],
     definitionPath: entry.definitionPath,
@@ -834,6 +936,15 @@ export function agentDetail(company: HostedCompany, entry: OrgIndexEntry): Agent
       lastOutcome: activity?.lastOutcome ?? null,
     },
   };
+}
+
+/** The API error for a request the company's rules refuse. */
+function refusal(reason: string): ApiError {
+  if (/^There is no/.test(reason)) return new ApiError('not_found', reason);
+  if (/already|taken|not paused|was offboarded|cannot be offboarded yet/.test(reason)) {
+    return new ApiError('conflict', reason);
+  }
+  return new ApiError('bad_request', reason);
 }
 
 /** Writes a new company repo. The folder must not exist yet; it is removed again if writing fails. */

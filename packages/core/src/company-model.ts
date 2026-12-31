@@ -1,4 +1,4 @@
-import type { SignedEvent } from '@directorate/shared';
+import type { EventDraft, SignedEvent } from '@directorate/shared';
 import { type CompanyState, companyProjection } from './company.js';
 import { applyGovernanceEvent, emptyGovernance, type GovernanceState } from './governance.js';
 import { applyKnowledgeEvent, emptyKnowledge, type KnowledgeState } from './knowledge.js';
@@ -77,4 +77,31 @@ function applyCompanyModelEvent(model: CompanyModel, event: SignedEvent): Compan
   const governance = applyGovernanceEvent(model.governance, { org, work, wakes }, event);
   if ('reject' in governance) return reject(governance.reject);
   return { ...company, org, messaging, wakes, work, knowledge, governance };
+}
+
+/**
+ * Why the company model would reject a draft written now by `office`, or null if it would apply, so
+ * callers can refuse a request instead of writing an entry that would be rejected.
+ */
+export function modelDenial(
+  model: CompanyModel,
+  draft: EventDraft,
+  context: { readonly office: string; readonly ts: number },
+): string | null {
+  const event = {
+    type: draft.type,
+    actor: draft.actor,
+    subject: draft.subject ?? null,
+    payload: draft.payload,
+    company: model.company?.id ?? '',
+    office: context.office,
+    ts: context.ts,
+    id: '0'.repeat(64),
+    causationId: draft.causationId ?? null,
+    correlationId: draft.correlationId ?? null,
+  } as SignedEvent;
+  const after = applyCompanyModelEvent(model, event);
+  return after.rejected.length > model.rejected.length
+    ? (after.rejected.at(-1)?.reason ?? 'The entry would be rejected')
+    : null;
 }
