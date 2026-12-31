@@ -4,6 +4,7 @@ import {
   meshRequestHeader,
   type OfficeKeys,
   openMeshMessage,
+  type PresenceObservation,
   sealMeshRequest,
   verifiedBoxKey,
 } from '@directorate/core';
@@ -18,6 +19,7 @@ import {
   meshFrontierSchema,
   meshOfficeInfoSchema,
   meshPageSchema,
+  meshPresenceSchema,
   meshWriteResultSchema,
   type PairingInvite,
 } from '@directorate/shared';
@@ -63,6 +65,12 @@ export interface HttpMeshPeerOptions {
   readonly signal?: AbortSignal;
 }
 
+/** Another office's ledger, and what it heard of the offices (ADR-0031). */
+export interface HttpMeshPeer extends MeshPeer {
+  /** Gives the other office what this one knows of when offices heard from each other, and takes what it knows. */
+  presence(observations: readonly PresenceObservation[]): Promise<PresenceObservation[]>;
+}
+
 export const MESH_TIMEOUT_MS = 30_000;
 const ANSWER_MAX = MESH_BODY_MAX + 64 * 1024;
 
@@ -70,7 +78,7 @@ const ANSWER_MAX = MESH_BODY_MAX + 64 * 1024;
  * Another office's ledger, reached through its mesh listener with messages sealed to its box key
  * and signed (ADR-0030).
  */
-export function httpMeshPeer(options: HttpMeshPeerOptions): MeshPeer {
+export function httpMeshPeer(options: HttpMeshPeerOptions): HttpMeshPeer {
   const { url, company, office, keys, publicKeyFor, clock } = options;
   const timeoutMs = options.timeoutMs ?? MESH_TIMEOUT_MS;
   const boxKeys = options.boxKeys ?? new Map<string, string>();
@@ -164,6 +172,8 @@ export function httpMeshPeer(options: HttpMeshPeerOptions): MeshPeer {
         meshPageSchema,
       ),
     write: (entries) => call(MESH_PATHS.write(company), { entries }, meshWriteResultSchema),
+    presence: async (observations) =>
+      (await call(MESH_PATHS.presence(company), { observations }, meshPresenceSchema)).observations,
   };
 }
 

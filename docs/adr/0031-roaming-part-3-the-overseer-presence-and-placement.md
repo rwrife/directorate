@@ -60,6 +60,7 @@ Tasks are not placed on their own yet. A task is worked in its assignee's wakes,
 - **An office's presence** is the latest time anyone heard from it. It is **away** when that is more than `placement.away_minutes` ago (`company.yaml`, default 60), and present again as soon as anyone hears from it.
 - **Presence is a hint**, as ADR-0017 says. No office can tell a machine that is switched off from a network that is down. It decides only what an office proposes; the entries it leads to carry ledger evidence, and the projection checks the evidence, never presence. When it is wrong, the cost is an agent that moves when it did not have to.
 - `agent move` keeps part 1's check that the agent's current office synced with this one directly and lately. What others say they heard does not show that its work reached here.
+- **As built** (#136): rather than riding on every sync request, the table is exchanged once after each successful sync with an office, in a sealed request of its own (`POST /mesh/v1/companies/:id/presence`), and only pairs of enrolled offices are kept. An office also hears from one whose request opens at its mesh listener. The table lives in memory; when a company opens, the newest entry held from each office counts as hearing from it at that entry's time. An office nobody has heard from is away.
 
 ### The Overseer
 

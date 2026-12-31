@@ -249,7 +249,7 @@ A machine in the company's mesh. Created by `office.enrolled`, which the Board a
 | `protocol` | the protocol it speaks, from its own `office.advertised`; below the company's [protocol floor](MESH.md#11-versioning-and-skew) it only reads ([ADR-0030](adr/0030-roaming-part-2-trust-between-offices.md)) |
 | `addresses[]` | where other offices reach its mesh listener, from its own `office.advertised` |
 | `boardKey` | the public half of its Board key, from its own `office.advertised` or the genesis entry; it acts for the Board once `board.enrolled` enrolls it ([ADR-0030](adr/0030-roaming-part-2-trust-between-offices.md)) |
-| `last_seen`, `sync_lag` | local observations, not authoritative |
+| `last_heard`, `away` | when any office last heard from it, as this office knows, and whether that was longer ago than `placement.away_minutes`; observations kept in memory and exchanged as offices sync, never in the ledger ([ADR-0031](adr/0031-roaming-part-3-the-overseer-presence-and-placement.md)) |
 
 A company on one machine has exactly one office.
 

@@ -84,6 +84,13 @@ export const companyDefaultsSchema = z.strictObject({
       embed_restricted: z.boolean().optional(),
     })
     .optional(),
+  /** Where agents work as offices come and go (ADR-0031). Anything left out uses the default. */
+  placement: z
+    .strictObject({
+      /** Minutes an office may go unheard from before it is away. */
+      away_minutes: z.int().min(1).max(10_080).optional(),
+    })
+    .optional(),
 });
 export type CompanyDefaults = z.infer<typeof companyDefaultsSchema>;
 
@@ -126,6 +133,20 @@ export function knowledgeSettings(config: CompanyDefaults): KnowledgeSettings {
     messageDays: k.message_days ?? d.messageDays,
     embeddingModel: k.embedding_model ?? d.embeddingModel,
     embedRestricted: k.embed_restricted ?? d.embedRestricted,
+  };
+}
+
+/** Placement settings, after company overrides (ADR-0031). */
+export interface PlacementSettings {
+  /** Minutes an office may go unheard from before it is away. */
+  readonly awayMinutes: number;
+}
+
+export const DEFAULT_PLACEMENT_SETTINGS: PlacementSettings = { awayMinutes: 60 };
+
+export function placementSettings(config: CompanyDefaults): PlacementSettings {
+  return {
+    awayMinutes: config.placement?.away_minutes ?? DEFAULT_PLACEMENT_SETTINGS.awayMinutes,
   };
 }
 

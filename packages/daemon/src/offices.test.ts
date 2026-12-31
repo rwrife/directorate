@@ -284,6 +284,43 @@ describe('offices of one company', () => {
     expect(await read(server, 'charter.md')).toBe(await read(desk, 'charter.md'));
   });
 
+  it('learn from each other that an office they cannot reach is still there', async () => {
+    const desk = await open('Desk');
+    const laptop = await open('Laptop');
+    const server = await open('Server');
+    await api(desk, '/companies', { name: 'Acme' });
+    await pair(desk, laptop);
+    await pair(desk, server);
+    await converge([desk, laptop, server]);
+    const id = (office: Office) => office.daemon.office.keys.officeId;
+    const heard = (office: Office, observer: Office, subject: Office) =>
+      company(office)
+        .presence.observations()
+        .find((o) => o.observer === id(observer) && o.subject === id(subject))?.at ?? null;
+
+    // The desk and the laptop cannot reach each other, but both reach the server.
+    desk.link.cut();
+    laptop.link.cut();
+    const apart = Date.now();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await sync(laptop);
+    expect(heard(server, server, laptop)).toBeGreaterThan(apart);
+    const view = await sync(desk);
+    expect(view.offices.find((o) => o.name === 'Laptop')?.lastError).not.toBeNull();
+
+    // The desk last heard from the laptop itself before they were cut off, but the server since.
+    expect(heard(desk, desk, laptop)).toBeLessThanOrEqual(apart);
+    expect(heard(desk, server, laptop)).toBe(heard(server, server, laptop));
+    expect(view.offices.find((o) => o.name === 'Laptop')).toMatchObject({
+      lastHeard: new Date(heard(server, server, laptop) as number).toISOString(),
+      away: false,
+    });
+    // And the laptop hears of the desk the same way.
+    await sync(laptop);
+    expect(heard(laptop, server, desk)).toBeGreaterThan(apart);
+    expect(heard(laptop, laptop, desk)).toBeLessThanOrEqual(apart);
+  });
+
   it('keep working through a partition, then converge on messages and edited files', async () => {
     const desk = await open('Desk');
     const laptop = await open('Laptop');

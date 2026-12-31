@@ -341,6 +341,8 @@ export interface MeshView {
   floor: number | null;
   /** Why this office only reads the company, being below its floor; null when it writes. */
   readOnly: string | null;
+  /** Minutes an office may go unheard from before it is away (ADR-0031). */
+  awayMinutes: number;
   offices: MeshOfficeView[];
   /** Entries from other offices that wait for an earlier entry to arrive. */
   deferred: number;
@@ -360,6 +362,13 @@ export interface MeshOfficeView {
   protocol: number | null;
   /** What it last said it can do (ADR-0031); null until it says. */
   capabilities: OfficeCapabilities | null;
+  /**
+   * The last time any office heard from it, as far as this one knows (ADR-0031); null if none has,
+   * and null for this office.
+   */
+  lastHeard: string | null;
+  /** Whether nobody has heard from it in the company's `placement.away_minutes`. */
+  away: boolean;
   /** Whether it is enrolled and has not said it speaks the company's floor. */
   behind: boolean;
   /** Agents that work from it, not counting archived ones. */

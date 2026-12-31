@@ -8,12 +8,14 @@ import {
   meshResponseHeader,
   type OfficeKeys,
   openMeshMessage,
+  type Presence,
   sealMeshResponse,
 } from '@directorate/core';
 import {
   MESH_BODY_MAX,
   MESH_PAIR_PATH,
   MESH_PATHS,
+  meshPresenceSchema,
   meshReadRequestSchema,
   meshWriteRequestSchema,
   type SignedEvent,
@@ -34,6 +36,8 @@ export interface MeshCompany {
   readonly ledger: Ledger;
   /** The public key of an office enrolled in it. */
   readonly publicKeyFor: (office: string) => string | undefined;
+  /** When its offices last heard from each other (ADR-0031). */
+  readonly presence: Presence;
 }
 
 export interface MeshHandlerOptions {
@@ -49,7 +53,8 @@ export interface MeshHandlerOptions {
   readonly pair?: (request: unknown) => Promise<{ status: number; body: unknown }>;
 }
 
-const COMPANY_ROUTE = /^\/mesh\/v1\/companies\/([A-Za-z0-9_]{1,64})\/(frontier|read|write)$/;
+const COMPANY_ROUTE =
+  /^\/mesh\/v1\/companies\/([A-Za-z0-9_]{1,64})\/(frontier|read|write|presence)$/;
 /** A sealed body and its envelope. */
 const REQUEST_MAX = MESH_BODY_MAX + 64 * 1024;
 const JOIN_REQUEST_MAX = 16 * 1024;
@@ -133,11 +138,21 @@ async function handle(
     );
   }
 
+  // An enrolled office reached this one, so it is there (ADR-0031).
+  const now = clock.now();
+  company.presence.hear(opened.header.from, now, now);
   const peer = ledgerPeer(company.ledger);
   let status = 200;
   let body: unknown;
   const operation = route[2];
-  if (operation === 'frontier') {
+  if (operation === 'presence') {
+    const parsed = meshPresenceSchema.safeParse(opened.body);
+    if (parsed.success) {
+      const enrolled = (office: string) => company.publicKeyFor(office) !== undefined;
+      company.presence.merge(parsed.data.observations, now, enrolled);
+      body = { observations: company.presence.observations() };
+    } else [status, body] = [400, refusal('bad_request', 'The presence request is malformed')];
+  } else if (operation === 'frontier') {
     body = await peer.frontier();
   } else if (operation === 'read') {
     const parsed = meshReadRequestSchema.safeParse(opened.body);
