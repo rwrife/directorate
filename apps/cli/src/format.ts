@@ -20,6 +20,7 @@ import type {
   GoalSummary,
   InitiativeDetail,
   InitiativeTree,
+  MeshRelayView,
   MeshView,
   MessageInfo,
   OrgProblemInfo,
@@ -940,6 +941,7 @@ export function meshLines(mesh: MeshView): string {
       ]),
     ),
   );
+  if (mesh.relay) lines.push('', ...relayLines(mesh.relay));
   const enrolled = mesh.offices.filter((office) => office.status === 'enrolled');
   if (mesh.isolated && enrolled.length > 1) {
     lines.push(
@@ -986,6 +988,53 @@ export function meshLines(mesh: MeshView): string {
   if (mesh.definitionProblem)
     lines.push('', `The company files do not load: ${mesh.definitionProblem}`);
   return lines.join('\n');
+}
+
+/** How this office syncs through the company's git relay, and what each office has on it. */
+function relayLines(relay: MeshRelayView): string[] {
+  const entries = (n: number) => `${n.toLocaleString('en-US')} ${n === 1 ? 'entry' : 'entries'}`;
+  const lines: string[] = [];
+  if (relay.lastError) {
+    const last = relay.lastSynced ? `last synced at ${minute(relay.lastSynced)}` : 'never synced';
+    const next = relay.nextAttempt ? `, trying again at ${minute(relay.nextAttempt)}` : '';
+    lines.push(
+      `Cannot sync through the relay at ${relay.url}: ${relay.lastError}`,
+      `  ${count(relay.failures, 'round')} failed in a row; ${last}${next}`,
+    );
+  } else if (relay.lastSynced) {
+    const round = relay.lastRound
+      ? `; its last round took ${entries(relay.lastRound.took)} and pushed ${entries(relay.lastRound.pushed)}`
+      : '';
+    lines.push(
+      `Syncs through the relay at ${relay.url}, last at ${minute(relay.lastSynced)}${round}`,
+    );
+  } else {
+    lines.push(`Syncs through the relay at ${relay.url}; it has not synced yet`);
+  }
+  if (relay.suspect > 0) {
+    lines.push(
+      `${count(relay.skipped, 'file')} on the relay ${relay.skipped === 1 ? 'was' : 'were'} skipped, ${relay.suspect} of them as maybe forged or tampered with; the daemon's log says which.`,
+    );
+  } else if (relay.skipped > 0) {
+    lines.push(
+      `${count(relay.skipped, 'file')} on the relay ${relay.skipped === 1 ? 'was' : 'were'} skipped; the daemon's log says why.`,
+    );
+  }
+  if (relay.offices.length > 0) {
+    lines.push(
+      '',
+      table(
+        ['on the relay', 'bundles', 'newest bundle', 'state written'],
+        relay.offices.map((o) => [
+          o.self ? `${o.name} (this office)` : o.name,
+          String(o.bundles),
+          o.newest ? minute(o.newest) : '-',
+          o.stateAt ? minute(o.stateAt) : '-',
+        ]),
+      ),
+    );
+  }
+  return lines;
 }
 
 /** Why an agent cannot work where it is, and what happens next. */

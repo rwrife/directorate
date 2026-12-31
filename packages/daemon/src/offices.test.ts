@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { cp, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { type AddressInfo, connect, createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1464,5 +1464,40 @@ describe('offices with a git relay', () => {
     expect(everything.stdout).toContain('"sig"');
     expect(everything.stdout).not.toContain('4471');
     expect(everything.stdout).not.toContain('from the laptop');
+
+    // Each says how it syncs through the relay, and what each office has there.
+    await post(laptop, '#company', 'One more');
+    const pushed = await sync(laptop);
+    expect(pushed.relay).toMatchObject({
+      url: relay,
+      lastError: null,
+      failures: 0,
+      lastRound: { took: 0, pushed: 1 },
+    });
+    const took = await sync(desk);
+    expect(took.relay).toMatchObject({ lastError: null, lastRound: { took: 1, pushed: 0 } });
+    // Since it started: the laptop's two messages taken, and its own pushed.
+    expect(took.relay?.took).toBeGreaterThanOrEqual(2);
+    expect(took.relay?.pushed).toBeGreaterThanOrEqual(1);
+    expect(took.relay?.offices.map((o) => [o.name, o.self]).sort()).toEqual([
+      ['Desk', true],
+      ['Laptop', false],
+    ]);
+    for (const files of took.relay?.offices ?? []) {
+      expect(files.bundles).toBeGreaterThan(0);
+      expect(files.newest).not.toBeNull();
+      expect(files.stateAt).not.toBeNull();
+    }
+
+    // Without the relay, a round says why, and backs off until it is back.
+    await rename(relay, `${relay}.away`);
+    const failed = await sync(desk);
+    expect(failed.relay).toMatchObject({ failures: 1, lastSynced: took.relay?.lastSynced });
+    expect(failed.relay?.lastError).toMatch(/relay\.git|repository/i);
+    expect(Date.parse(failed.relay?.nextAttempt ?? '')).toBeGreaterThan(
+      Date.parse(failed.relay?.lastAttempt ?? ''),
+    );
+    await rename(`${relay}.away`, relay);
+    expect((await sync(desk)).relay).toMatchObject({ failures: 0, lastError: null });
   });
 });

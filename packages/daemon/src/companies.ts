@@ -330,6 +330,7 @@ export class CompanyService {
     const now = this.#options.clock.now();
     const overseer = overseerReport(await this.#overseerInput(company));
     const officeName = (id: string) => state.offices[id]?.name ?? id;
+    const relay = company.sync?.relayStatus() ?? null;
     return {
       listening: this.#meshUrl,
       advertised: [...(this.#meshAddresses ?? [])],
@@ -386,6 +387,27 @@ export class CompanyService {
           pushed: link?.pushed ?? 0,
         };
       }),
+      relay: relay && {
+        url: relay.url,
+        lastSynced: time(relay.lastSynced),
+        lastAttempt: time(relay.lastAttempt),
+        lastError: relay.lastError,
+        nextAttempt: time(relay.nextAttempt),
+        failures: relay.failures,
+        took: relay.took,
+        pushed: relay.pushed,
+        lastRound: relay.lastRound && { ...relay.lastRound },
+        skipped: relay.skipped,
+        suspect: relay.suspect,
+        offices: relay.offices.map((files) => ({
+          id: files.office,
+          name: officeName(files.office),
+          self: files.office === this.officeId,
+          bundles: files.bundles,
+          newest: time(files.newest),
+          stateAt: time(files.stateAt),
+        })),
+      },
       deferred: company.ledger.pendingCount,
       conflicts: conflictCounts(company),
       definitionProblem: company.definitionProblem,
