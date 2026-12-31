@@ -102,9 +102,9 @@ An employee. Its definition (persona, model, tools) lives in `agents/<handle>.md
 | Set by | Board or CEO | CEO (assigning to a head) | Department head or IC lead |
 | Owner | CEO | Department head | One agent |
 | Parent | none | Goal | Initiative |
-| Key fields | `title`, `outcome`, `dod`, `priority`, `sign_off_required` | `title`, `scope`, `dod`, `departments[]`, `gates[]` | `title`, `description`, `dod`, `assignee`, `gates[]`, `due`, `expected_heartbeat` |
+| Key fields | `title`, `outcome`, `dod`, `priority`, `sign_off_required` | `title`, `scope`, `dod`, `owner` | `title`, `description`, `dod`, `assignee`, `kinds[]`, `gates[]`, `due`, `result` |
 
-Every item has a **definition of done** (`dod`): a list of checkable criteria.
+Every item has a **definition of done** (`dod`): a list of checkable criteria. A task's `kinds[]` (for example `code`, `ui`) select its review gates, and until workspaces exist its deliverable is the written `result` submitted for review ([ADR-0025](adr/0025-work-engine-goals-tasks-review-gates-and-stalls.md)).
 
 Tasks and initiatives may also carry a `placement` block (`requires`, `prefers`, `avoid`, and a Board-only `pin`) that constrains which office may run them; see [Placement](#placement).
 
@@ -152,12 +152,13 @@ A gate check on a task or initiative, performed by a department against its stan
 | Field | Notes |
 |---|---|
 | `subject` | task or initiative id |
-| `department` | gate owner (for example Design, QA, Security) |
+| `gate` | the gate's department (for example Design, QA, Security), or `acceptance` for a task with no gates, reviewed by its creator |
+| `round` | which submission of the task it reviews |
 | `reviewer` | agent id |
-| `verdict` | `pending` &#124; `passed` &#124; `changes_requested` |
+| `verdict` | `passed` &#124; `changes_requested` |
 | `findings` | structured list referencing standards sections |
 
-An item reaches `done` only when every required gate has a `passed` review. Gates are derived from the item's `gates[]` and the departments' `review_gate` config.
+An item reaches `done` only when every required gate has a `passed` review in the current round. Gates are derived from the task's `kinds[]` matched against the departments' `review_gate.applies_to`, plus any named in `gates[]`, and recorded when the task is created. A gate is reviewed by its department's head, or the department's sponsor when the head is the assignee or not active.
 
 ### Standard
 

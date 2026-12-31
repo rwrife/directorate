@@ -44,11 +44,18 @@ Deferred from Phase 2 to the phase that needs them:
 - Fenced wake leases across offices: Phase 7. Today each office wakes only the agents homed on it.
 - API keys in the OS keychain (today environment variables): Phase 7, with key management.
 
-### Phase 3: Work engine
+### Phase 3: Work engine (in progress)
 
-- Goal → Initiative → Task with definitions of done.
-- CEO decomposition, department-head planning, review gates.
-- Heartbeats, stall detection and escalation.
+Design: [ADR-0025](adr/0025-work-engine-goals-tasks-review-gates-and-stalls.md). Planned pull requests, in order:
+
+1. Work records: goals, initiatives and tasks in the ledger, with their state machines, review rounds, audits and permissions, in the company model.
+2. The Board's view: set goals, read the work tree and tasks, sign off goals and cancel items, in the API and CLI.
+3. Planning and doing: the `goal.plan`, `task.assign` and `task.update` tools, work triggers, and a **Your work** section in the agent's context.
+4. Reviews and audits: the `review.request`, `review.submit` and `work.audit` tools, gate resolution from department files, and acceptance reviews.
+5. Heartbeats, stall detection and escalation.
+6. An offline simulation in CI: the `software-studio` company completes a goal end to end on scripted models.
+
+Text results stand in for deliverables until workspaces exist.
 
 ### Phase 4: Knowledge
 
@@ -121,7 +128,7 @@ These are open on purpose. Raise answers or alternatives in issues and discussio
 
 1. Which **real LLM provider** ships first in v0.1? *An OpenAI-compatible adapter, which also covers local servers ([ADR-0024](adr/0024-openai-compatible-provider-and-install-config.md)); shipped in #67.*
 2. What does an agent see on a wake, and how do we budget its context across standards, tasks, inbox and retrieved memory? *First cut in [ADR-0023](adr/0023-native-agent-loop-org-records-and-messaging.md); tasks and retrieved memory join it in Phases 3 and 4.*
-3. How are **runaway loops and thrash** (work bouncing between agents) detected beyond turn and token caps? *Messages carry a hop count and agents have a wake rate limit ([ADR-0023](adr/0023-native-agent-loop-org-records-and-messaging.md), built in #66); thrash over tasks is still open.*
+3. How are **runaway loops and thrash** (work bouncing between agents) detected beyond turn and token caps? *Messages carry a hop count and agents have a wake rate limit ([ADR-0023](adr/0023-native-agent-loop-org-records-and-messaging.md), built in #66); a task that keeps failing review escalates after three rounds ([ADR-0025](adr/0025-work-engine-goals-tasks-review-gates-and-stalls.md)).*
 4. How do **external workers** receive scoped workspaces and report structured results?
 5. What is the **sandbox** per OS (Docker vs. OS-level)? What is the Windows story?
 
@@ -135,7 +142,7 @@ These are open on purpose. Raise answers or alternatives in issues and discussio
 **Organization and governance**
 
 10. What are the default **sponsor/reporting lines** between directors and departments in the template? (Currently proposed: Engineering, Design/UX, QA to CTO; Security to CISO; Documentation to CKO; Research to CEO.)
-11. How are **review gates** matched to work kinds, and who reviews when a department is busy or paused?
+11. How are **review gates** matched to work kinds, and who reviews when a department is busy or paused? *A task's kinds are matched against each department's `review_gate.applies_to`; the department's sponsor reviews when its head is the assignee or not active ([ADR-0025](adr/0025-work-engine-goals-tasks-review-gates-and-stalls.md)).*
 12. Where do **cost estimates** come from (provider price tables, user-supplied) and how are local models costed?
 13. How does the **Board** get notified and reach approvals across CLI, TUI, web and chat gateways?
 14. Can directors be **replaced or re-prompted** by the Board, and how does that interact with their memory?
