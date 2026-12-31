@@ -97,6 +97,7 @@ apps/
   tui/            terminal dashboard
   web/            local web UI
   desktop/        Electron shell around the web UI + daemon lifecycle
+  scenario/       the v0.1 scenario: drives a company on any model and reports (not shipped)
 packages/
   shared/         schemas, ids, event types, API contract
   core/           domain and application logic; defines ports; no I/O of its own
@@ -115,7 +116,7 @@ docs/
 - `core` imports only `shared`. It never imports a database, vendor SDK, filesystem or UI.
 - Adapters (`storage-sqlite`, `providers`, `tools`, `runtime`) depend on `core` and `shared`, never on each other except through `core` ports.
 - Only `daemon` wires concrete adapters together.
-- Apps never import `core`. They use the API and `shared` types. (The CLI depends on the `daemon` package only to find and spawn `directoratd`; it never imports its code.)
+- Apps never import `core`. They use the API and `shared` types. (The CLI depends on the `daemon` package only to find and spawn `directoratd`; it never imports its code. The scenario runs a daemon in-process and drives it through the API, reading only its scheduler and ledger to tell when the company is quiet and what each step cost.)
 
 ## 5. The company repo and state
 
@@ -514,7 +515,7 @@ Choosing raw `better-sqlite3` instead of an ORM means the storage ports must be 
 | Unit tests (Vitest) | Pure domain logic, state machines, policy engine |
 | Port contract tests | One suite run against every adapter of a port |
 | **Deterministic mock LLM** | Scripted replies so agent behavior runs offline and repeatably |
-| **Simulation scenarios** | A scripted whole-company run (goal in, events out) with assertions on the event log |
+| **Simulation scenarios** | A scripted whole-company run (goal in, events out) with assertions on the event log. `pnpm scenario` (`apps/scenario`) drives the starter company through five steps on any model, checking outcomes in the ledger rather than wording, and reports each step's cost and the knowledge-reuse rates; CI runs it on the demo model |
 | **Event-log replay tests** | Replay recorded logs through projections to catch drift and migration bugs |
 | **Record/replay** | Record real model calls once (scrubbed of secrets) and replay them in CI |
 | Virtual clock | Time-dependent behavior (heartbeats, standups, timeouts) without waiting |

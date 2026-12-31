@@ -37,6 +37,15 @@ importers:
         specifier: ^8.18.2
         version: 8.18.2
 
+  apps/scenario:
+    dependencies:
+      '@directorate/daemon':
+        specifier: workspace:*
+        version: link:../../packages/daemon
+      '@directorate/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
+
   packages/core:
     dependencies:
       '@directorate/shared':

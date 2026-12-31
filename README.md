@@ -191,6 +191,18 @@ Requests that fail for a moment (rate limits, server errors, dropped connections
 
 `company model` sets the model of every agent that has none of its own; add `--tier directors` (or `heads`, `ics`) for one tier, or `--agent <handle>` for one agent. It writes `models` in `companies/<slug>/company.yaml` or `model:` in the agent's file, commits the change as the Board, and takes effect at the next wake. To search by meaning as well as by keyword, set an embedding model in `company.yaml`, such as `knowledge: { embedding_model: ollama/nomic-embed-text }`; only what everyone in the company may read is sent to it unless you also set `embed_restricted: true`. An agent whose model cannot be reached ends its wake as `failed`, with the reason in the daemon log and in the output of `agent wake`. If the provider was rate limited or unavailable, the agent is woken again for what it has not read after 30 seconds, then after a wait that doubles up to 15 minutes; a failure that waiting cannot fix, such as an unknown model or a missing key, waits for the next message or work instead. Agents use the tools their files grant them: they plan, assign, review and audit work, and search, write and curate the wiki. Results are text for now; workspaces for real deliverables come later.
 
+### Run the scenario
+
+`pnpm scenario` checks how well a model runs the company. In a throwaway home it creates a `software-studio` company, points every agent at the model and acts as the Board through five steps: a question the wiki answers, a question only an expert can answer, the same question put to someone else, a goal taken to closed with your sign-off, and a hire reviewed by the CISO and approved by you. Each step waits for its outcome in the ledger, never for particular wording, for up to 10 minutes and a set number of wakes. The report gives each step's result, time, wakes, model calls, tokens, and failed or denied tool calls, and two reuse rates: how often agents cited the wiki page that answers a question, and how often a question asked a second time was answered from what the company already knew instead of being asked again. CI runs it on the demo model at every change.
+
+```text
+pnpm build
+pnpm scenario                     # on the demo model, in about 20 seconds
+pnpm scenario --model github/openai/gpt-4.1-mini --config config.yaml --report report.json
+```
+
+`--config` takes a `config.yaml` like the one above, declaring the model's provider; its API key comes from the environment as usual. The home folder is kept (`--home <dir>` picks it), with `report.json`, the daemon's log, and the company with its git history and ledger. The command exits with 1 if a step fails or either rate is under 100%. Run `pnpm scenario --help` for every option.
+
 ## What it might look like
 
 > Illustrative only. Apart from the commands in [Try it](#try-it), command names and output are not final and nothing here is implemented yet.

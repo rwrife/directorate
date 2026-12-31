@@ -1,0 +1,14 @@
+{
+  "name": "@directorate/scenario",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The v0.1 scenario: drives a company through the API on any model and reports what it did (ADR-0028). Not shipped.",
+  "type": "module",
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@directorate/daemon": "workspace:*",
+    "@directorate/shared": "workspace:*"
+  }
+}
