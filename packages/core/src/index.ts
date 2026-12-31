@@ -27,6 +27,7 @@ export * from './org.js';
 export * from './pairing.js';
 export * from './placement.js';
 export * from './policy.js';
+export * from './presence.js';
 export * from './projection.js';
 export * from './questions.js';
 export * from './search.js';

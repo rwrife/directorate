@@ -453,10 +453,10 @@ describe('company commands', () => {
       new RegExp(`^Offices need Directorate protocol ${p}; this one speaks ${p}$`, 'm'),
     );
     expect(list.stdout).toMatch(
-      /^NAME\s+ID\s+STATUS\s+PROTOCOL\s+AGENTS\s+LAST SYNC\s+REACHED AT$/m,
+      /^NAME\s+ID\s+STATUS\s+PROTOCOL\s+AGENTS\s+LAST HEARD\s+LAST SYNC\s+REACHED AT$/m,
     );
     expect(list.stdout).toMatch(
-      new RegExp(`^Test Office\\s+ofc_\\w+\\s+this office\\s+${p}\\s+12\\s+-\\s+-$`, 'm'),
+      new RegExp(`^Test Office\\s+ofc_\\w+\\s+this office\\s+${p}\\s+12\\s+-\\s+-\\s+-$`, 'm'),
     );
     expect(list.stdout).toMatch(
       new RegExp(`^ {2}Test Office: ${process.platform}/${process.arch}; serves mock`, 'm'),
@@ -587,6 +587,8 @@ describe('company commands', () => {
       failures: 0,
       pulled: 0,
       pushed: 0,
+      lastHeard: null,
+      away: false,
     };
     const lines = meshLines({
       listening: null,
@@ -595,6 +597,7 @@ describe('company commands', () => {
       protocol: 2,
       floor: 3,
       readOnly: 'This company needs Directorate protocol 3; upgrade this office',
+      awayMinutes: 60,
       offices: [
         {
           ...office,
@@ -619,6 +622,18 @@ describe('company commands', () => {
           protocol: 3,
           behind: false,
           capabilities: null,
+          lastHeard: '2026-01-02T03:04:00.000Z',
+        },
+        {
+          ...office,
+          id: 'ofc_c',
+          name: 'Server',
+          self: false,
+          protocol: 3,
+          behind: false,
+          capabilities: null,
+          lastHeard: '2026-01-01T09:30:00.000Z',
+          away: true,
         },
       ],
       deferred: 0,
@@ -629,13 +644,21 @@ describe('company commands', () => {
     expect(lines).toContain(
       'This company needs Directorate protocol 3; upgrade this office. Until then it syncs, but writes nothing.',
     );
-    expect(lines).toMatch(/^Desk\s+ofc_a\s+this office, behind\s+2\s+0\s+-\s+-$/m);
-    expect(lines).toMatch(/^Laptop\s+ofc_b\s+enrolled\s+3\s+0\s+never\s+no address yet$/m);
+    expect(lines).toMatch(
+      /^NAME\s+ID\s+STATUS\s+PROTOCOL\s+AGENTS\s+LAST HEARD\s+LAST SYNC\s+REACHED AT$/m,
+    );
+    expect(lines).toMatch(/^Desk\s+ofc_a\s+this office, behind\s+2\s+0\s+-\s+-\s+-$/m);
+    expect(lines).toMatch(
+      /^Laptop\s+ofc_b\s+enrolled\s+3\s+0\s+2026-01-02 03:04\s+never\s+no address yet$/m,
+    );
+    expect(lines).toMatch(/^Server\s+ofc_c\s+enrolled, away\s+3\s+0\s+2026-01-01 09:30\s+never\s/m);
+    expect(lines).toContain('Server is away: no office has heard from it in 60 minutes.');
     expect(lines).toContain(
       [
         'What each office can do',
         '  Desk: linux/x64; serves mock, ollama; has git, docker; labelled gpu: rtx-4090, location: home-lan',
         '  Laptop: has not said',
+        '  Server: has not said',
       ].join('\n'),
     );
   });

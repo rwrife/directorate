@@ -41,6 +41,7 @@ import {
   orgSeedDrafts,
   type PlacementSubject,
   type PlacementView,
+  Presence,
   type ProjectionRunner,
   parseModelRef,
   renderAgentFile,
@@ -78,6 +79,7 @@ import {
   type OffboardRequest,
   type OfficeAdvertisedPayload,
   type OfficeCapabilities,
+  placementSettings,
   type RevokeOfficeRequest,
   type RevokeOfficeResponse,
   runtimeLimits,
@@ -142,6 +144,13 @@ export interface HostedCompany {
    * which offices are up to date, not a decision.
    */
   readonly lastSynced: Map<string, number>;
+  /**
+   * When the company's offices last heard from each other, as far as this office knows (ADR-0031):
+   * a hint about which are away, kept in memory.
+   */
+  readonly presence: Presence;
+  /** Whether nobody has heard from an office in the company's `placement.away_minutes`. */
+  readonly isAway: (office: string) => boolean;
   /** The key that seals messages to the company's other offices; null if this office has none. */
   companyKey: CompanyKey | null;
   /** Syncs the company with its other offices; null without the company key. */
@@ -285,6 +294,7 @@ export class CompanyService {
       slug: company.slug,
       ledger: company.ledger,
       publicKeyFor: enrolledKey(company),
+      presence: company.presence,
     };
   }
 
@@ -292,12 +302,13 @@ export class CompanyService {
   async meshView(company: HostedCompany): Promise<MeshView> {
     const forks = await company.ledger.forks();
     const state = company.runner.state;
-    const self = this.officeId;
     const links = new Map((company.sync?.status() ?? []).map((link) => [link.office, link]));
     const time = (ms: number | null | undefined) =>
       ms === null || ms === undefined ? null : new Date(ms).toISOString();
     const agents = Object.values(state.org.agents).filter((a) => a.status !== 'archived');
     const floor = state.company?.floor ?? null;
+    const { awayMinutes } = placementSettings(company.definition.config);
+    const now = this.#options.clock.now();
     return {
       listening: this.#meshUrl,
       advertised: [...(this.#meshAddresses ?? [])],
@@ -305,16 +316,20 @@ export class CompanyService {
       protocol: this.#options.office.protocol,
       floor,
       readOnly: floorRefusal(state, this.#options.office),
+      awayMinutes,
       offices: Object.values(state.offices).map((office) => {
         const link = links.get(office.id);
+        const self = office.id === this.officeId;
         return {
           id: office.id,
           name: office.name,
           status: office.status,
-          self: office.id === self,
+          self,
           addresses: [...office.addresses],
           protocol: office.protocol,
           capabilities: office.capabilities,
+          lastHeard: self ? null : time(company.presence.lastHeard(office.id, now)),
+          away: office.status === 'enrolled' && company.isAway(office.id),
           behind: floor !== null && office.status === 'enrolled' && (office.protocol ?? 0) < floor,
           agents: agents.filter((a) => a.homeOffice === office.id).length,
           forkedAt: forks.get(office.id)?.forkedAt ?? null,
@@ -687,6 +702,7 @@ export class CompanyService {
         state: () => company.runner.state,
         idle: () => company.runner.idle(),
         lastSynced: company.lastSynced,
+        presence: company.presence,
       },
       keys: office.keys,
       publicKeyFor: enrolledKey(company),
@@ -1887,8 +1903,16 @@ export class CompanyService {
     // from any office. A company cap an agent changed here is written back to company.yaml, and
     // agents hired or offboarded here get their files; other offices record theirs as file events,
     // which the files mirror writes (ADR-0029).
+    // Entries another office wrote show it was there when it wrote them (ADR-0031); the ledger's
+    // heads say so for what this office took before it started.
+    const presence = new Presence(office.keys.officeId);
+    presence.hearEntries(
+      [...opened.ledger.frontier()].map(([id, head]) => ({ office: id, hlc: head.hlc })),
+      this.#options.clock.now(),
+    );
     const unwatch = opened.ledger.subscribe((events, origin) => {
       const local = origin === 'local';
+      if (!local) presence.hearEntries(events, this.#options.clock.now());
       // Directorate's own file writes are the Board's (ADR-0030). An office that cannot act for
       // the Board leaves them waiting, so offices that can write them for changes made elsewhere.
       const writes =
@@ -2002,6 +2026,13 @@ export class CompanyService {
       definitionProblem: null,
       head: (await git?.head(dir)) ?? null,
       lastSynced: new Map(),
+      presence,
+      isAway: (id) =>
+        presence.isAway(
+          id,
+          this.#options.clock.now(),
+          placementSettings(company.definition.config).awayMinutes * 60_000,
+        ),
       companyKey: null,
       sync: null,
       boardRefusal: refusal,
@@ -2243,7 +2274,7 @@ export function agentSummary(company: HostedCompany, entry: OrgIndexEntry): Agen
 /** What this office observes of a company's offices, beyond its ledger, for placing agents (ADR-0031). */
 async function observed(company: HostedCompany): Promise<Omit<PlacementView, 'state'>> {
   const forks = await company.ledger.forks();
-  return { forked: (office) => forks.has(office) };
+  return { forked: (office) => forks.has(office), away: company.isAway };
 }
 
 /** An agent as placement sees it. */

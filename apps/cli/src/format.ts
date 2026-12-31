@@ -244,6 +244,11 @@ function count(n: number, noun: string): string {
   return `${n.toLocaleString('en-US')} ${noun}${n === 1 ? '' : 's'}`;
 }
 
+/** `a`, `a and b`, or `a, b and c`. */
+function listed(items: readonly string[]): string {
+  return items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
+}
+
 export function channelRows(channels: readonly ChannelInfo[]): string {
   return table(
     ['channel', 'messages', 'last message', 'id'],
@@ -770,16 +775,24 @@ export function meshLines(mesh: MeshView): string {
   if (mesh.readOnly) {
     lines.push('', `${mesh.readOnly}. Until then it syncs, but writes nothing.`);
   }
+  const away = mesh.offices.filter((o) => o.away);
+  if (away.length > 0) {
+    lines.push(
+      '',
+      `${listed(away.map((o) => o.name))} ${away.length === 1 ? 'is' : 'are'} away: no office has heard from ${away.length === 1 ? 'it' : 'them'} in ${count(mesh.awayMinutes, 'minute')}.`,
+    );
+  }
   lines.push(
     '',
     table(
-      ['name', 'id', 'status', 'protocol', 'agents', 'last sync', 'reached at'],
+      ['name', 'id', 'status', 'protocol', 'agents', 'last heard', 'last sync', 'reached at'],
       mesh.offices.map((o) => [
         o.name,
         o.id,
-        `${o.self ? 'this office' : o.status}${o.forkedAt === null ? '' : ', forked'}${o.behind ? ', behind' : ''}`,
+        `${o.self ? 'this office' : o.status}${o.away ? ', away' : ''}${o.forkedAt === null ? '' : ', forked'}${o.behind ? ', behind' : ''}`,
         o.protocol === null ? '-' : String(o.protocol),
         String(o.agents),
+        o.self ? '-' : o.lastHeard ? minute(o.lastHeard) : 'never',
         o.self ? '-' : o.lastSynced ? minute(o.lastSynced) : 'never',
         o.self
           ? o.addresses.join(', ') || '-'

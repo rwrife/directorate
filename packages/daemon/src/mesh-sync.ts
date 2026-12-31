@@ -5,6 +5,7 @@ import {
   type Ledger,
   type OfficeKeys,
   type OfficeRecord,
+  type Presence,
   type SyncReport,
   syncWith,
 } from '@directorate/core';
@@ -130,6 +131,8 @@ export interface MeshSyncOptions {
     readonly idle: () => Promise<void>;
     /** When this office last synced with each other office; the sync records it here too. */
     readonly lastSynced: Map<string, number>;
+    /** When its offices last heard from each other, which each sync exchanges (ADR-0031). */
+    readonly presence: Presence;
   };
   readonly keys: OfficeKeys;
   readonly publicKeyFor: (office: string) => string | undefined;
@@ -382,6 +385,22 @@ export class MeshSync {
     });
   }
 
+  /** Tells the office when offices last heard from each other, and learns what it knows (ADR-0031). */
+  async #exchangePresence(url: string, office: OfficeRecord): Promise<void> {
+    const { company, clock, logger } = this.#options;
+    try {
+      const theirs = await this.#peer(url, office.id).presence(company.presence.observations());
+      const enrolled = new Set(enrolledOffices(company.state()).map((o) => o.id));
+      company.presence.merge(theirs, clock.now(), (id) => enrolled.has(id));
+    } catch (error) {
+      logger.debug('Could not exchange presence with an office', {
+        slug: company.slug,
+        office: office.name,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
   async #syncWith(office: OfficeRecord): Promise<void> {
     const { company, clock, logger, syncSeconds, peers } = this.#options;
     const link = this.#link(office.id);
@@ -407,6 +426,8 @@ export class MeshSync {
         continue;
       }
       const now = clock.now();
+      company.presence.hear(office.id, now, now);
+      await this.#exchangePresence(url, office);
       if (link.failures > 0) {
         logger.info('Reached the office again', { slug: company.slug, office: office.name, url });
       }

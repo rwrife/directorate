@@ -7,12 +7,14 @@ import { join } from 'node:path';
 import {
   buildJoinRequest,
   createInvite,
+  decodeHlc,
   decodePairingCode,
   foundCompany,
   generateBoxKeys,
   instantiateTemplate,
   MemoryEventStore,
   openCompany,
+  Presence,
   syncWith,
   systemClock,
 } from '@directorate/core';
@@ -342,6 +344,49 @@ describe('the mesh', () => {
     expect(await advertisements(daemon)).toHaveLength(2);
   });
 
+  it('hears from an office in the entries it wrote, also after it starts again', async () => {
+    let daemon = await start();
+    await createCompany(daemon, { name: 'Acme' });
+    const company = daemon.companies.require('acme');
+    const laptop = testOfficeKeys(2);
+    await company.ledger.append({
+      type: EVENT_TYPES.officeEnrolled,
+      actor: 'board',
+      subject: laptop.officeId,
+      payload: { office: laptop.officeId, publicKey: laptop.publicKey, name: 'Laptop' },
+    });
+    const view = async () =>
+      (await api<DataResponse<MeshView>>(daemon, '/v1/companies/acme/mesh')).body.data.offices.find(
+        (o) => o.name === 'Laptop',
+      );
+    expect(await view()).toMatchObject({ lastHeard: null, away: true });
+
+    // The laptop writes an entry, which shows it was there then.
+    const joined = await openCompany({
+      keys: laptop,
+      store: new MemoryEventStore(),
+      clock: systemClock,
+      company: company.id,
+      bootstrap: [{ office: daemon.office.keys.officeId, publicKey: daemon.office.keys.publicKey }],
+    });
+    await joined.ledger.ingest(await company.store.readOrdered(null, 10_000));
+    const [entry] = await joined.ledger.append({
+      type: EVENT_TYPES.officeAdvertised,
+      actor: 'system',
+      subject: laptop.officeId,
+      payload: { office: laptop.officeId, addresses: [], protocol: MESH_PROTOCOL },
+    });
+    if (!entry) throw new Error('nothing written');
+    await company.ledger.ingest([entry]);
+    const written = new Date(decodeHlc(entry.hlc).wall).toISOString();
+    expect(await view()).toMatchObject({ lastHeard: written, away: false });
+
+    // Its entries are still there when the company opens again, and show the same.
+    await stop(daemon);
+    daemon = await start();
+    expect(await view()).toMatchObject({ lastHeard: written, away: false });
+  });
+
   it('syncs a company with another office over sealed messages, and only with enrolled offices', async () => {
     const daemon = await start({ mesh: listening() });
     expect(daemon.meshUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
@@ -488,6 +533,7 @@ describe('the mesh', () => {
         slug: 'acme',
         ledger: joined.ledger,
         publicKeyFor: (office) => keysOf.get(office),
+        presence: new Presence(laptop.officeId),
       };
       const mesh = async () =>
         (await api<DataResponse<MeshView>>(daemon, '/v1/companies/acme/mesh')).body.data;
@@ -508,6 +554,25 @@ describe('the mesh', () => {
           ),
         { timeout: 10_000, interval: 50 },
       );
+
+      // The laptop heard from a server two hours ago, which the desk cannot reach; offices it does
+      // not know are not passed on.
+      const third = testOfficeKeys(3);
+      await company.ledger.append({
+        type: EVENT_TYPES.officeEnrolled,
+        actor: 'board',
+        subject: third.officeId,
+        payload: { office: third.officeId, publicKey: third.publicKey, name: 'Server' },
+      });
+      const twoHoursAgo = Date.now() - 2 * 3_600_000;
+      served.presence.merge(
+        [
+          { observer: laptop.officeId, subject: third.officeId, at: twoHoursAgo },
+          { observer: laptop.officeId, subject: testOfficeKeys(4).officeId, at: Date.now() },
+        ],
+        Date.now(),
+      );
+      const before = Date.now();
 
       // What the laptop records comes back with the next round, which `office sync` runs now.
       await joined.ledger.append({
@@ -548,6 +613,25 @@ describe('the mesh', () => {
       expect(laptopView(view)?.pushed).toBe((await company.store.count()) - 1);
       expect(company.lastSynced.get(laptop.officeId)).toBeGreaterThan(0);
       expect(company.runner.state.rejected).toEqual([]);
+
+      // Each heard from the other as they synced, and they exchanged what they heard.
+      expect(Date.parse(laptopView(view)?.lastHeard as string)).toBeGreaterThanOrEqual(before);
+      expect(laptopView(view)?.away).toBe(false);
+      expect(view.offices.find((o) => o.name === 'Server')).toMatchObject({
+        lastHeard: new Date(twoHoursAgo).toISOString(),
+        away: true,
+      });
+      expect(view.awayMinutes).toBe(60);
+      expect(view.offices.find((o) => o.self)).toMatchObject({ lastHeard: null, away: false });
+      expect(company.presence.observations().map((o) => o.subject)).not.toContain(
+        testOfficeKeys(4).officeId,
+      );
+      expect(served.presence.lastHeard(desk.officeId, Date.now())).toBeGreaterThanOrEqual(before);
+      expect(served.presence.observations()).toContainEqual({
+        observer: desk.officeId,
+        subject: laptop.officeId,
+        at: expect.any(Number),
+      });
 
       // An office that cannot be reached is tried again later, waiting longer each time.
       await new Promise<void>((resolve) => {
@@ -3861,7 +3945,8 @@ describe('company repo versioning', () => {
         `/v1/companies/acme/agents/${agent}/move`,
         { method: 'POST', body },
       );
-    // The laptop says what it can do in entries of its own, which reach this office.
+    // The laptop says what it can do in entries of its own, which reach this office and show it is
+    // there; until then nobody has heard from it.
     const joined = await openCompany({
       keys: laptop,
       store: new MemoryEventStore(),
@@ -3886,7 +3971,9 @@ describe('company repo versioning', () => {
     const unsaid = await move('software-engineer', { office: 'laptop' });
     expect(unsaid.status).toBe(409);
     expect(unsaid.body.error.message).toBe(
-      refusal('Laptop has not said which protocol it speaks; Laptop has not said what it can do'),
+      refusal(
+        'Laptop has not said which protocol it speaks; Laptop is away; Laptop has not said what it can do',
+      ),
     );
     const linux = { os: 'linux', arch: 'x64', providers: ['ollama'], tools: [], labels: {} };
     await advertise(linux);

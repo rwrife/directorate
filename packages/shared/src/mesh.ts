@@ -116,6 +116,7 @@ export const MESH_PATHS = {
   frontier: (company: string) => `/mesh/v1/companies/${company}/frontier`,
   read: (company: string) => `/mesh/v1/companies/${company}/read`,
   write: (company: string) => `/mesh/v1/companies/${company}/write`,
+  presence: (company: string) => `/mesh/v1/companies/${company}/presence`,
 } as const;
 
 /**
@@ -173,6 +174,26 @@ export const meshWriteResultSchema = z.strictObject({
     )
     .max(MESH_PAGE_MAX),
 });
+/** Pairs of offices in one presence exchange: every pair among 64 offices. */
+export const MESH_PRESENCE_MAX = 64 * 63;
+
+/**
+ * When offices last heard from each other, which offices exchange as they sync, both ways (ADR-0031).
+ */
+export const meshPresenceSchema = z.strictObject({
+  observations: z
+    .array(
+      z.strictObject({
+        observer: officeId,
+        subject: officeId,
+        /** Milliseconds since the epoch. */
+        at: count,
+      }),
+    )
+    .max(MESH_PRESENCE_MAX),
+});
+export type MeshPresence = z.infer<typeof meshPresenceSchema>;
+
 /** A refusal, sealed when the request opened and plain when it did not. */
 export const meshErrorSchema = z.strictObject({
   error: z.strictObject({ code: z.string().max(40), message: z.string().max(2000) }),
