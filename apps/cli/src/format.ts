@@ -3,6 +3,7 @@ import type {
   AgentSummary,
   AuditInfo,
   CancellationInfo,
+  CandidateInfo,
   ChannelInfo,
   CompanyDetail,
   CompanySummary,
@@ -13,6 +14,8 @@ import type {
   InitiativeTree,
   MessageInfo,
   OrgProblemInfo,
+  PageDetail,
+  PageSummary,
   SearchResults,
   TaskDetail,
   TaskSummary,
@@ -194,6 +197,55 @@ export function messageLines(
       return [`${head}  ${first}`, ...rest.map((line) => `${pad}${line}`)].join('\n').trimEnd();
     })
     .join('\n');
+}
+
+export function pageRows(pages: readonly PageSummary[]): string {
+  return table(
+    ['path', 'status', 'version', 'title'],
+    pages.map((p) => [
+      p.path,
+      `${p.status}${p.restricted ? ' (restricted)' : ''}`,
+      String(p.version),
+      p.title,
+    ]),
+  );
+}
+
+/** A page: its record, then its Markdown. */
+export function pageCard(page: PageDetail): string {
+  const lines = [
+    `${page.title} (${page.id})`,
+    fields([
+      ['path', page.path],
+      ['kind', page.kind],
+      ['status', `${page.status}${page.supersededBy ? ` by ${page.supersededBy}` : ''}`],
+      ['version', `${page.version} (revision ${page.revision})`],
+      ['department', page.department ?? '(none)'],
+      ['readers', page.acl ? page.acl.read.join(', ') : 'everyone'],
+      ['updated', `${minute(page.updatedAt)} by ${page.revisions.at(-1)?.by.name ?? '?'}`],
+      ['reviewed', minute(page.reviewedAt)],
+    ]),
+  ];
+  if (page.sources.length > 0) lines.push('', 'Sources', ...page.sources.map((s) => `  - ${s}`));
+  if (page.candidates.length > 0) {
+    lines.push('', 'Promoted candidates', ...page.candidates.map((c) => `  - ${c}`));
+  }
+  lines.push('', page.body);
+  return lines.join('\n');
+}
+
+export function candidateRows(candidates: readonly CandidateInfo[]): string {
+  return table(
+    ['id', 'source', 'status', 'by', 'page', 'title'],
+    candidates.map((c) => [
+      c.id,
+      c.source,
+      c.status,
+      c.proposedBy.name,
+      c.page ?? '(new)',
+      c.title,
+    ]),
+  );
 }
 
 /** Search results, best first: title, then source, ref and score, then the snippet. */

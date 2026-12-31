@@ -1,10 +1,13 @@
-import { mkdir } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { type ParseArgsConfig, parseArgs } from 'node:util';
 import {
   AUTONOMY_LEVELS,
   type Autonomy,
   type EventRecord,
+  PAGE_KINDS,
+  PAGE_STATUSES,
+  type PageKind,
   SEARCH_RESULTS_DEFAULT,
   SEARCH_RESULTS_MAX,
   WORK_PRIORITIES,
@@ -21,6 +24,7 @@ import {
 import {
   agentCard,
   agentRows,
+  candidateRows,
   channelRows,
   companyCard,
   companyRows,
@@ -32,6 +36,8 @@ import {
   MESSAGE_ID_PREFIX,
   messageLines,
   orgProblems,
+  pageCard,
+  pageRows,
   searchLines,
   table,
   taskCard,
@@ -537,6 +543,164 @@ const COMMANDS: readonly Command[] = [
     },
   },
   {
+    name: ['wiki', 'list'],
+    args: ['<slug>'],
+    summary: "List a company's wiki pages",
+    options: { status: { type: 'string' } },
+    optionHelp: [
+      ['--status <status>', `current (the default), all, or one of: ${PAGE_STATUSES.join(', ')}`],
+    ],
+    run: async (ctx) => {
+      const status = ctx.values.status as string | undefined;
+      const { client } = await discover(ctx.home);
+      const pages = await client.pages(ctx.args[0] as string, status ? { status } : {});
+      if (ctx.json) ctx.print(pages);
+      else if (pages.length === 0)
+        ctx.out(
+          'No pages yet. Write one with: directorate wiki write <slug> <title> --kind <kind> --file <path>',
+        );
+      else ctx.out(pageRows(pages));
+      return 0;
+    },
+  },
+  {
+    name: ['wiki', 'show'],
+    args: ['<slug>', '<page>'],
+    summary: 'Show a wiki page by id, id prefix or path',
+    run: async (ctx) => {
+      const [slug, ref] = ctx.args as [string, string];
+      const { client } = await discover(ctx.home);
+      const page = await client.page(slug, ref);
+      if (ctx.json) ctx.print(page);
+      else ctx.out(pageCard(page));
+      return 0;
+    },
+  },
+  {
+    name: ['wiki', 'write'],
+    args: ['<slug>', '<title>'],
+    summary: 'Publish a new wiki page as the Board',
+    options: {
+      kind: { type: 'string' },
+      file: { type: 'string' },
+      body: { type: 'string' },
+      department: { type: 'string' },
+      reader: { type: 'string', multiple: true },
+      source: { type: 'string', multiple: true },
+    },
+    optionHelp: [
+      ['--kind <kind>', `${PAGE_KINDS.join(', ')} (required)`],
+      ['--file <path>', 'Read the Markdown body from a file'],
+      ['--body <text>', 'Or give the body inline'],
+      ['--department <id>', 'The department it belongs to'],
+      ['--reader <who>', 'Only @handle, #department or directors may read it; repeat for more'],
+      ['--source <ref>', 'A page, question, work item or message it draws on; repeat for more'],
+    ],
+    run: async (ctx) => {
+      const [slug, title] = ctx.args as [string, string];
+      const kind = ctx.values.kind as string | undefined;
+      if (!kind || !(PAGE_KINDS as readonly string[]).includes(kind)) {
+        throw new UsageError(`--kind must be one of: ${PAGE_KINDS.join(', ')}`);
+      }
+      const body = (await pageBody(ctx)) ?? '';
+      if (!body) throw new UsageError('Give the page body with --file <path> or --body <text>');
+      const department = ctx.values.department as string | undefined;
+      const readers = (ctx.values as Record<string, unknown>).reader as string[] | undefined;
+      const sources = (ctx.values as Record<string, unknown>).source as string[] | undefined;
+      const { client } = await discover(ctx.home);
+      const { data } = await client.createPage(slug, {
+        title,
+        kind: kind as PageKind,
+        body,
+        ...(department ? { department } : {}),
+        ...(readers ? { acl: { read: readers } } : {}),
+        ...(sources ? { sources } : {}),
+      });
+      if (ctx.json) ctx.print(data);
+      else ctx.out(`Published ${data.path} (${data.id})`);
+      return 0;
+    },
+  },
+  {
+    name: ['wiki', 'edit'],
+    args: ['<slug>', '<page>'],
+    summary: 'Write a new revision of a wiki page as the Board',
+    options: {
+      file: { type: 'string' },
+      body: { type: 'string' },
+      title: { type: 'string' },
+      department: { type: 'string' },
+      reader: { type: 'string', multiple: true },
+      public: { type: 'boolean' },
+      source: { type: 'string', multiple: true },
+    },
+    optionHelp: [
+      ['--file <path>', 'Read the new body from a file'],
+      ['--body <text>', 'Or give it inline'],
+      ['--title <title>', 'A new title'],
+      ['--department <id>', 'Move it to a department, or "none"'],
+      ['--reader <who>', 'Replace who may read it; repeat for more'],
+      ['--public', 'Open it to the whole company'],
+      ['--source <ref>', 'A page, question, work item or message it draws on; repeat for more'],
+    ],
+    run: async (ctx) => {
+      const [slug, ref] = ctx.args as [string, string];
+      const values = ctx.values as Record<string, unknown>;
+      const readers = values.reader as string[] | undefined;
+      const sources = values.source as string[] | undefined;
+      const department = values.department as string | undefined;
+      const title = values.title as string | undefined;
+      if (readers && values.public === true) {
+        throw new UsageError('Give --reader or --public, not both');
+      }
+      const body = await pageBody(ctx);
+      const { client } = await discover(ctx.home);
+      // Name the revision just read, so a change made meanwhile is not overwritten.
+      const page = await client.page(slug, ref);
+      const { data } = await client.revisePage(slug, page.id, {
+        base: page.revision,
+        ...(body === undefined ? {} : { body }),
+        ...(title ? { title } : {}),
+        ...(department ? { department: department === 'none' ? null : department } : {}),
+        ...(readers ? { acl: { read: readers } } : values.public === true ? { acl: null } : {}),
+        ...(sources ? { sources } : {}),
+      });
+      if (ctx.json) ctx.print(data);
+      else ctx.out(`Updated ${data.path} to version ${data.version}`);
+      return 0;
+    },
+  },
+  {
+    name: ['wiki', 'archive'],
+    args: ['<slug>', '<page>', '<reason>'],
+    summary: 'Archive a wiki page: it leaves search and the wiki folder but stays in the history',
+    run: async (ctx) => {
+      const [slug, ref, reason] = ctx.args as [string, string, string];
+      const { client } = await discover(ctx.home);
+      const { data } = await client.archivePage(slug, ref, { reason });
+      if (ctx.json) ctx.print(data);
+      else ctx.out(`Archived ${data.path}`);
+      return 0;
+    },
+  },
+  {
+    name: ['wiki', 'candidates'],
+    args: ['<slug>'],
+    summary: 'List knowledge candidates: proposed pages and answered questions',
+    options: { status: { type: 'string' } },
+    optionHelp: [['--status <status>', 'pending (the default), promoted, rejected or all']],
+    run: async (ctx) => {
+      const status = ctx.values.status as string | undefined;
+      const { client } = await discover(ctx.home);
+      const candidates = await client.candidates(ctx.args[0] as string, status ? { status } : {});
+      if (ctx.json) ctx.print(candidates);
+      else if (candidates.length === 0)
+        ctx.out(status && status !== 'pending' ? 'No candidates' : 'No pending candidates');
+      else ctx.out(candidateRows(candidates));
+      return 0;
+    },
+  },
+  {
     name: ['search'],
     args: ['<slug>', '<query>'],
     summary: "Search a company's wiki, answered questions, work and recent messages",
@@ -861,6 +1025,16 @@ async function waitFor<T>(
     if (Date.now() >= deadline) return undefined;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
+}
+
+/** A page body from `--file` or `--body`, if either was given. */
+async function pageBody(ctx: Context): Promise<string | undefined> {
+  const body = ctx.values.body as string | undefined;
+  const file = ctx.values.file as string | undefined;
+  if (body !== undefined && file !== undefined) {
+    throw new UsageError('Give --body or --file, not both');
+  }
+  return file === undefined ? body : readFile(file, 'utf8');
 }
 
 function integerOption(

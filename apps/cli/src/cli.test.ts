@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type RunningDaemon, silentLogger, startDaemon } from '@directorate/daemon';
@@ -545,6 +545,82 @@ describe('work commands', () => {
     const card = (await cli(['task', 'show', 'acme', task])).stdout;
     expect(card).toMatch(/^Cancelled by board .+: Not needed\.$/m);
     expect((await cli(['goal', 'list', 'acme'])).stdout).toMatch(/\s+cancelled\s+/);
+  });
+});
+
+describe('wiki commands', () => {
+  beforeEach(async () => {
+    await startInProcess();
+    await cli(['company', 'create', 'Acme']);
+  });
+
+  it('writes, shows, edits, lists and archives pages', async () => {
+    const file = join(home, 'schedule.md');
+    await writeFile(file, '# Release schedule\n\nWe release on Fridays.\n');
+    const written = await cli([
+      'wiki',
+      'write',
+      'acme',
+      'Release schedule',
+      '--kind',
+      'faq',
+      '--file',
+      file,
+    ]);
+    expect(written).toMatchObject({ code: 0, stderr: '' });
+    expect(written.stdout).toMatch(/^Published wiki\/faq\/release-schedule\.md \(pag_\w+\)\n$/);
+
+    const shown = await cli(['wiki', 'show', 'acme', 'wiki/faq/release-schedule.md']);
+    expect(shown.stdout).toMatch(/^Release schedule \(pag_\w+\)\n/);
+    expect(shown.stdout).toMatch(/^ {2}readers\s+everyone$/m);
+    expect(shown.stdout).toMatch(/^ {2}updated\s+\S+ \S+ by board$/m);
+    expect(shown.stdout).toContain('\n\n# Release schedule\n\nWe release on Fridays.');
+
+    const edited = await cli([
+      'wiki',
+      'edit',
+      'acme',
+      'wiki/faq/release-schedule.md',
+      '--body',
+      'Fridays at noon.',
+      '--reader',
+      '#engineering',
+    ]);
+    expect(edited.stdout).toBe('Updated wiki/faq/release-schedule.md to version 2\n');
+    const page = JSON.parse(
+      (await cli(['wiki', 'show', 'acme', 'wiki/faq/release-schedule.md', '--json'])).stdout,
+    ) as { acl: unknown; body: string; id: string };
+    expect(page).toMatchObject({ acl: { read: ['#engineering'] }, body: 'Fridays at noon.' });
+    await cli(['wiki', 'edit', 'acme', page.id, '--public']);
+
+    const listed = await cli(['wiki', 'list', 'acme']);
+    expect(listed.stdout.split('\n')[0]).toMatch(/^PATH\s+STATUS\s+VERSION\s+TITLE$/);
+    expect(listed.stdout).toMatch(
+      /^wiki\/faq\/release-schedule\.md\s+published\s+3\s+Release schedule$/m,
+    );
+    expect((await cli(['wiki', 'candidates', 'acme'])).stdout).toBe('No pending candidates\n');
+
+    expect((await cli(['wiki', 'archive', 'acme', page.id, 'Out of date.'])).stdout).toBe(
+      'Archived wiki/faq/release-schedule.md\n',
+    );
+    expect((await cli(['wiki', 'list', 'acme'])).stdout).toMatch(/^No pages yet/);
+    expect((await cli(['wiki', 'list', 'acme', '--status', 'all'])).stdout).toMatch(/archived/);
+  });
+
+  it('reports bad options and refused changes', async () => {
+    const write = (...args: string[]) => cli(['wiki', 'write', 'acme', 'Title', ...args]);
+    expect((await write('--body', 'x')).code).toBe(2);
+    expect((await write('--kind', 'faq')).code).toBe(2);
+    expect((await write('--kind', 'faq', '--body', 'x', '--file', 'y')).code).toBe(2);
+    expect(await write('--kind', 'faq', '--body', 'x', '--department', 'sales')).toMatchObject({
+      code: 1,
+      stderr: 'error: There is no department "sales"\n',
+    });
+    await write('--kind', 'faq', '--body', 'x');
+    const ref = 'wiki/faq/title.md';
+    expect((await cli(['wiki', 'edit', 'acme', ref, '--reader', '@ceo', '--public'])).code).toBe(2);
+    expect((await cli(['wiki', 'edit', 'acme', ref])).stderr).toBe('error: Nothing to change\n');
+    expect((await cli(['wiki', 'show', 'acme', 'wiki/faq/none.md'])).code).toBe(1);
   });
 });
 

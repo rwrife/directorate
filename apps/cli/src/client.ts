@@ -4,12 +4,15 @@ import {
   type AgentsPage,
   API_PREFIX,
   type ApiErrorBody,
+  type ArchivePageRequest,
   type CancelResult,
   type CancelWorkRequest,
+  type CandidateInfo,
   type ChannelInfo,
   type CompanyDetail,
   type CompanySummary,
   type CreateCompanyRequest,
+  type CreatePageRequest,
   type DataResponse,
   type EventsPage,
   type GoalDetail,
@@ -20,7 +23,10 @@ import {
   type MessagesPage,
   type MutationResponse,
   type OfficeInfo,
+  type PageDetail,
+  type PageSummary,
   type PostMessageRequest,
+  type RevisePageRequest,
   type SearchResults,
   type SetGoalRequest,
   type ShutdownResponse,
@@ -261,6 +267,68 @@ export class DaemonClient {
       await this.#request<DataResponse<TaskDetail>>(
         'GET',
         `/companies/${enc(slug)}/tasks/${enc(ref)}`,
+      )
+    ).data;
+  }
+
+  /** Wiki pages; archived ones only with `status` `all` or `archived`. */
+  async pages(slug: string, filter: { status?: string } = {}): Promise<PageSummary[]> {
+    const suffix = filter.status ? `?${new URLSearchParams({ status: filter.status })}` : '';
+    return (
+      await this.#request<DataResponse<PageSummary[]>>(
+        'GET',
+        `/companies/${enc(slug)}/wiki${suffix}`,
+      )
+    ).data;
+  }
+
+  /** A page by id, unique id prefix or path. */
+  async page(slug: string, ref: string): Promise<PageDetail> {
+    return (
+      await this.#request<DataResponse<PageDetail>>(
+        'GET',
+        `/companies/${enc(slug)}/wiki/${enc(ref)}`,
+      )
+    ).data;
+  }
+
+  createPage(slug: string, request: CreatePageRequest): Promise<MutationResponse<PageDetail>> {
+    return this.#request('POST', `/companies/${enc(slug)}/wiki`, request, randomUUID());
+  }
+
+  revisePage(
+    slug: string,
+    ref: string,
+    request: RevisePageRequest,
+  ): Promise<MutationResponse<PageDetail>> {
+    return this.#request(
+      'PATCH',
+      `/companies/${enc(slug)}/wiki/${enc(ref)}`,
+      request,
+      randomUUID(),
+    );
+  }
+
+  archivePage(
+    slug: string,
+    ref: string,
+    request: ArchivePageRequest,
+  ): Promise<MutationResponse<PageDetail>> {
+    return this.#request(
+      'POST',
+      `/companies/${enc(slug)}/wiki/${enc(ref)}/archive`,
+      request,
+      randomUUID(),
+    );
+  }
+
+  /** Knowledge candidates; pending ones unless `status` says otherwise. */
+  async candidates(slug: string, filter: { status?: string } = {}): Promise<CandidateInfo[]> {
+    const suffix = filter.status ? `?${new URLSearchParams({ status: filter.status })}` : '';
+    return (
+      await this.#request<DataResponse<CandidateInfo[]>>(
+        'GET',
+        `/companies/${enc(slug)}/knowledge/candidates${suffix}`,
       )
     ).data;
   }

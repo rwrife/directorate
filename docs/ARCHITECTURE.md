@@ -226,6 +226,7 @@ The first build follows [ADR-0026](adr/0026-knowledge-wiki-search-questions-and-
 
 **Built so far** (Phase 4, `packages/core` and `packages/storage-sqlite`):
 - **Knowledge records.** The company model tracks pages with their revisions, audiences and provenance; candidates; questions with their routes and escalations; and the curator's queue.
+- **The Board's wiki.** `directorate wiki list|show|write|edit|archive|candidates` and `/v1/companies/:slug/wiki` let the Board publish pages, revise them (naming the revision it read, so concurrent changes are refused rather than overwritten), archive them and see the candidates waiting for the curator.
 - **Board search.** `directorate search` and `GET /v1/companies/:slug/knowledge/search` (with `as` to see what one agent may see) cover page sections, answered questions, work and the last 90 days of messages.
   - Results are filtered to what the viewer may see, then ranked with BM25 over that visible set and weighted by source.
   - The index is an in-memory FTS5 table that the daemon fills when a company opens and updates as the model changes.
