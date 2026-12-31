@@ -4,6 +4,7 @@ import {
   foundTestCompany,
   miniTemplateFiles,
   seededIds,
+  seedWork,
   type TestCompany,
   withTools,
 } from '@directorate/core/testing';
@@ -133,7 +134,11 @@ async function entries(test: TestCompany, type: string) {
 async function wokeFor(test: TestCompany, agent: string) {
   return (await entries(test, EVENT_TYPES.agentWoke))
     .filter((e) => e.actor === agent)
-    .map((e) => (e.payload as { trigger: { kind: string; message: string | null } }).trigger);
+    .map(
+      (e) =>
+        (e.payload as { trigger: { kind: string; message: string | null; entry?: string } })
+          .trigger,
+    );
 }
 
 describe('the scheduler', () => {
@@ -342,5 +347,61 @@ describe('the scheduler', () => {
       ]),
     );
     expect(messages.every((m) => m.mentions.length === 0 || m.author === 'board')).toBe(true);
+  });
+
+  it('wakes each agent for the work that needs it', async () => {
+    const { test, ids, provider, scheduler } = await setup();
+    await scheduler.start();
+    const { goal, initiative, task } = await seedWork(test);
+    await scheduler.idle();
+
+    const { work } = await test.model();
+    const entry = (id: string) =>
+      work.goals[id]?.entry ?? work.initiatives[id]?.entry ?? work.tasks[id]?.entry;
+    expect(await wokeFor(test, ids.ceo)).toEqual([
+      { kind: 'work', message: null, entry: entry(goal) },
+    ]);
+    expect(await wokeFor(test, ids.head)).toEqual([
+      { kind: 'work', message: null, entry: entry(initiative) },
+    ]);
+    expect(await wokeFor(test, ids.dev)).toEqual([
+      { kind: 'work', message: null, entry: entry(task) },
+    ]);
+    expect(work.notices).toEqual({});
+    expect(provider.requests.map((r) => r.messages[1]?.content.split(':')[0])).toEqual(
+      Array(3).fill('You were woken because there is work for you'),
+    );
+  });
+
+  it('wakes agents for work left from before a restart, after their messages', async () => {
+    const { test, ids, scheduler } = await setup();
+    await seedWork(test);
+    const dm = await boardPost(test, '@dev', 'Any questions about the task?');
+    await scheduler.start();
+    await scheduler.idle();
+
+    expect((await wokeFor(test, ids.head)).map((t) => t.kind)).toEqual(['work']);
+    // The message woke dev, and that wake showed its task too.
+    expect(await wokeFor(test, ids.dev)).toEqual([{ kind: 'message', message: dm.id }]);
+    expect((await test.model()).work.notices).toEqual({});
+  });
+
+  it('drops work wakes over the hourly rate limit', async () => {
+    const { test, ids, scheduler } = await setup({ limits: { maxWakesPerHour: 1 } });
+    await scheduler.start();
+    await boardPost(test, '@dev', 'Morning.');
+    await scheduler.idle();
+    const { task } = await seedWork(test);
+    await scheduler.idle();
+
+    const model = await test.model();
+    const entry = model.work.tasks[task]?.entry;
+    const dropped = await entries(test, EVENT_TYPES.triggerDropped);
+    expect(dropped.map((e) => [e.causationId, e.payload])).toEqual([
+      [entry, { agent: ids.dev, trigger: { kind: 'work', entry }, reason: 'rate_limit' }],
+    ]);
+    // The notice waits for dev's next wake.
+    expect(model.work.notices[ids.dev]?.map((n) => n.reason)).toEqual(['task_assigned']);
+    expect(await scheduler.wake(ids.dev)).toMatchObject({ status: 'slept', work: [entry] });
   });
 });

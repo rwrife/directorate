@@ -2,6 +2,7 @@ import {
   ACCEPTANCE_GATE,
   type Actor,
   type AuditVerdict,
+  agentSleptPayloadSchema,
   type EscalationReason,
   EVENT_TYPES,
   type EventDraft,
@@ -158,13 +159,41 @@ export interface TaskRecord extends WorkItem {
   readonly escalations: readonly EscalationRecord[];
 }
 
+/** Why an agent is told about a work entry: what it is expected to do next. */
+export type WorkNoticeReason =
+  | 'goal_set'
+  | 'goal_audit'
+  | 'goal_gaps'
+  | 'goal_rejected'
+  | 'initiative_created'
+  | 'initiative_gaps'
+  | 'initiative_audit'
+  | 'task_assigned'
+  | 'changes_requested'
+  | 'review_requested'
+  | 'task_stalled'
+  | 'task_escalated';
+
+/** A work entry that needs an agent's attention and wakes it (ADR-0025). */
+export interface WorkNotice {
+  readonly entry: string;
+  /** The goal, initiative or task it concerns. */
+  readonly item: string;
+  readonly reason: WorkNoticeReason;
+  /** Who wrote the entry. */
+  readonly by: Actor;
+  readonly at: number;
+}
+
 export interface WorkState {
   readonly goals: Readonly<Record<string, GoalRecord>>;
   readonly initiatives: Readonly<Record<string, InitiativeRecord>>;
   readonly tasks: Readonly<Record<string, TaskRecord>>;
+  /** Notices each agent has not seen yet, oldest first. A wake that shows them clears them. */
+  readonly notices: Readonly<Record<string, readonly WorkNotice[]>>;
 }
 
-export const emptyWork = (): WorkState => ({ goals: {}, initiatives: {}, tasks: {} });
+export const emptyWork = (): WorkState => ({ goals: {}, initiatives: {}, tasks: {}, notices: {} });
 
 export type WorkResult = WorkState | { readonly reject: string };
 
@@ -288,16 +317,73 @@ export function applyWorkEvent(state: WorkState, org: OrgState, event: SignedEve
     case EVENT_TYPES.workAudited:
       return audit(state, org, event);
     case EVENT_TYPES.goalSignedOff:
-      return signOff(state, event);
+      return signOff(state, org, event);
     case EVENT_TYPES.workCancelled:
       return cancel(state, org, event);
     case EVENT_TYPES.taskStalled:
       return stall(state, org, event);
     case EVENT_TYPES.taskEscalated:
       return escalate(state, org, event);
+    case EVENT_TYPES.agentSlept: {
+      // Already checked by the wake reducer.
+      const slept = parsePayload(agentSleptPayloadSchema, event.payload);
+      return slept.ok ? clearNotices(state, event.actor, slept.value.work ?? []) : state;
+    }
     default:
       return state;
   }
+}
+
+/** Tells an agent about this entry, unless it wrote it or is not an agent. */
+function notify(
+  state: WorkState,
+  org: OrgState,
+  event: SignedEvent,
+  agent: string | null | undefined,
+  item: string,
+  reason: WorkNoticeReason,
+): WorkState {
+  if (!agent || agent === event.actor || !org.agents[agent]) return state;
+  const notices = state.notices[agent] ?? [];
+  if (notices.some((n) => n.entry === event.id && n.item === item)) return state;
+  const notice: WorkNotice = { entry: event.id, item, reason, by: event.actor, at: event.ts };
+  return { ...state, notices: { ...state.notices, [agent]: [...notices, notice] } };
+}
+
+/** Clears notices an agent has seen. Unknown ids are ignored. */
+export function clearNotices(
+  state: WorkState,
+  agent: string,
+  entries: readonly string[],
+): WorkState {
+  const notices = state.notices[agent];
+  if (!notices || entries.length === 0) return state;
+  const seen = new Set(entries);
+  const left = notices.filter((n) => !seen.has(n.entry));
+  if (left.length === notices.length) return state;
+  const { [agent]: _cleared, ...others } = state.notices;
+  return { ...state, notices: left.length > 0 ? { ...others, [agent]: left } : others };
+}
+
+/**
+ * Drops notices about items no one needs to act on any more: all of them, or only those for the
+ * given reasons.
+ */
+function forget(
+  state: WorkState,
+  items: readonly string[],
+  reasons?: readonly WorkNoticeReason[],
+): WorkState {
+  if (items.length === 0) return state;
+  const done = new Set(items);
+  let notices = state.notices;
+  for (const [agent, list] of Object.entries(state.notices)) {
+    const left = list.filter((n) => !done.has(n.item) || (reasons && !reasons.includes(n.reason)));
+    if (left.length === list.length) continue;
+    const { [agent]: _forgotten, ...others } = notices;
+    notices = left.length > 0 ? { ...others, [agent]: left } : others;
+  }
+  return notices === state.notices ? state : { ...state, notices };
 }
 
 /**
@@ -346,7 +432,14 @@ function setGoal(state: WorkState, org: OrgState, event: SignedEvent): WorkResul
     createdAt: event.ts,
     updatedAt: event.ts,
   };
-  return { ...state, goals: { ...state.goals, [goal.id]: goal } };
+  return notify(
+    { ...state, goals: { ...state.goals, [goal.id]: goal } },
+    org,
+    event,
+    goal.owner,
+    goal.id,
+    'goal_set',
+  );
 }
 
 function createInitiative(state: WorkState, org: OrgState, event: SignedEvent): WorkResult {
@@ -381,7 +474,7 @@ function createInitiative(state: WorkState, org: OrgState, event: SignedEvent): 
     createdAt: event.ts,
     updatedAt: event.ts,
   };
-  return {
+  const after: WorkState = {
     ...state,
     goals: {
       ...state.goals,
@@ -394,6 +487,7 @@ function createInitiative(state: WorkState, org: OrgState, event: SignedEvent): 
     },
     initiatives: { ...state.initiatives, [initiative.id]: initiative },
   };
+  return notify(after, org, event, initiative.owner, initiative.id, 'initiative_created');
 }
 
 /** Who may create tasks under an initiative, besides the Board. */
@@ -450,7 +544,7 @@ function createTask(state: WorkState, org: OrgState, event: SignedEvent): WorkRe
     createdAt: event.ts,
     updatedAt: event.ts,
   };
-  return {
+  const after: WorkState = {
     ...state,
     initiatives: {
       ...state.initiatives,
@@ -463,6 +557,7 @@ function createTask(state: WorkState, org: OrgState, event: SignedEvent): WorkRe
     },
     tasks: { ...state.tasks, [task.id]: task },
   };
+  return notify(after, org, event, task.assignee, task.id, 'task_assigned');
 }
 
 /** Records that someone worked on a task, which clears any stall. */
@@ -523,12 +618,18 @@ function submitTask(state: WorkState, org: OrgState, event: SignedEvent): WorkRe
     result: p.result,
     at: event.ts,
   };
-  return putTask(state, {
+  const submitted: TaskRecord = {
     ...worked(task, event.ts),
     status: 'in_review',
     round: p.round,
     submissions: [...task.submissions, submission],
-  });
+  };
+  let after = putTask(state, submitted);
+  for (const gate of requiredGates(submitted)) {
+    const reviewer = reviewerOf(org, after, submitted, gate);
+    after = notify(after, org, event, reviewer, task.id, 'review_requested');
+  }
+  return after;
 }
 
 function review(state: WorkState, org: OrgState, event: SignedEvent): WorkResult {
@@ -586,28 +687,50 @@ function review(state: WorkState, org: OrgState, event: SignedEvent): WorkResult
     }
   }
   const after = putTask(state, next);
-  return next.status === 'done' ? settleInitiative(after, task.initiative, event.ts) : after;
+  if (next.status === 'done') {
+    return settleInitiative(forget(after, [task.id]), org, event, task.initiative);
+  }
+  if (task.status !== 'in_review' || next.status !== 'in_progress') return after;
+  // The round failed: the other gates need not review it.
+  const failed = forget(after, [task.id], ['review_requested']);
+  return notify(failed, org, event, task.assignee, task.id, 'changes_requested');
 }
 
 /** Moves an active initiative to auditing once all its tasks are finished and one is done. */
-function settleInitiative(state: WorkState, id: string, at: number): WorkState {
+function settleInitiative(
+  state: WorkState,
+  org: OrgState,
+  event: SignedEvent,
+  id: string,
+): WorkState {
   const initiative = state.initiatives[id];
   if (initiative?.status !== 'active') return state;
   const tasks = initiative.tasks.map((t) => state.tasks[t]);
   if (tasks.some((t) => !t || isOpenTask(t)) || !tasks.some((t) => t?.status === 'done')) {
     return state;
   }
-  return {
+  const after: WorkState = {
     ...state,
     initiatives: {
       ...state.initiatives,
-      [id]: { ...initiative, status: 'auditing', updatedAt: at },
+      [id]: { ...initiative, status: 'auditing', updatedAt: event.ts },
     },
   };
+  return notify(after, org, event, auditorOf(org, after, id), id, 'initiative_audit');
+}
+
+/** Whether a goal, initiative or task still needs anyone to act on it. */
+export function isOpenItem(state: WorkState, id: string): boolean {
+  const goal = state.goals[id];
+  if (goal) return isOpenGoal(goal);
+  const initiative = state.initiatives[id];
+  if (initiative) return isOpenInitiative(initiative);
+  const task = state.tasks[id];
+  return task ? isOpenTask(task) : false;
 }
 
 /** Moves an active goal to auditing once all its initiatives are finished and one is closed. */
-function settleGoal(state: WorkState, id: string, at: number): WorkState {
+function settleGoal(state: WorkState, org: OrgState, event: SignedEvent, id: string): WorkState {
   const goal = state.goals[id];
   if (goal?.status !== 'active') return state;
   const initiatives = goal.initiatives.map((i) => state.initiatives[i]);
@@ -617,10 +740,11 @@ function settleGoal(state: WorkState, id: string, at: number): WorkState {
   ) {
     return state;
   }
-  return {
+  const after: WorkState = {
     ...state,
-    goals: { ...state.goals, [id]: { ...goal, status: 'auditing', updatedAt: at } },
+    goals: { ...state.goals, [id]: { ...goal, status: 'auditing', updatedAt: event.ts } },
   };
+  return notify(after, org, event, auditorOf(org, after, id), id, 'goal_audit');
 }
 
 function audit(state: WorkState, org: OrgState, event: SignedEvent): WorkResult {
@@ -645,11 +769,13 @@ function audit(state: WorkState, org: OrgState, event: SignedEvent): WorkResult 
     notes: p.notes,
     at: event.ts,
   };
-  const initiative = state.initiatives[p.item];
+  // Whoever audited, the audit is done.
+  const audited = forget(state, [p.item], ['initiative_audit', 'goal_audit']);
+  const initiative = audited.initiatives[p.item];
   if (initiative) {
     const status = p.verdict === 'passed' ? 'closed' : 'active';
     const after: WorkState = {
-      ...state,
+      ...audited,
       initiatives: {
         ...state.initiatives,
         [initiative.id]: {
@@ -660,21 +786,31 @@ function audit(state: WorkState, org: OrgState, event: SignedEvent): WorkResult 
         },
       },
     };
-    return status === 'closed' ? settleGoal(after, initiative.goal, event.ts) : after;
+    return status === 'closed'
+      ? settleGoal(forget(after, [initiative.id]), org, event, initiative.goal)
+      : notify(after, org, event, initiative.owner, initiative.id, 'initiative_gaps');
   }
-  const goal = state.goals[p.item] as GoalRecord;
+  const goal = audited.goals[p.item] as GoalRecord;
   const status: GoalStatus =
     p.verdict === 'gaps' ? 'active' : goal.signOffRequired ? 'awaiting_sign_off' : 'closed';
-  return {
-    ...state,
+  const after: WorkState = {
+    ...audited,
     goals: {
       ...state.goals,
       [goal.id]: { ...goal, status, audits: [...goal.audits, record], updatedAt: event.ts },
     },
   };
+  if (status === 'active')
+    return notify(after, org, event, goalOwner(org, goal), goal.id, 'goal_gaps');
+  return status === 'closed' ? forget(after, [goal.id]) : after;
 }
 
-function signOff(state: WorkState, event: SignedEvent): WorkResult {
+/** Who plans a goal: its owner, or the CEO if it had none. */
+function goalOwner(org: OrgState, goal: GoalRecord): string | null {
+  return goal.owner ?? ceoOf(org);
+}
+
+function signOff(state: WorkState, org: OrgState, event: SignedEvent): WorkResult {
   const parsed = parsePayload(goalSignedOffPayloadSchema, event.payload);
   if (!parsed.ok) return { reject: parsed.reason };
   const p = parsed.value;
@@ -690,7 +826,7 @@ function signOff(state: WorkState, event: SignedEvent): WorkResult {
     note: p.note,
     at: event.ts,
   };
-  return {
+  const after: WorkState = {
     ...state,
     goals: {
       ...state.goals,
@@ -702,6 +838,9 @@ function signOff(state: WorkState, event: SignedEvent): WorkResult {
       },
     },
   };
+  return p.approved
+    ? forget(after, [goal.id])
+    : notify(after, org, event, goalOwner(org, goal), goal.id, 'goal_rejected');
 }
 
 function cancel(state: WorkState, org: OrgState, event: SignedEvent): WorkResult {
@@ -725,13 +864,14 @@ function cancel(state: WorkState, org: OrgState, event: SignedEvent): WorkResult
     if (!isOpenGoal(goal)) return { reject: `The goal is ${goal.status}` };
     let next = state;
     for (const id of goal.initiatives) next = cancelInitiative(next, id, cancellation);
-    return {
+    next = {
       ...next,
       goals: {
         ...next.goals,
         [goal.id]: { ...goal, status: 'cancelled', cancellation, updatedAt: event.ts },
       },
     };
+    return forget(next, cancelledBy(next, event.id));
   }
   if (kind === 'initiative') {
     const initiative = state.initiatives[p.item];
@@ -740,11 +880,8 @@ function cancel(state: WorkState, org: OrgState, event: SignedEvent): WorkResult
       return { reject: 'Only the CEO or the Board cancels initiatives' };
     }
     if (!isOpenInitiative(initiative)) return { reject: `The initiative is ${initiative.status}` };
-    return settleGoal(
-      cancelInitiative(state, initiative.id, cancellation),
-      initiative.goal,
-      event.ts,
-    );
+    const next = cancelInitiative(state, initiative.id, cancellation);
+    return settleGoal(forget(next, cancelledBy(next, event.id)), org, event, initiative.goal);
   }
   const task = state.tasks[p.item];
   if (!task) return { reject: `There is no task ${p.item}` };
@@ -753,7 +890,19 @@ function cancel(state: WorkState, org: OrgState, event: SignedEvent): WorkResult
     return { reject: "Only the initiative's owner, the CEO or the Board cancels its tasks" };
   }
   if (!isOpenTask(task)) return { reject: `The task is ${task.status}` };
-  return settleInitiative(cancelTask(state, task.id, cancellation), task.initiative, event.ts);
+  const next = forget(cancelTask(state, task.id, cancellation), [task.id]);
+  return settleInitiative(next, org, event, task.initiative);
+}
+
+/** The items a cancellation entry cancelled. */
+function cancelledBy(state: WorkState, entry: string): string[] {
+  return [
+    ...Object.values(state.goals),
+    ...Object.values(state.initiatives),
+    ...Object.values(state.tasks),
+  ]
+    .filter((item) => item.cancellation?.entry === entry)
+    .map((item) => item.id);
 }
 
 function cancelTask(state: WorkState, id: string, cancellation: Cancellation): WorkState {
@@ -813,7 +962,8 @@ function stall(state: WorkState, org: OrgState, event: SignedEvent): WorkResult 
     activity: task.activity,
     at: event.ts,
   };
-  return putTask(state, { ...task, stalls: [...task.stalls, record], updatedAt: event.ts });
+  const after = putTask(state, { ...task, stalls: [...task.stalls, record], updatedAt: event.ts });
+  return notify(after, org, event, task.assignee, task.id, 'task_stalled');
 }
 
 function escalate(state: WorkState, org: OrgState, event: SignedEvent): WorkResult {
@@ -851,9 +1001,10 @@ function escalate(state: WorkState, org: OrgState, event: SignedEvent): WorkResu
     activity: task.activity,
     at: event.ts,
   };
-  return putTask(state, {
+  const after = putTask(state, {
     ...task,
     escalations: [...task.escalations, record],
     updatedAt: event.ts,
   });
+  return notify(after, org, event, p.to, task.id, 'task_escalated');
 }

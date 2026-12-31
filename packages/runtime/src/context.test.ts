@@ -1,5 +1,10 @@
 import { buildOrgIndex, draftMessage, inboxOf, type MessageRecord } from '@directorate/core';
-import { foundTestCompany, miniTemplateFiles, type TestCompany } from '@directorate/core/testing';
+import {
+  foundTestCompany,
+  miniTemplateFiles,
+  seedWork,
+  type TestCompany,
+} from '@directorate/core/testing';
 import { describe, expect, it } from 'vitest';
 import { assembleContext, type ContextInput } from './context.js';
 import { MESSAGE_SEND } from './tools.js';
@@ -111,11 +116,74 @@ describe('context assembly', () => {
 
     const tiny = assembleContext({ ...base, budget: 100 });
     expect(tiny.omitted).toBe(30);
-    expect(tiny.dropped).toEqual(['standards', 'charter']);
+    expect(tiny.dropped).toEqual(['work', 'standards', 'charter']);
     expect(tiny.shown).toEqual([trigger.id]);
     expect(tiny.messages[0].content).toContain('You are Dev');
     expect(tiny.messages[0].content).toContain('# How you work');
     expect(tiny.messages[1].content).toContain('The one that matters.');
     expect(tiny.messages[1].content).toContain('30 older unread messages were left out.');
+  });
+
+  it('shows the work that woke an agent, then its new work and open work', async () => {
+    const test = await setup();
+    const { goal, initiative, task } = await seedWork(test);
+    const model = await test.model();
+    const [assigned] = model.work.notices[model.org.handles.dev as string] ?? [];
+    if (!assigned) throw new Error('no notice');
+
+    const woken = assembleContext(
+      await input(test, 'dev', { trigger: { kind: 'work', message: null, notice: assigned } }),
+    );
+    const [system, user] = woken.messages;
+    expect(system.content).toContain('gives you work (a goal, initiative, task, review or audit)');
+    expect(user.content).toMatch(
+      /^You were woken because there is work for you: you were assigned a task \(@eng-head at \d{4}-\d\d-\d\dT\d\d:\d\dZ\)\./,
+    );
+    expect(user.content).toContain(
+      `<work id="${task}" kind="task">\nTask "Build the sign-up API" (ready)`,
+    );
+    expect(user.content).toContain(
+      `Initiative: ${initiative} "Sign-up flow". Goal: ${goal} "Ship the beta".`,
+    );
+    expect(user.content).toContain('Review gates (reviewer): acceptance (@eng-head)');
+    expect(user.content).toContain('Description: POST /signup creates an account.');
+    expect(user.content).toContain('Definition of done:\n- Returns 201\n</work>');
+    // Dev lacks task.update here, so it is told to ask its manager.
+    expect(user.content).toContain(
+      'What to do: Start it with task.update, do the work, then submit it for review with review.request. You do not have task.update, so tell @eng-head what is needed.',
+    );
+    expect(user.content).toContain(
+      `# Your open work\n\nTasks assigned to you:\n- ${task} "Build the sign-up API" (ready)`,
+    );
+    expect(user.content).not.toContain('# New work for you');
+    expect(woken.shownWork).toEqual([assigned.entry]);
+
+    // A manual wake lists unseen notices with the agent's open work.
+    const head = assembleContext(await input(test, 'eng-head'));
+    expect(head.messages[1].content).toContain(
+      `# New work for you since your last wake (1, oldest first)\n\n- you were made the owner of an initiative: ${initiative} "Sign-up flow" (@ceo at `,
+    );
+    expect(head.messages[1].content).toContain(
+      `Initiatives you own:\n- ${initiative} "Sign-up flow" (active, 0 of 1 tasks done)`,
+    );
+    const notices = model.work.notices[model.org.handles['eng-head'] as string] ?? [];
+    expect(head.shownWork).toEqual(notices.map((n) => n.entry));
+    const ceo = assembleContext(await input(test, 'ceo'));
+    expect(ceo.messages[1].content).toContain(`Goals you own:\n- ${goal} "Ship the beta" (active)`);
+
+    // The lists go before standards; the trigger stays.
+    const tiny = assembleContext({
+      ...(await input(test, 'dev', {
+        trigger: { kind: 'work', message: null, notice: assigned },
+      })),
+      budget: 100,
+    });
+    expect(tiny.dropped).toEqual(['work', 'standards', 'charter']);
+    expect(tiny.messages[1].content).toContain(`<work id="${task}"`);
+    expect(tiny.messages[1].content).not.toContain('# Your open work');
+    expect(tiny.shownWork).toEqual([assigned.entry]);
+    expect(assembleContext({ ...(await input(test, 'eng-head')), budget: 100 }).shownWork).toEqual(
+      [],
+    );
   });
 });

@@ -52,6 +52,17 @@ describe('the demo model', () => {
     });
     expect(done.message).toEqual({ content: 'Done.', toolCalls: [] });
 
+    // Work wakes end quietly: the demo model cannot do work.
+    const work = await provider.complete(
+      request(
+        'You were woken because there is work for you: you were assigned a task (@eng-head at 2026-01-01T00:00Z).',
+      ),
+    );
+    expect(work.message.toolCalls).toEqual([]);
+    expect(work.message.content).toContain(
+      'dev has work, but the offline demo model cannot do it.',
+    );
+
     const text = await provider.complete({ ...request('Hi'), tools: [] });
     expect(text.message.toolCalls).toEqual([]);
     expect(text.message.content).toContain('offline demo model');

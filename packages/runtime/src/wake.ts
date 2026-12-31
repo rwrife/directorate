@@ -15,6 +15,7 @@ import {
   type OrgIndexEntry,
   resolveRecipient,
   type ToolCall,
+  type WorkNotice,
 } from '@directorate/core';
 import {
   type Actor,
@@ -43,8 +44,10 @@ import { offeredTools } from './tools.js';
 
 export interface WakeTrigger {
   readonly kind: WakeTriggerKind;
-  /** The message that woke the agent; null for a manual wake. */
+  /** The message that woke the agent; null for manual and work wakes. */
   readonly message: string | null;
+  /** The work entry that woke the agent, for a work wake (ADR-0025). */
+  readonly entry?: string | null;
 }
 
 export interface WakeOptions {
@@ -79,6 +82,8 @@ export type WakeResult =
       readonly inputTokens: number;
       readonly outputTokens: number;
       readonly read: readonly string[];
+      /** Work notices the agent saw, now cleared. */
+      readonly work: readonly string[];
       /** Messages the agent posted. */
       readonly posted: readonly string[];
       readonly events: readonly SignedEvent[];
@@ -101,12 +106,28 @@ export async function runWake(options: WakeOptions): Promise<WakeResult> {
     : null;
   if (options.trigger.message && !triggerMessage)
     return skipped('The triggering message is unknown');
+  let notice: WorkNotice | null = null;
+  if (options.trigger.kind === 'work') {
+    // Another wake may have shown this notice already; then the oldest one still pending leads.
+    const pending = model.work.notices[agent.id] ?? [];
+    notice = pending.find((n) => n.entry === options.trigger.entry) ?? pending[0] ?? null;
+    if (!notice) return skipped('The work was already seen');
+  }
+  // A work wake is threaded with the entry that created its item.
+  const work = model.work;
+  const item = notice
+    ? (work.goals[notice.item] ?? work.initiatives[notice.item] ?? work.tasks[notice.item])
+    : undefined;
 
   const ids = options.ids ?? {
     now: () => options.clock.now(),
     randomBytes: systemIdSource.randomBytes,
   };
-  return new Wake(options, agent, triggerMessage ?? null, newId('wak', ids)).run();
+  const wake = newId('wak', ids);
+  const correlationId = triggerMessage
+    ? (triggerMessage.correlationId ?? triggerMessage.id)
+    : (item?.entry ?? wake);
+  return new Wake(options, agent, triggerMessage ?? null, notice, wake, correlationId).run();
 }
 
 function skipped(reason: string): WakeResult {
@@ -118,6 +139,7 @@ class Wake {
   readonly #agent: OrgIndexEntry;
   readonly #actor: Actor;
   readonly #trigger: MessageRecord | null;
+  readonly #notice: WorkNotice | null;
   readonly #wake: string;
   readonly #correlationId: string;
   readonly #events: SignedEvent[] = [];
@@ -131,22 +153,31 @@ class Wake {
     options: WakeOptions,
     agent: OrgIndexEntry,
     trigger: MessageRecord | null,
+    notice: WorkNotice | null,
     wake: string,
+    correlationId: string,
   ) {
     this.#options = options;
     this.#agent = agent;
     this.#actor = agent.id as Actor;
     this.#trigger = trigger;
+    this.#notice = notice;
     this.#wake = wake;
-    this.#correlationId = trigger ? (trigger.correlationId ?? trigger.id) : wake;
+    this.#correlationId = correlationId;
   }
 
   async run(): Promise<WakeResult> {
     const { trigger } = this.#options;
+    const notice = this.#notice;
     [this.#woke] = await this.#append({
       type: EVENT_TYPES.agentWoke,
-      payload: { wake: this.#wake, trigger: { kind: trigger.kind, message: trigger.message } },
-      causationId: trigger.message,
+      payload: {
+        wake: this.#wake,
+        trigger: notice
+          ? { kind: 'work', message: null, entry: notice.entry }
+          : { kind: trigger.kind, message: trigger.message },
+      },
+      causationId: notice?.entry ?? trigger.message,
     });
     const started = this.#options.clock.now();
     const model = await this.#options.state();
@@ -155,7 +186,7 @@ class Wake {
       model,
       definition: this.#options.definition,
       agent: this.#agent,
-      trigger: { kind: trigger.kind, message: this.#trigger },
+      trigger: { kind: trigger.kind, message: this.#trigger, notice },
       inbox: inboxOf(model.org, model.messaging, this.#agent.id),
       tools,
       budget: this.#options.limits.contextTokens,
@@ -252,8 +283,9 @@ class Wake {
         payload: { wake: this.#wake, limit },
       });
     }
-    // A failed wake marks nothing read, so the messages are seen next time.
+    // A failed wake marks nothing read or seen, so it is all shown next time.
     const read = outcome === 'failed' ? [] : context.shown.slice(-WAKE_READ_MAX);
+    const work = outcome === 'failed' ? [] : context.shownWork.slice(-WAKE_READ_MAX);
     await this.#append({
       type: EVENT_TYPES.agentSlept,
       payload: {
@@ -264,6 +296,7 @@ class Wake {
         outputTokens: this.#outputTokens,
         read,
         error,
+        ...(work.length > 0 ? { work } : {}),
       },
     });
     return {
@@ -276,6 +309,7 @@ class Wake {
       inputTokens: this.#inputTokens,
       outputTokens: this.#outputTokens,
       read,
+      work,
       posted: this.#posted,
       events: this.#events,
     };

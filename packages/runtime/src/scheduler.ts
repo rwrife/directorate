@@ -19,13 +19,28 @@ import {
 import { runWake, type WakeResult, type WakeTrigger } from './wake.js';
 
 /**
- * Decides when agents wake (ADR-0023). A direct message or a mention wakes its recipient, if the
- * agent is active and homed at this office. Each agent has at most one wake at a time: triggers
+ * Decides when agents wake (ADR-0023). A direct message, a mention or a work notice (ADR-0025)
+ * wakes its recipient, if the agent is active and homed at this office. Each agent has at most one wake at a time: triggers
  * that arrive while it is queued or awake are coalesced, and if unread triggers remain when it
- * sleeps it wakes once more. Wakes run at most `maxActiveAgents` at a time. Messages at the hop
- * limit wake no one, and automatic wakes beyond the hourly rate limit are dropped; both are
- * recorded as `trigger.dropped`.
+ * sleeps it wakes once more, messages first. Wakes run at most `maxActiveAgents` at a time.
+ * Messages at the hop limit wake no one, and automatic wakes beyond the hourly rate limit are
+ * dropped; both are recorded as `trigger.dropped`. Work has no hop limit.
  */
+
+/** Entries that can leave work notices. */
+const WORK_TYPES: ReadonlySet<string> = new Set([
+  EVENT_TYPES.goalSet,
+  EVENT_TYPES.initiativeCreated,
+  EVENT_TYPES.taskCreated,
+  EVENT_TYPES.taskUpdated,
+  EVENT_TYPES.taskSubmitted,
+  EVENT_TYPES.reviewSubmitted,
+  EVENT_TYPES.workAudited,
+  EVENT_TYPES.goalSignedOff,
+  EVENT_TYPES.workCancelled,
+  EVENT_TYPES.taskStalled,
+  EVENT_TYPES.taskEscalated,
+]);
 
 export interface SchedulerOptions {
   readonly ledger: Ledger;
@@ -36,7 +51,7 @@ export interface SchedulerOptions {
   readonly office: string;
   readonly provider: ModelProvider;
   readonly clock: Clock;
-  /** Wake agents for messages and mentions. When false, only manual wakes run. Default true. */
+  /** Wake agents for messages, mentions and work. When false, only manual wakes run. Default true. */
   readonly automatic?: boolean;
   readonly ids?: IdSource;
   /** Called after every wake, for logging. */
@@ -165,7 +180,8 @@ export class Scheduler {
   async #onEntries(events: readonly SignedEvent[]): Promise<void> {
     if (!this.automatic || this.#stopped) return;
     const posted = events.filter((e) => e.type === EVENT_TYPES.messagePosted);
-    if (posted.length === 0) return;
+    const work = new Set(events.filter((e) => WORK_TYPES.has(e.type)).map((e) => e.id));
+    if (posted.length === 0 && work.size === 0) return;
     const model = await this.#options.state();
     const dropped: EventDraft[] = [];
     for (const event of posted) {
@@ -182,6 +198,13 @@ export class Scheduler {
         if (drop) dropped.push(droppedDraft(agent, kind, message, drop));
       }
     }
+    for (const [agent, notices] of Object.entries(model.work.notices)) {
+      // Rejected entries leave no notices.
+      const notice = notices.find((n) => work.has(n.entry));
+      if (!notice || !this.#wakeable(model, agent)) continue;
+      const drop = this.#enqueue(agent, workTrigger(notice.entry), model);
+      if (drop) dropped.push(droppedWorkDraft(agent, notice.entry, drop));
+    }
     if (dropped.length > 0) await this.#options.ledger.append(dropped);
   }
 
@@ -190,7 +213,9 @@ export class Scheduler {
     const model = await this.#options.state();
     for (const agent of Object.keys(model.org.agents)) {
       if (!this.#wakeable(model, agent)) continue;
-      const trigger = newestUnreadTrigger(model, agent, this.#options.limits().maxHops);
+      const trigger =
+        newestUnreadTrigger(model, agent, this.#options.limits().maxHops) ??
+        nextWorkTrigger(model, agent);
       if (trigger) this.#enqueue(agent, trigger, model);
     }
   }
@@ -303,10 +328,16 @@ export class Scheduler {
     ) {
       await this.#serially(async () => {
         const model = await this.#options.state();
-        const trigger = newestUnreadTrigger(model, agent, this.#options.limits().maxHops);
-        if (!trigger?.message || !this.#wakeable(model, agent)) return;
+        const trigger =
+          newestUnreadTrigger(model, agent, this.#options.limits().maxHops) ??
+          nextWorkTrigger(model, agent);
+        if (!trigger || !this.#wakeable(model, agent)) return;
         if (this.#enqueue(agent, trigger, model) !== 'rate_limit') return;
-        const message = model.messaging.messages[trigger.message] as MessageRecord;
+        if (trigger.entry) {
+          await this.#options.ledger.append(droppedWorkDraft(agent, trigger.entry, 'rate_limit'));
+          return;
+        }
+        const message = model.messaging.messages[trigger.message as string] as MessageRecord;
         await this.#options.ledger.append(droppedDraft(agent, trigger.kind, message, 'rate_limit'));
       });
     }
@@ -358,6 +389,27 @@ export function newestUnreadTrigger(
   for (const id of model.messaging.mentions[agent] ?? []) consider(id, 'mention');
   const found = best as { message: MessageRecord; kind: WakeTriggerKind } | null;
   return found ? { kind: found.kind, message: found.message.id } : null;
+}
+
+/** The oldest work notice an agent has not seen, as a trigger, if any. */
+export function nextWorkTrigger(model: CompanyModel, agent: string): WakeTrigger | null {
+  const notice = model.work.notices[agent]?.[0];
+  return notice ? workTrigger(notice.entry) : null;
+}
+
+function workTrigger(entry: string): WakeTrigger {
+  return { kind: 'work', message: null, entry };
+}
+
+function droppedWorkDraft(agent: string, entry: string, reason: 'rate_limit'): EventDraft {
+  return {
+    type: EVENT_TYPES.triggerDropped,
+    actor: 'system',
+    subject: agent,
+    causationId: entry,
+    correlationId: entry,
+    payload: { agent, trigger: { kind: 'work', entry }, reason },
+  };
 }
 
 function droppedDraft(
