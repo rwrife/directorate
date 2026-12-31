@@ -146,7 +146,7 @@ Builds the [mesh](MESH.md) on the Phase 1 foundations, in parts, each with its o
 6. Pairing: `office invite`, `office join` and `office revoke`. ✅ (#122, #123)
 7. Two offices in CI: daemons pair, sync both ways, work at their agents' home offices, edit the same files and converge, including after a partition. ✅ (#124)
 
-**Part 2** ([ADR-0030](adr/0030-roaming-part-2-trust-between-offices.md)): trust between offices. A revoked office cannot reach back into history, a server can serve a company without acting for the Board, a revoked office cannot read the others' traffic, a forking office is cut off, and mixed versions stop instead of diverging.
+**Part 2** ([ADR-0030](adr/0030-roaming-part-2-trust-between-offices.md)): trust between offices. A revoked office cannot reach back into history, a server can serve a company without acting for the Board, a revoked office cannot read the others' traffic, a forking office is cut off, and mixed versions stop instead of diverging. ✅
 
 1. Design: ADR-0030. ✅ (#125)
 2. Causal trust: causal pasts, trust decided in two passes, frontiers from the revocation's causal past, voiding with rewinds, and Board devices revoking each other. ✅ (#126)
@@ -156,7 +156,7 @@ Builds the [mesh](MESH.md) on the Phase 1 foundations, in parts, each with its o
 6. The protocol floor: protocol 2, `protocol.raised`, entries judged by the floor in their past, and read-only offices. ✅ (#132)
 7. Tests across offices: Board authority, backdating, sealing, forks and the floor across daemons in CI. ✅ (#133)
 
-**Part 3** ([ADR-0031](adr/0031-roaming-part-3-the-overseer-presence-and-placement.md)): the Overseer, presence and placement. Offices say what they can do, agents work only where they can, and when an office goes away the CEO is told and places its agents, or the Overseer does when the CEO does not.
+**Part 3** ([ADR-0031](adr/0031-roaming-part-3-the-overseer-presence-and-placement.md)): the Overseer, presence and placement. Offices say what they can do, agents work only where they can, and when an office goes away the CEO is told and places its agents, or the Overseer does when the CEO does not. ✅
 
 1. Design: ADR-0031. ✅ (#134)
 2. Capabilities and eligibility: protocol 3, detection, `office.labels`, capabilities in the advertisement, the agent `placement` block, `eligibility`, and its use by `agent move` and hires. ✅ (#135)
@@ -166,7 +166,15 @@ Builds the [mesh](MESH.md) on the Phase 1 foundations, in parts, each with its o
 6. The CEO: woken by `office.away`, the placement context, and `org.place`. ✅ (#139)
 7. Tests across offices: an office going away, the CEO placing its agents, the fallback, and its return across daemons in CI. ✅ (#140)
 
-Later parts: repair and money (settled history, checkpoints, conflict records, contributions, allowances, and placing tasks with execution leases once they run in workspaces); reach and views (the git relay and rotating the company key, LAN discovery, the mesh views).
+**Part 4** ([ADR-0032](adr/0032-roaming-part-4-conflicts-and-the-resolution-ladder.md)): conflicts and the resolution ladder. Edits made apart merge, or wait for the agent that owns them to choose, and the Board sees the conflicts that are its own or that nobody settled.
+
+1. Design: ADR-0032.
+2. Conflict records: conflicts and their owners, `conflict.resolved` and `conflict.escalated` from the Board, protocol 4, and `conflict list|show|resolve`.
+3. Pages that merge: `baseHash`, the snapshots, and page revisions merged or kept as conflicts.
+4. The owners: the `conflict` notice, the wake, `conflict.resolve` and `conflict.escalate` for agents, and the demo model.
+5. Tests across offices: pages merging, owners and the Board resolving, and conflicts waiting for the Board, across daemons in CI.
+
+Later parts: repair and money (settled history, checkpoints, contributions, allowances, and placing tasks with execution leases once they run in workspaces); reach and views (the git relay and rotating the company key, LAN discovery, the mesh views).
 
 **Definition of done:** a simulated three-office company survives partitions, offline gaps and a revoked office in CI, converging to identical projections with every mesh invariant holding; then the same scenario runs across real machines.
 
