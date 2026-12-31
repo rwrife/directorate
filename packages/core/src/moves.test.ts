@@ -174,6 +174,15 @@ describe('who may move agents (ADR-0031)', () => {
     expect(at(0).offices[laptop]?.awayReports).toEqual([
       { entry: report?.id, reason: 'away', lastHeard: TEST_EPOCH_MS, by: desk, at: report?.ts },
     ]);
+    // Each report the projection accepts wakes the CEO, who decides where the agents go.
+    const notice = (event: SignedEvent | undefined) => ({
+      entry: event?.id,
+      item: event?.id,
+      reason: 'office_away',
+      by: 'overseer',
+      at: event?.ts,
+    });
+    expect(at(0).governance.notices[CEO]).toEqual([notice(report), notice(other)]);
 
     await network.append(0, [
       move(desk, 'overseer', { from: laptop, away: report?.id ?? '', reason: 'office-2 is away' }),

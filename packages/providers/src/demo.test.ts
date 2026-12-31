@@ -1,7 +1,7 @@
 import type { ModelRequest } from '@directorate/core';
 import { describe, expect, it } from 'vitest';
 import { createDemoProvider } from './demo.js';
-import { DEMO_REVIEW_NOTE } from './demo-governance.js';
+import { DEMO_PLACE_REASON, DEMO_REVIEW_NOTE } from './demo-governance.js';
 
 const send = { name: 'message.send', description: 'Send.', parameters: { type: 'object' } };
 
@@ -481,5 +481,78 @@ describe('the demo model and governance', () => {
     ]);
     const noted = await createDemoProvider().complete(review(['message.send']));
     expect(noted.message).toEqual({ content: 'Noted the decision.', toolCalls: [] });
+  });
+
+  it('moves the agents of an office that went away where the Overseer would, as the CEO', async () => {
+    const lines = [
+      '- @cto works from Old Laptop, which is away. It can work from Big Server or Desk. Unless it is moved first, the Overseer moves it to Big Server at 2026-05-01T11:30Z (in 25 minutes).',
+      '- @ios works from Old Laptop, which is away. It can work from Desk. It is pinned, so only the Board moves it.',
+      '- @dev works from Desk, which cannot host it: Desk does not serve openai. It can work from Big Server. The Overseer leaves it there, since its office is present.',
+    ];
+    const wake = (stranded: string[], names = ['message.send', 'org.place']): ModelRequest => ({
+      model: 'mock/scripted',
+      messages: [
+        { role: 'system', content: 'You are @ceo.' },
+        {
+          role: 'user',
+          content: [
+            'You were woken because the Overseer reported Old Laptop away: no office has heard from it since 2026-05-01T09:00Z.',
+            '',
+            'Agents that cannot work where they are (the Overseer acts at Desk):',
+            ...stranded,
+            'Move an agent with org.place to an office that can host it, saying why, or leave it to the Overseer.',
+          ].join('\n'),
+        },
+      ],
+      metadata: { agent: 'ceo', purpose: 'wake' },
+      tools: tools(names),
+    });
+    expect(await callsOf(wake(lines))).toEqual([
+      {
+        name: 'org.place',
+        arguments: {
+          agent: '@cto',
+          office: 'Big Server',
+          from: 'Old Laptop',
+          reason: DEMO_PLACE_REASON,
+        },
+      },
+    ]);
+    const none = await createDemoProvider().complete(wake(lines.slice(1)));
+    expect(none.message).toEqual({
+      content:
+        'Left the agents of Old Laptop where they are: the Overseer would move none of them now.',
+      toolCalls: [],
+    });
+    expect((await callsOf(wake(lines, ['message.send']))).map((c) => c.name)).toEqual([
+      'message.send',
+    ]);
+
+    const after = async (content: string) => {
+      const request = wake(lines);
+      const placed = await createDemoProvider().complete({
+        ...request,
+        messages: [
+          ...request.messages,
+          {
+            role: 'assistant',
+            content: '',
+            toolCalls: [{ id: 'call_0_0', name: 'org.place', arguments: {} }],
+          },
+          { role: 'tool', toolCallId: 'call_0_0', content },
+        ],
+      });
+      return placed.message.content;
+    };
+    const approval = `apr_${'0'.repeat(26)}`;
+    expect(
+      await after(JSON.stringify({ ok: false, pending: true, approval, waits_for: 'the Board' })),
+    ).toBe(`Asked to move the agents; approval ${approval} waits for the Board.`);
+    expect(await after(JSON.stringify({ ok: true, moved: '@cto', to: 'Big Server' }))).toBe(
+      'Moved @cto to Big Server.',
+    );
+    expect(await after('Error: Big Server cannot host @cto: Big Server is away.')).toBe(
+      'Could not move the agents: Big Server cannot host @cto: Big Server is away.',
+    );
   });
 });

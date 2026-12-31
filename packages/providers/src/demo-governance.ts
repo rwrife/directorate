@@ -3,7 +3,8 @@ import { type DemoCall, directory, type Member } from './demo-work.js';
 
 /**
  * How the offline demo model handles governance (ADR-0027): a director asked to hire proposes a
- * hire, and a reviewer approves the requests that reach it, saying that no real check was made.
+ * hire, and a reviewer approves the requests that reach it, saying that no real check was made. A
+ * CEO woken because an office went away moves its agents where the Overseer would (ADR-0031).
  */
 
 const REVIEW_WAKE = /^You were woken to review approval (apr_[0-9A-HJKMNP-TV-Z]{26}), asked by /m;
@@ -24,6 +25,50 @@ export function demoReview(request: ModelRequest, content: string): DemoCall[] |
       arguments: { approval, verdict: 'approved', note: DEMO_REVIEW_NOTE },
     },
   ];
+}
+
+/** The first line of the CEO's wake about an office reported away. */
+const AWAY_WAKE =
+  /^You were woken because the Overseer reported (.+?) (?:away|below the protocol floor):/m;
+/** An agent the wake says the Overseer's fallback will move, with its office and where to. */
+const FALLBACK_MOVE =
+  /^- @([a-z0-9-]+) works from (.+?), which is (?:away|below the protocol floor)\. .*?the Overseer moves it to (.+?) at \d{4}-/gm;
+const DEMO_MOVES_MAX = 5;
+
+export const DEMO_PLACE_REASON =
+  "Moved by the offline demo model, which follows the Overseer's choice rather than waiting for it: no real judgement was made. Configure a model provider in config.yaml in your Directorate home for real placement.";
+
+/**
+ * A CEO woken because an office went away moves the agents the Overseer would move, to where it
+ * would; null if this is no such wake or the agent cannot place agents.
+ */
+export function demoPlace(request: ModelRequest, content: string): DemoCall[] | string | null {
+  const office = AWAY_WAKE.exec(content)?.[1];
+  if (!office || !offers(request, 'org.place')) return null;
+  const calls = [...content.matchAll(FALLBACK_MOVE)].slice(0, DEMO_MOVES_MAX).map((m) => ({
+    name: 'org.place',
+    arguments: {
+      agent: `@${m[1] as string}`,
+      office: m[3] as string,
+      from: m[2] as string,
+      reason: DEMO_PLACE_REASON,
+    },
+  }));
+  return calls.length > 0
+    ? calls
+    : `Left the agents of ${office} where they are: the Overseer would move none of them now.`;
+}
+
+/** What the CEO notes once it placed agents. */
+export function placeOutcome(result: { readonly [key: string]: unknown }, raw: string): string {
+  if (result.pending === true && typeof result.approval === 'string') {
+    const waits = typeof result.waits_for === 'string' ? result.waits_for : 'the Board';
+    return `Asked to move the agents; approval ${result.approval} waits for ${waits}.`;
+  }
+  if (result.ok === true && typeof result.moved === 'string') {
+    return `Moved ${result.moved} to ${String(result.to)}.`;
+  }
+  return `Could not move the agents: ${raw.replace(/^Error: /, '')}`;
 }
 
 export type DemoHire = { readonly calls: DemoCall[] } | { readonly note: string };

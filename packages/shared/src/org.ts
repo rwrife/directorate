@@ -164,6 +164,21 @@ export const agentRehomedPayloadSchema = z.strictObject({
 });
 export type AgentRehomedPayload = z.infer<typeof agentRehomedPayloadSchema>;
 
+/** The CEO's `org.place` call (ADR-0031): move an agent to an office that can host it. */
+export const placeRequestSchema = z.object({
+  /** The agent's handle, with or without `@`. */
+  agent: stripped('@'),
+  /** An office's name, its id, or a unique prefix of its id. */
+  office: z.string().trim().min(1, 'Name the office').max(200),
+  /**
+   * The office the agent works from, as the caller saw it: the move is refused if it has moved
+   * since. An approval records it, so an approved move is checked again when it runs.
+   */
+  from: z.string().trim().min(1).max(200).optional(),
+  reason: z.string().trim().min(1, 'Say why').max(MOVE_REASON_MAX),
+});
+export type PlaceRequest = z.infer<typeof placeRequestSchema>;
+
 export const agentMoveRequestSchema = z.strictObject({
   /** An office id, a unique prefix of one, or an office's name. */
   office: z.string().trim().min(1, 'Name the office').max(200),

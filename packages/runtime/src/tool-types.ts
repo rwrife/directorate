@@ -2,6 +2,7 @@ import type {
   CompanyDefinition,
   CompanyModel,
   KnowledgeSearch,
+  OfficeObservation,
   OrgIndexEntry,
   ToolSpec,
 } from '@directorate/core';
@@ -36,6 +37,8 @@ export interface ToolRun {
   readonly question?: string | null;
   /** The approval being run, when an approved call runs rather than a call in a wake (ADR-0027). */
   readonly approval?: string | null;
+  /** What this office observes of the others (ADR-0031); without it, every office is present. */
+  readonly offices?: OfficeObservation;
 }
 
 /** A refusal, or the entries to write and what to tell the model once they are written. */
@@ -74,6 +77,15 @@ export interface Tool {
   readonly actionClass?: (args: unknown, run: ToolRun) => ActionClass;
   /** A one-line summary of a call, for an approval request. */
   readonly summarize?: (args: unknown, run: ToolRun) => string;
+  /**
+   * The arguments an approval request records for a call that planned without error, when they
+   * should pin down what the call relied on, so that the approved call checks it again when it
+   * runs; null to record the call's own.
+   */
+  readonly approvalArguments?: (
+    args: unknown,
+    run: ToolRun,
+  ) => { readonly [key: string]: JsonValue } | null;
 }
 
 /** A tool's refusal of arguments that fail their schema, from `parsePayload`'s reason. */

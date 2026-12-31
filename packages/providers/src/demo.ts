@@ -1,6 +1,6 @@
 import type { ModelRequest } from '@directorate/core';
 import { type JsonValue, QUESTION_BODY_MAX, SEARCH_QUERY_MAX } from '@directorate/shared';
-import { demoHire, demoReview, hireOutcome } from './demo-governance.js';
+import { demoHire, demoPlace, demoReview, hireOutcome, placeOutcome } from './demo-governance.js';
 import { demoWork } from './demo-work.js';
 import { MockProvider, type MockReplySpec, type MockRule } from './mock.js';
 
@@ -20,6 +20,8 @@ import { MockProvider, type MockReplySpec, type MockRule } from './mock.js';
  * - A director whose message asks it to hire proposes a hire like a member of the department the
  *   message names, and tells the asker where the request waits; reviewers approve the requests
  *   that reach them, noting that no real check was made (see demo-governance.ts).
+ * - A CEO woken because an office went away moves its agents where the Overseer's fallback would,
+ *   without waiting for it.
  */
 
 /** The first line of a wake's user message (see the runtime's context assembly). */
@@ -58,6 +60,9 @@ export function demoReply(request: ModelRequest): MockReplySpec {
   if (ANSWER_WAKE.test(last.content)) return 'Noted the answer.';
   const review = demoReview(request, last.content);
   if (review) return { toolCalls: review };
+  const place = demoPlace(request, last.content);
+  if (typeof place === 'string') return place;
+  if (place) return { toolCalls: place };
   if (GOVERNANCE_WAKE.test(last.content)) return 'Noted the decision.';
   if (BUDGET_WAKE.test(last.content)) return 'Noted the budget; the spend is expected.';
   const joined = ONBOARDING_WAKE.exec(last.content);
@@ -121,6 +126,8 @@ function afterTool(request: ModelRequest, agent: string): MockReplySpec {
     const raw = request.messages.at(-1)?.content ?? '';
     return reply(request, agent, unmention(hireOutcome(result, raw)));
   }
+  if (call?.name === 'org.place')
+    return placeOutcome(result, request.messages.at(-1)?.content ?? '');
   return 'Done.';
 }
 

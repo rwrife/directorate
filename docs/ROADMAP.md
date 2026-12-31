@@ -163,7 +163,7 @@ Builds the [mesh](MESH.md) on the Phase 1 foundations, in parts, each with its o
 3. Presence: observations carried in sync, `placement.away_minutes`, and `office list`. ✅ (#136)
 4. Who may move agents: `office.away`, the projection's rules for moves by the Board, the CEO and the Overseer, the scheduler following every change of home, and invariant 10 in the simulator. ✅ (#137)
 5. The Overseer: the report, the acting office, reporting absences, the fallback, and `office list`. ✅ (#138)
-6. The CEO: woken by `office.away`, the placement context, and `org.place`.
+6. The CEO: woken by `office.away`, the placement context, and `org.place`. ✅ (#139)
 7. Tests across offices: an office going away, the CEO placing its agents, the fallback, and its return across daemons in CI.
 
 Later parts: repair and money (settled history, checkpoints, conflict records, contributions, allowances, and placing tasks with execution leases once they run in workspaces); reach and views (the git relay and rotating the company key, LAN discovery, the mesh views).

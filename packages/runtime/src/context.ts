@@ -11,6 +11,7 @@ import {
   type KnowledgeNotice,
   type MessageRecord,
   type OrgIndexEntry,
+  type OverseerReport,
   type SearchSource,
   type ToolSpec,
   type WorkNotice,
@@ -18,6 +19,7 @@ import {
 import { parseChannel, type WakeTriggerKind } from '@directorate/shared';
 import { type CurationLead, curationLead } from './curation-context.js';
 import { governanceTrigger } from './governance-tools.js';
+import { placementSection } from './placement-tools.js';
 import { type QuestionBriefs, questionBriefs, questionTrigger } from './question-context.js';
 import { type WorkBriefs, workBriefs, workTrigger } from './work-context.js';
 
@@ -25,9 +27,10 @@ import { type WorkBriefs, workBriefs, workTrigger } from './work-context.js';
  * Builds the two messages an agent starts each wake with (ADR-0023): a system message saying who
  * it is and how it works, and a user message with what woke it, its work (ADR-0025), its questions
  * and answers and what the knowledge base holds about what woke it (ADR-0026), and its unread
- * inbox. Content is dropped to fit the token budget: the knowledge base results first, then older
- * inbox messages, then the question lists, then the work lists, then the department standards,
- * then the charter. Identity, rules and the trigger are always kept.
+ * inbox, and for the CEO, the agents that cannot work where they are (ADR-0031). Content is dropped
+ * to fit the token budget: the knowledge base results first, then older inbox messages, then the
+ * question lists, then the agents that cannot work where they are, then the work lists, then the
+ * department standards, then the charter. Identity, rules and the trigger are always kept.
  */
 
 /** Message ids are shown shortened; tools accept any unique prefix of 8 or more characters. */
@@ -56,6 +59,8 @@ export interface ContextInput {
   readonly budget: number;
   /** The time of the wake, for budgets; the latest entry's if absent. */
   readonly now?: number;
+  /** Where agents can work, for the CEO (ADR-0031). */
+  readonly placement?: OverseerReport | null;
 }
 
 export interface AssembledContext {
@@ -83,7 +88,7 @@ export interface KnowledgeExcerpt {
   readonly text: string;
 }
 
-type Droppable = 'knowledge' | 'questions' | 'work' | 'standards' | 'charter';
+type Droppable = 'knowledge' | 'questions' | 'placement' | 'work' | 'standards' | 'charter';
 
 export function assembleContext(input: ContextInput): AssembledContext {
   const { trigger } = input;
@@ -95,6 +100,11 @@ export function assembleContext(input: ContextInput): AssembledContext {
   const briefs = workBriefs(input.model, input.agent.id, notice);
   const questions = questionBriefs(input.model, questionAgent(input), lead);
   const knowledge = input.knowledge ?? [];
+  // A wake about an office reported away shows the agents in its trigger.
+  const placement =
+    input.placement && trigger.governance?.reason !== 'office_away'
+      ? placementSection(input.model, input.placement, toolNames(input), nowOf(input))
+      : null;
   let start = 0;
   const dropped: Droppable[] = [];
   for (;;) {
@@ -105,6 +115,7 @@ export function assembleContext(input: ContextInput): AssembledContext {
       curation,
       dropped.includes('work') ? null : briefs,
       dropped.includes('questions') ? null : questions,
+      dropped.includes('placement') ? null : placement,
       dropped.includes('knowledge') ? [] : knowledge,
       shownOthers,
       start,
@@ -126,6 +137,10 @@ export function assembleContext(input: ContextInput): AssembledContext {
       }
       if (!dropped.includes('questions') && questions.text !== null) {
         dropped.push('questions');
+        continue;
+      }
+      if (!dropped.includes('placement') && placement !== null) {
+        dropped.push('placement');
         continue;
       }
       if (!dropped.includes('work')) {
@@ -171,7 +186,11 @@ function nowOf(input: ContextInput): number {
 }
 
 function questionAgent(input: ContextInput) {
-  return { id: input.agent.id, tools: input.tools.map((t) => t.name) };
+  return { id: input.agent.id, tools: toolNames(input) };
+}
+
+function toolNames(input: ContextInput): string[] {
+  return input.tools.map((t) => t.name);
 }
 
 function hasStandards(input: ContextInput): boolean {
@@ -293,6 +312,11 @@ function rules(input: ContextInput): string {
       '- When a department lacks people for its work, hire an individual contributor with org.propose_hire, copying a colleague with like where one fits, and say why in reason. Unless the company is autonomous, the Board approves hires first.',
     );
   }
+  if (tools.includes('org.place')) {
+    knowledge.push(
+      '- You decide where agents work. When an office goes away you are woken with the agents that cannot work where they are and the offices that can host them: move them with org.place, or leave them to the Overseer, which moves them after a while.',
+    );
+  }
   if (tools.includes('budget.manage')) {
     knowledge.push(
       "- You manage budgets: you are woken when a cap's warning or pause level is reached. Set department, agent and goal caps with budget.manage. The company's cap is the Board's, so changing it becomes a request they decide.",
@@ -334,6 +358,7 @@ function userMessage(
   curation: CurationLead | null,
   briefs: WorkBriefs | null,
   questions: QuestionBriefs | null,
+  placement: string | null,
   knowledge: readonly KnowledgeExcerpt[],
   shown: readonly MessageRecord[],
   omitted: number,
@@ -342,7 +367,13 @@ function userMessage(
   const lines: string[] = [];
   if (trigger.governance) {
     lines.push(
-      governanceTrigger(input.model, questionAgent(input), trigger.governance, nowOf(input)),
+      governanceTrigger(
+        input.model,
+        questionAgent(input),
+        trigger.governance,
+        nowOf(input),
+        input.placement ?? null,
+      ),
     );
   } else if (trigger.notice) {
     lines.push(
@@ -371,6 +402,7 @@ function userMessage(
     );
   }
   lines.push('');
+  if (placement) lines.push(placement, '');
   if (briefs) lines.push(briefs.text, '');
   if (questions?.text) lines.push(questions.text, '');
   if (knowledge.length > 0) lines.push(knowledgeSection(input, knowledge), '');

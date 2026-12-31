@@ -13,6 +13,7 @@ import {
   emptyBudget,
 } from './budgets.js';
 import { applyPolicyRuleEvent, type PolicyRules } from './policy.js';
+import { ceoOf } from './work.js';
 
 /** Governance (ADR-0027): budgets, approvals and security rules. */
 
@@ -47,6 +48,11 @@ export function applyGovernanceEvent(
   const cfo = cfoOf(context.org);
   if (event.type === EVENT_TYPES.budgetThresholdCrossed && next !== state && cfo) {
     next = addGovernanceNotice(next, context.org, event, cfo, event.id, 'budget_crossed');
+  }
+  // An office reported away tells the CEO, who decides where its agents work (ADR-0031).
+  const ceo = ceoOf(context.org);
+  if (event.type === EVENT_TYPES.officeAway && ceo) {
+    next = addGovernanceNotice(next, context.org, event, ceo, event.id, 'office_away');
   }
   const agent = context.org.agents[(event.payload as { agent?: string }).agent ?? ''];
   // An agent hired at runtime is onboarded on its first wake; founding members are not.

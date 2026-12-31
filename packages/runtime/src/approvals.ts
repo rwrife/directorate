@@ -6,6 +6,8 @@ import {
   KnowledgeSearch,
   type Ledger,
   MemoryTextIndex,
+  NOTHING_OBSERVED,
+  type OfficeObservation,
 } from '@directorate/core';
 import {
   type Actor,
@@ -33,6 +35,8 @@ export interface ApprovalRunOptions {
   readonly clock: Clock;
   readonly ids?: IdSource;
   readonly search?: KnowledgeSearch;
+  /** What this office observes of the others (ADR-0031). */
+  readonly offices?: () => Promise<OfficeObservation>;
 }
 
 const ERROR_MAX = 500;
@@ -91,6 +95,7 @@ export async function runApproval(options: ApprovalRunOptions, id: string): Prom
   try {
     const query = tool.searches?.(approval.arguments);
     if (query) await search.prepare(query);
+    const offices = (await options.offices?.()) ?? NOTHING_OBSERVED;
     const plan = tool.plan(approval.arguments, {
       model,
       definition: options.definition,
@@ -107,6 +112,7 @@ export async function runApproval(options: ApprovalRunOptions, id: string): Prom
       search,
       question: null,
       approval: approval.id,
+      offices,
     });
     if ('error' in plan) return options.ledger.append(outcome(plan.error));
     return options.ledger.append([...plan.drafts.map((d) => ({ ...base, ...d })), outcome(null)]);
