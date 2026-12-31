@@ -11,6 +11,7 @@ const STATUS: Record<ErrorCode, number> = {
   payload_too_large: 413,
   unsupported_media_type: 415,
   internal: 500,
+  bad_gateway: 502,
 };
 
 /** An error with a stable API code, rendered as `{ error: { code, message, details } }`. */

@@ -143,7 +143,7 @@ Builds the [mesh](MESH.md) on the Phase 1 foundations, in parts, each with its o
 3. Company files in the ledger: `file.written` and `file.removed`, path rules, the three-way merge and the files projection; then values owned by domain events, recording against a baseline, applying remote changes and reloading. ✅ (#115, #116)
 4. Home offices: `agent.rehomed`, `agent move`, the office fence on wakes and work, and the scheduler following moves. ✅ (#118)
 5. Direct sync: the company key, the mesh listener with sealed and signed messages, `office.advertised`, peers, the sync loop and `office list`. ✅ (#119, #120, #121)
-6. Pairing: `office invite`, `office join` and `office revoke`.
+6. Pairing: `office invite`, `office join` and `office revoke`. (`invite` and `join`: #122)
 7. Two offices in CI: daemons pair, sync both ways, work at their agents' home offices, edit the same files and converge, including after a partition.
 
 Later parts: trust and finality (Board keys, key rotation, revocation frontiers, checkpoints, the protocol floor); the Overseer (capabilities, task leases, failover, placement); repair and money (conflict records, contributions, allowances); reach and views (the git relay, LAN discovery, the mesh views).

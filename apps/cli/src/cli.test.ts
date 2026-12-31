@@ -451,6 +451,16 @@ describe('company commands', () => {
     const synced = await cli(['office', 'sync', 'acme', '--json']);
     expect(JSON.parse(synced.stdout)).toMatchObject({ canSync: true, listening: null });
     expect(await cli(['office', 'list', 'nope'])).toMatchObject({ code: 1 });
+    // Pairing needs the mesh listener, which this daemon does not run.
+    expect(await cli(['office', 'invite', 'acme'])).toMatchObject({
+      code: 1,
+      stderr: expect.stringMatching(/^error: The mesh listener is off/),
+    });
+    expect(await cli(['office', 'invite', 'acme', '--ttl', 'soon'])).toMatchObject({ code: 2 });
+    expect(await cli(['office', 'join', 'hello'])).toMatchObject({
+      code: 1,
+      stderr: 'error: This is not an invite code; they start with directorate-invite-\n',
+    });
   });
 });
 

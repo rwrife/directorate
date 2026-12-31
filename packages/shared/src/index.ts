@@ -12,5 +12,6 @@ export * from './knowledge.js';
 export * from './mesh.js';
 export * from './messaging.js';
 export * from './org.js';
+export * from './pairing.js';
 export * from './wake.js';
 export * from './work.js';

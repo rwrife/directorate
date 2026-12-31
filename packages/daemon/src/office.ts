@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -90,14 +90,33 @@ export async function createCompanyKey(office: Office, company: string): Promise
   if (existing) return existing;
   await mkdir(office.companyKeysDir, { recursive: true, mode: 0o700 });
   const key = generateCompanyKey();
-  const text = `${JSON.stringify({ epoch: key.epoch, secret: Buffer.from(key.secret).toString('base64url') })}\n`;
   try {
-    await writeFile(companyKeyPath(office, company), text, { mode: 0o600, flag: 'wx' });
+    await writeFile(companyKeyPath(office, company), keyText(key), { mode: 0o600, flag: 'wx' });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     return (await readCompanyKey(office, company)) as CompanyKey;
   }
   return key;
+}
+
+/** Keeps the key of a company this office joined, replacing any it had (ADR-0029). */
+export async function saveCompanyKey(
+  office: Office,
+  company: string,
+  key: CompanyKey,
+): Promise<void> {
+  await mkdir(office.companyKeysDir, { recursive: true, mode: 0o700 });
+  const path = companyKeyPath(office, company);
+  await writeFile(`${path}.tmp`, keyText(key), { mode: 0o600 });
+  await rename(`${path}.tmp`, path);
+}
+
+export async function removeCompanyKey(office: Office, company: string): Promise<void> {
+  await rm(companyKeyPath(office, company), { force: true });
+}
+
+function keyText(key: CompanyKey): string {
+  return `${JSON.stringify({ epoch: key.epoch, secret: Buffer.from(key.secret).toString('base64url') })}\n`;
 }
 
 function companyKeyPath(office: Office, company: string): string {

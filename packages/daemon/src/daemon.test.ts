@@ -5,6 +5,9 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  buildJoinRequest,
+  createInvite,
+  decodePairingCode,
   foundCompany,
   generateCompanyKey,
   instantiateTemplate,
@@ -39,6 +42,8 @@ import {
   type GoalDetail,
   type GoalSummary,
   type InitiativeDetail,
+  type InviteResponse,
+  type JoinResponse,
   type JsonValue,
   type MeshConfig,
   type MeshView,
@@ -63,15 +68,16 @@ import {
 import { SqliteEventStore, SqliteVectorStore } from '@directorate/storage-sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
-import { writeCompanyRepo } from './companies.js';
+import { readCompanyRepo, writeCompanyRepo } from './companies.js';
 import {
   DaemonAlreadyRunningError,
   type RunningDaemon,
   readDaemonInfo,
   startDaemon,
 } from './daemon.js';
+import { canonicalize, ownedValues } from './files-mirror.js';
 import { type Logger, silentLogger } from './logger.js';
-import { fetchOfficeInfo, httpMeshPeer, MeshRequestError } from './mesh-client.js';
+import { fetchOfficeInfo, httpMeshPeer, MeshRequestError, requestToJoin } from './mesh-client.js';
 import { createMeshHandler, type MeshCompany } from './mesh-server.js';
 import { loadOrCreateOffice } from './office.js';
 import { companyPaths, homePaths } from './paths.js';
@@ -466,6 +472,171 @@ describe('the mesh', () => {
     } finally {
       server.close();
     }
+  });
+
+  it('pairs a new office with a code, which then hosts the company and syncs it both ways', async () => {
+    const desk = await start({ mesh: listening() });
+    await createCompany(desk, { name: 'Acme' });
+    const laptop = await startDaemon({
+      home: join(home, 'laptop'),
+      port: 0,
+      logger: silentLogger,
+      officeName: 'Laptop',
+      git: false,
+      agents: false,
+      mesh: listening(),
+    });
+    daemons.push(laptop);
+    const deskId = desk.office.keys.officeId;
+    const laptopId = laptop.office.keys.officeId;
+
+    const invited = await api<DataResponse<InviteResponse>>(desk, '/v1/companies/acme/invites', {
+      method: 'POST',
+      body: {},
+    });
+    expect(invited.status).toBe(201);
+    expect(invited.body.data).toMatchObject({
+      company: 'acme',
+      office: { id: deskId, name: 'Test Office' },
+      addresses: [desk.meshUrl],
+    });
+    const code = invited.body.data.code;
+    const joinWith = (body: unknown) =>
+      api<DataResponse<JoinResponse> & ApiErrorBody>(laptop, '/v1/office/join', {
+        method: 'POST',
+        body,
+      });
+    expect((await joinWith({ code: 'directorate-invite-nope' })).status).toBe(400);
+
+    const joined = await joinWith({ code });
+    expect(joined.status).toBe(201);
+    const deskCompany = desk.companies.require('acme');
+    expect(joined.body.data).toMatchObject({
+      through: { id: deskId, name: 'Test Office' },
+      office: { id: laptopId, name: 'Laptop' },
+      company: { slug: 'acme', id: deskCompany.id, definitionProblem: null, fileConflicts: 0 },
+    });
+    const copy = laptop.companies.require('acme');
+    expect(copy.companyKey).toEqual(deskCompany.companyKey);
+    expect(copy.definition.departments).toHaveLength(6);
+    expect(joined.body.data.company.agents).toHaveLength(12);
+    expect(joined.body.data.company.agents.every((a) => a.homeOffice === deskId)).toBe(true);
+    // The files come from the ledger, so the laptop records no edits of its own.
+    const deskFiles = await readCompanyRepo(deskCompany.dir);
+    const laptopFiles = await readCompanyRepo(copy.dir);
+    for (const path of ['charter.md', 'departments/engineering/department.yaml', 'agents/ceo.md']) {
+      expect(laptopFiles.get(path)).toBe(deskFiles.get(path));
+    }
+    // company.yaml holds the same text, with the values the ledger owns written by each office.
+    const yaml = (files: Map<string, string>) => files.get('company.yaml') ?? '';
+    expect(canonicalize(yaml(laptopFiles))).toBe(canonicalize(yaml(deskFiles)));
+    expect(ownedValues(yaml(laptopFiles))).toEqual(ownedValues(yaml(deskFiles)));
+    const fileEvents = (await copy.store.readSince(0, 10_000)).filter(
+      (s) => s.event.office === laptopId && s.event.type.startsWith('file.'),
+    );
+    expect(fileEvents).toEqual([]);
+
+    // Both ways: the desk hears where the laptop is, and of the Board's message posted there.
+    const posted = await api(laptop, '/v1/companies/acme/messages', {
+      method: 'POST',
+      body: { to: '#company', body: 'Hello from the laptop' },
+    });
+    expect(posted.status).toBe(201);
+    await vi.waitFor(
+      async () => {
+        const messages = await api<MessagesPage>(
+          desk,
+          '/v1/companies/acme/channels/%23company/messages',
+        );
+        expect(messages.body.data.map((m) => m.body)).toContain('Hello from the laptop');
+      },
+      { timeout: 10_000, interval: 100 },
+    );
+    const mesh = (await api<DataResponse<MeshView>>(desk, '/v1/companies/acme/mesh')).body.data;
+    expect(mesh.offices.find((o) => o.id === laptopId)).toMatchObject({
+      name: 'Laptop',
+      status: 'enrolled',
+      addresses: [laptop.meshUrl],
+    });
+    expect(deskCompany.runner.state.rejected).toEqual([]);
+    expect(copy.runner.state.rejected).toEqual([]);
+
+    // The invite is spent: the laptop has the company, and nobody else may use it.
+    expect((await joinWith({ code })).body.error.message).toBe(
+      'This office already has the company, as "acme"',
+    );
+    const invite = decodePairingCode(code);
+    if (!invite.ok) throw new Error(invite.reason);
+    const refusal = (keys: ReturnType<typeof testOfficeKeys>, made = invite.value) =>
+      requestToJoin(made, buildJoinRequest(made, keys, { name: 'Server', addresses: [] })).then(
+        () => null,
+        (error: MeshRequestError) => [error.status, error.message],
+      );
+    expect(await refusal(testOfficeKeys(3))).toEqual([
+      403,
+      'The invite was already used by another office',
+    ]);
+    const unknown = createInvite({
+      company: deskCompany.id,
+      office: deskId,
+      addresses: [desk.meshUrl as string],
+    });
+    expect(await refusal(testOfficeKeys(3), unknown)).toEqual([
+      404,
+      'The invite is unknown or has expired; make a new one',
+    ]);
+  });
+
+  it('pairs an office without a listener of its own, which syncs by reaching out', async () => {
+    const desk = await start({ mesh: listening() });
+    await createCompany(desk, { name: 'Acme' });
+    const laptop = await startDaemon({
+      home: join(home, 'laptop'),
+      port: 0,
+      logger: silentLogger,
+      officeName: 'Laptop',
+      git: false,
+      agents: false,
+    });
+    daemons.push(laptop);
+    expect(laptop.meshUrl).toBeNull();
+    const invited = await api<DataResponse<InviteResponse>>(desk, '/v1/companies/acme/invites', {
+      method: 'POST',
+      body: { ttl_minutes: 5 },
+    });
+    const joined = await api(laptop, '/v1/office/join', {
+      method: 'POST',
+      body: { code: invited.body.data.code, slug: 'acme-co' },
+    });
+    expect(joined.status).toBe(201);
+    const channel = (daemon: RunningDaemon, slug: string) =>
+      api<MessagesPage>(daemon, `/v1/companies/${slug}/channels/%23company/messages`).then((r) =>
+        r.body.data.map((m) => m.body),
+      );
+
+    // The laptop pushes its own entries to the desk...
+    await api(laptop, '/v1/companies/acme-co/messages', {
+      method: 'POST',
+      body: { to: '#company', body: 'From the laptop' },
+    });
+    await vi.waitFor(async () => expect(await channel(desk, 'acme')).toContain('From the laptop'), {
+      timeout: 10_000,
+      interval: 100,
+    });
+    // ...and pulls the desk's, which cannot reach it, when it syncs.
+    await api(desk, '/v1/companies/acme/messages', {
+      method: 'POST',
+      body: { to: '#company', body: 'From the desk' },
+    });
+    expect((await api(laptop, '/v1/companies/acme-co/mesh/sync', { method: 'POST' })).status).toBe(
+      200,
+    );
+    expect(await channel(laptop, 'acme-co')).toContain('From the desk');
+    const mesh = (await api<DataResponse<MeshView>>(desk, '/v1/companies/acme/mesh')).body.data;
+    expect(mesh.offices.find((o) => o.id === laptop.office.keys.officeId)).toMatchObject({
+      name: 'Laptop',
+      addresses: [],
+    });
   });
 
   it('advertises where it listens once, and again only when that changes', async () => {
