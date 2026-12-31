@@ -52,7 +52,7 @@ Design: [ADR-0025](adr/0025-work-engine-goals-tasks-review-gates-and-stalls.md).
 2. ✅ The Board's view: set goals, read the work tree and tasks, sign off goals and cancel items, in the API and CLI.
 3. ✅ Planning and doing, in two pull requests: first work notices, work triggers and a **Your work** section in the agent's context; then the `goal.plan`, `task.assign` (with gate resolution from department files) and `task.update` tools, a blocker escalating to the task's creator.
 4. ✅ Reviews and audits: the `review.request`, `review.submit` and `work.audit` tools, and the template's tool lists to match.
-5. Heartbeats, stall detection and escalation, and the thrash escalation: recorded by the assignee's home office, which watches its agents' tasks.
+5. ✅ Heartbeats, stall detection and escalation, and the thrash escalation: recorded by the assignee's home office, which watches its agents' tasks (`runtime.heartbeat_minutes`, default 60).
 6. An offline simulation in CI: the `software-studio` company completes a goal end to end on scripted models.
 
 Text results stand in for deliverables until workspaces exist.

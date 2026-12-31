@@ -472,6 +472,51 @@ describe('the scheduler', () => {
     expect(await kinds(ids.dev)).toEqual(['work']);
     expect(model.work.notices).toEqual({});
   });
+
+  it('records stalls each heartbeat and thrash after a review, waking who must act', async () => {
+    const { test, ids, scheduler } = await setup({ limits: { heartbeatMinutes: 30 } });
+    await scheduler.start();
+    const { task } = await seedWork(test);
+    await scheduler.idle();
+    expect(await scheduler.checkWork()).toEqual([]);
+
+    test.clock.advance(30 * 60_000);
+    const [stalled] = await scheduler.checkWork();
+    expect(stalled).toMatchObject({ type: EVENT_TYPES.taskStalled, actor: 'system' });
+    await scheduler.idle();
+    expect((await wokeFor(test, ids.dev)).map((t) => t.entry)).toEqual([
+      (await test.model()).work.tasks[task]?.entry,
+      stalled?.id,
+    ]);
+
+    // Four rounds of requested changes: the fourth escalates to the sponsor at once.
+    for (const round of [1, 2, 3, 4]) {
+      await test.ledger.append([
+        {
+          type: EVENT_TYPES.taskSubmitted,
+          actor: ids.dev as Actor,
+          payload: { task, round, summary: 'Done.', result: 'It works.' },
+        },
+        {
+          type: EVENT_TYPES.reviewSubmitted,
+          actor: ids.head as Actor,
+          payload: {
+            task,
+            round,
+            gate: 'acceptance',
+            verdict: 'changes_requested',
+            findings: ['Not yet.'],
+          },
+        },
+      ]);
+      await scheduler.idle();
+    }
+    const escalations = await entries(test, EVENT_TYPES.taskEscalated);
+    expect(escalations.map((e) => e.payload)).toEqual([
+      { task, to: ids.ceo, level: 1, reason: 'thrash' },
+    ]);
+    expect((await wokeFor(test, ids.ceo)).map((t) => t.entry)).toContain(escalations[0]?.id);
+  });
 });
 
 async function seedGoal(test: TestCompany): Promise<void> {

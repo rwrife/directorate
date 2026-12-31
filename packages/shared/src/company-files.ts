@@ -60,6 +60,8 @@ export const companyDefaultsSchema = z.strictObject({
       context_tokens: z.int().min(2000).max(1_000_000).optional(),
       max_hops: z.int().min(1).max(100).optional(),
       max_wakes_per_hour: z.int().min(1).max(10_000).optional(),
+      /** Minutes a ready or in-progress task may go without activity before it stalls (ADR-0025). */
+      heartbeat_minutes: z.int().min(1).max(10_080).optional(),
     })
     .optional(),
 });
@@ -76,6 +78,8 @@ export interface RuntimeLimits {
   readonly maxHops: number;
   readonly maxWakesPerHour: number;
   readonly maxActiveAgents: number;
+  /** Minutes without activity before a task stalls, and between its escalations. */
+  readonly heartbeatMinutes: number;
 }
 
 export const DEFAULT_RUNTIME_LIMITS: Omit<RuntimeLimits, 'maxActiveAgents'> = {
@@ -85,6 +89,7 @@ export const DEFAULT_RUNTIME_LIMITS: Omit<RuntimeLimits, 'maxActiveAgents'> = {
   contextTokens: 12_000,
   maxHops: 6,
   maxWakesPerHour: 30,
+  heartbeatMinutes: 60,
 };
 
 export function runtimeLimits(config: CompanyDefaults): RuntimeLimits {
@@ -98,6 +103,7 @@ export function runtimeLimits(config: CompanyDefaults): RuntimeLimits {
     maxHops: r.max_hops ?? d.maxHops,
     maxWakesPerHour: r.max_wakes_per_hour ?? d.maxWakesPerHour,
     maxActiveAgents: config.concurrency.max_active_agents,
+    heartbeatMinutes: r.heartbeat_minutes ?? d.heartbeatMinutes,
   };
 }
 

@@ -476,6 +476,29 @@ export function resolveTaskGates(
 }
 
 /**
+ * Who a stalled task escalates to, one per missed heartbeat after the first (ADR-0025): its
+ * creator, then the sponsor of the assignee's department, then the Board. People who are not
+ * active, or are the assignee, are skipped, and no one is asked twice.
+ */
+export function stallEscalationChain(org: OrgState, task: TaskRecord): string[] {
+  const department = org.agents[task.assignee]?.department ?? null;
+  const people = [task.createdBy, department ? sponsorOf(org, department) : null].filter(
+    (c): c is string => c !== task.assignee && isActive(org, c),
+  );
+  return [...new Set([...people, 'board'])];
+}
+
+/**
+ * Who a thrashing task escalates to: the sponsor of the assignee's department, then the CEO, then
+ * the Board.
+ */
+export function thrashEscalationTarget(org: OrgState, task: TaskRecord): string {
+  const department = org.agents[task.assignee]?.department ?? null;
+  const candidates = [department ? sponsorOf(org, department) : null, ceoOf(org)];
+  return candidates.find((c) => c !== task.assignee && isActive(org, c)) ?? 'board';
+}
+
+/**
  * Who a blocked task escalates to: its creator, or the Board if the Board created it. If the
  * creator is the assignee or not active, the sponsor of the assignee's department, then the CEO,
  * then the Board.

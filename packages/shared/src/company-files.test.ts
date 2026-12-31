@@ -26,13 +26,14 @@ describe('runtimeLimits', () => {
 
     const custom = validate(companyDefaultsSchema, {
       ...base,
-      runtime: { max_model_calls_per_wake: 4, max_hops: 2 },
+      runtime: { max_model_calls_per_wake: 4, max_hops: 2, heartbeat_minutes: 15 },
     });
     if (!custom.ok) throw new Error(custom.reason);
     expect(runtimeLimits(custom.value)).toMatchObject({
       maxModelCallsPerWake: 4,
       maxHops: 2,
       maxWakesPerHour: 30,
+      heartbeatMinutes: 15,
     });
 
     const invalid = validate(companyDefaultsSchema, { ...base, runtime: { max_hops: 0 } });

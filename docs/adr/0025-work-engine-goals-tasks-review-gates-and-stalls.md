@@ -91,6 +91,8 @@ Phase 3 adds these tools to the runtime. An agent is still offered only the tool
 - The scheduler checks once a minute. When a task has had no activity for a heartbeat, it records `task.stalled` (level 1) and wakes the assignee. After another heartbeat with no activity it records `task.escalated` to the next level: the task's creator, then the sponsor of the assignee's department, then the Board. Each escalation wakes its target, except the Board, whose escalations are listed for it to act on.
 - A task updated to `blocked` escalates to its creator at once.
 - Only the assignee's home office records stalls and escalations, so two offices never raise the same one. Any activity on the task resets the count.
+- An escalation skips people who are not active or are the assignee, and asks no one twice; once the Board has been asked, the stall rests with it. The thrash escalation goes to the sponsor (then the CEO, then the Board), once for each round of requested changes past the third.
+- The office's scheduler checks while its agents wake by themselves, and also right after a review lands, so a thrash escalation is immediate. A daemon started with `--no-agents` records none, since no agent would act on them.
 
 ### The Board's view
 
