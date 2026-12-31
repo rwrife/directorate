@@ -156,7 +156,16 @@ Builds the [mesh](MESH.md) on the Phase 1 foundations, in parts, each with its o
 6. The protocol floor: protocol 2, `protocol.raised`, entries judged by the floor in their past, and read-only offices. ✅ (#132)
 7. Tests across offices: Board authority, backdating, sealing, forks and the floor across daemons in CI. ✅ (#133)
 
-Later parts: the Overseer (capabilities, task leases, failover, placement); repair and money (settled history, checkpoints, conflict records, contributions, allowances); reach and views (the git relay and rotating the company key, LAN discovery, the mesh views).
+**Part 3** ([ADR-0031](adr/0031-roaming-part-3-the-overseer-presence-and-placement.md)): the Overseer, presence and placement. Offices say what they can do, agents work only where they can, and when an office goes away the CEO is told and places its agents, or the Overseer does when the CEO does not.
+
+1. Design: ADR-0031. ✅ (#134)
+2. Capabilities and eligibility: protocol 3, detection, `office.labels`, capabilities in the advertisement, the agent `placement` block, `eligibility`, and its use by `agent move` and hires.
+3. Presence: observations carried in sync, `placement.away_minutes`, and `office list`.
+4. The Overseer: the report, the acting office, `office.away`, the fallback, the projection's rules for moves, and the scheduler following every change of home.
+5. The CEO: woken by `office.away`, the placement context, and `org.place`.
+6. Tests across offices: an office going away, the CEO placing its agents, the fallback, and its return across daemons in CI.
+
+Later parts: repair and money (settled history, checkpoints, conflict records, contributions, allowances, and placing tasks with execution leases once they run in workspaces); reach and views (the git relay and rotating the company key, LAN discovery, the mesh views).
 
 **Definition of done:** a simulated three-office company survives partitions, offline gaps and a revoked office in CI, converging to identical projections with every mesh invariant holding; then the same scenario runs across real machines.
 

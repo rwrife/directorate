@@ -28,7 +28,9 @@ Terms used across the Directorate docs. If you introduce a new term, add it here
 
 **Buddy.** An existing agent assigned to guide a new hire through onboarding.
 
-**Capability.** A fact an office advertises: OS and architecture, tools and runtimes, hardware, network zone, repositories present, the *names* of secrets held, availability, or human presence. Tasks declare placement constraints against capabilities.
+**Capability.** A fact an office advertises: OS and architecture, tools and runtimes, hardware, network zone, repositories present, the *names* of secrets held, availability, or human presence. Tasks declare placement constraints against capabilities. So far offices advertise their OS and architecture, model providers, tools and labels, and agents' `placement` blocks require and prefer them ([ADR-0031](adr/0031-roaming-part-3-the-overseer-presence-and-placement.md)).
+
+**Eligible office.** An office where an agent may work: enrolled, at the protocol floor, not away, serving the agent's model provider and meeting its `placement` requirements, or the office it is pinned to ([ADR-0031](adr/0031-roaming-part-3-the-overseer-presence-and-placement.md)).
 
 **Charter.** The company-wide document stating mission, values and operating rules. Read by every agent on onboarding.
 
@@ -74,7 +76,7 @@ Terms used across the Directorate docs. If you introduce a new term, add it here
 
 **Heartbeat.** Periodic liveness and progress signal from an agent or task. Missing heartbeats trigger stall detection and escalation.
 
-**Home office.** The office an agent normally wakes on. Changed only by an explicit handoff event.
+**Home office.** The office an agent normally wakes on. Changed only by an explicit handoff event (`agent.rehomed`), recorded by the Board, the CEO, or the Overseer when the agent's office is away.
 
 **Hybrid logical clock (HLC).** A timestamp combining physical time with a logical counter, so events from different offices order consistently with causality despite imperfect clocks. Ties break by office id.
 
@@ -106,11 +108,13 @@ Terms used across the Directorate docs. If you introduce a new term, add it here
 
 **Onboarding packet.** The charter, department standards and recent decisions given to a new hire.
 
-**Overseer.** The deterministic, LLM-free control plane, identical on every office, that manages membership, leases, sync, placement fallback, checkpoints and conflict routing. It keeps the mesh coherent so the CEO can focus on judgement.
+**Overseer.** The deterministic, LLM-free control plane, identical on every office, that manages membership, leases, sync, placement fallback, checkpoints and conflict routing. It keeps the mesh coherent so the CEO can focus on judgement. The present office with the lowest id writes its entries ([ADR-0031](adr/0031-roaming-part-3-the-overseer-presence-and-placement.md)).
+
+**Presence.** When an office last heard from another, by syncing with it, holding its entries, or being told by a third office. An office heard from by nobody for `placement.away_minutes` is **away**, and its agents are **stranded** until it returns or they move ([ADR-0031](adr/0031-roaming-part-3-the-overseer-presence-and-placement.md)).
 
 **Pairing code.** A short-lived, single-use code shown on an existing office and entered on a new one to authenticate the key exchange when enrolling an office.
 
-**Placement.** The decision about which office runs a task: a Board pin, the CEO's choice among eligible offices, or the Overseer's deterministic fallback.
+**Placement.** The decision about which office runs a task: a Board pin, the CEO's choice among eligible offices, or the Overseer's deterministic fallback. Until tasks run in workspaces, work is placed by where its agents work.
 
 **Policy engine.** The pure function that decides each tool call: allow it, deny it, or turn it into an approval with its reviewers, from the call's action class, the agent's autonomy, the security rules that match it and any risky tool grants.
 
