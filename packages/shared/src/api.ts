@@ -2,7 +2,14 @@ import { z } from 'zod';
 import { AUTONOMY_LEVELS, type Autonomy, SLUG_REGEX } from './company.js';
 import { HANDLE_REGEX } from './company-files.js';
 import { EVENT_ID_REGEX, type SignedEvent } from './events.js';
-import { type PageAcl, type PageKind, type PageStatus, pageFieldSchemas } from './knowledge.js';
+import {
+  ANSWER_BODY_MAX,
+  type PageAcl,
+  type PageKind,
+  type PageStatus,
+  pageFieldSchemas,
+  REFS_MAX,
+} from './knowledge.js';
 import { MESSAGE_BODY_MAX } from './messaging.js';
 import type { AgentStatus, HireSource } from './org.js';
 import type { WakeLimit, WakeOutcome } from './wake.js';
@@ -497,6 +504,45 @@ export interface CandidateInfo {
   resolution: { by: ActorRef; page: string | null; reason: string | null; at: string } | null;
   at: string;
 }
+
+/** `GET /v1/companies/:slug/questions`: open questions unless `status` says otherwise. */
+export interface QuestionSummary {
+  id: string;
+  asker: ActorRef;
+  /** Whom it was asked of: `@handle`, `#department` or `experts`. */
+  to: string;
+  status: 'open' | 'answered';
+  /** Its first line. */
+  title: string;
+  /** Who has it now: whom it was last passed on to, else whom it was routed to; none once answered. */
+  waitingOn: ActorRef[];
+  /** It reached the Board's queue: nobody else could take it, or it was passed on that far. */
+  board: boolean;
+  /** 1, or one more than the question it was asked while answering. */
+  depth: number;
+  escalations: number;
+  askedAt: string;
+  updatedAt: string;
+}
+
+/** `GET /v1/companies/:slug/questions/:question`, by id or a unique prefix of one. */
+export interface QuestionDetail extends QuestionSummary {
+  body: string;
+  routedTo: ActorRef[];
+  /** What the knowledge base returned for it when it was asked. */
+  kbHits: string[];
+  inReplyTo: string | null;
+  escalationList: { to: ActorRef; level: number; at: string }[];
+  answer: { by: ActorRef; body: string; citations: string[]; at: string } | null;
+}
+
+/** `POST /v1/companies/:slug/questions/:question/answer`: the Board answers a question. */
+export const answerQuestionRequestSchema = z.strictObject({
+  body: z.string().trim().min(1).max(ANSWER_BODY_MAX),
+  /** Refs it relies on: ids, unique prefixes or page paths. */
+  citations: z.array(z.string().trim().min(1).max(300)).max(REFS_MAX).default([]),
+});
+export type AnswerQuestionRequest = z.input<typeof answerQuestionRequestSchema>;
 
 export const SEARCH_RESULTS_DEFAULT = 10;
 export const SEARCH_RESULTS_MAX = 50;

@@ -32,6 +32,8 @@ import {
   newId,
   type PageDetail,
   type PageSummary,
+  type QuestionDetail,
+  type QuestionSummary,
   type SearchResults,
   type StreamMessage,
   type TaskDetail,
@@ -1174,6 +1176,103 @@ describe('knowledge', () => {
       resolution: { by: { id: 'board' }, page: page.id },
     });
     expect((await candidates('?status=bogus')).status).toBe(400);
+  });
+
+  it("lists the questions agents ask, and answers those that reach the Board's queue", async () => {
+    const daemon = await start();
+    await createCompany(daemon, { name: 'Acme' });
+    const company = daemon.companies.require('acme');
+    await company.runner.idle();
+    const agent = (handle: string) => company.runner.state.org.handles[handle] as `agt_${string}`;
+    const ask = async (handle: string, body: string, routedTo: string[]) => {
+      const question = newId('qst');
+      await company.ledger.append({
+        type: EVENT_TYPES.questionAsked,
+        actor: agent(handle),
+        payload: {
+          question,
+          body,
+          to: { kind: 'experts' },
+          kbHits: [],
+          depth: 1,
+          inReplyTo: null,
+          routedTo,
+        },
+      });
+      await company.runner.idle();
+      return question;
+    };
+    const engineer = await ask('software-engineer', 'How do we test the sign-up API?', [
+      agent('qa-head'),
+    ]);
+    const unclaimed = await ask('ceo', 'What does a hotfix cost us?\nRoughly.', ['board']);
+    expect(company.runner.state.rejected).toEqual([]);
+
+    const questions = '/v1/companies/acme/questions';
+    const list = (query = '') =>
+      api<DataResponse<QuestionSummary[]> & ApiErrorBody>(daemon, `${questions}${query}`);
+    expect((await list()).body.data).toEqual([
+      expect.objectContaining({
+        id: engineer,
+        asker: expect.objectContaining({ name: '@software-engineer' }),
+        to: 'experts',
+        status: 'open',
+        title: 'How do we test the sign-up API?',
+        waitingOn: [expect.objectContaining({ name: '@qa-head' })],
+        board: false,
+      }),
+      expect.objectContaining({
+        id: unclaimed,
+        title: 'What does a hotfix cost us?',
+        waitingOn: [{ id: 'board', name: 'board' }],
+        board: true,
+      }),
+    ]);
+    expect((await list('?board=true')).body.data.map((q) => q.id)).toEqual([unclaimed]);
+    expect((await list('?status=bogus')).status).toBe(400);
+
+    const show = (ref: string) =>
+      api<DataResponse<QuestionDetail> & ApiErrorBody>(daemon, `${questions}/${ref}`);
+    expect((await show(unclaimed)).body.data).toMatchObject({
+      body: 'What does a hotfix cost us?\nRoughly.',
+      routedTo: [{ id: 'board' }],
+      escalationList: [],
+      answer: null,
+    });
+    expect((await show('qst_nothing')).status).toBe(404);
+
+    type Answered = MutationResponse<QuestionDetail> & ApiErrorBody;
+    const answer = (ref: string, body: unknown) =>
+      api<Answered>(daemon, `${questions}/${ref}/answer`, { method: 'POST', body });
+    expect((await answer(unclaimed, { body: 'About a day.', citations: ['tsk_x'] })).status).toBe(
+      400,
+    );
+    expect((await answer(unclaimed, { body: '' })).status).toBe(400);
+    const answered = await answer(unclaimed, { body: 'About a day of an engineer.' });
+    expect(answered.status).toBe(200);
+    expect(answered.body.data).toMatchObject({
+      status: 'answered',
+      waitingOn: [],
+      answer: { by: { id: 'board' }, body: 'About a day of an engineer.', citations: [] },
+    });
+    // The CEO is told; the Board may answer any question, even one an agent holds.
+    expect(company.runner.state.knowledge.notices[agent('ceo')]).toMatchObject([
+      { item: unclaimed, reason: 'question_answered' },
+    ]);
+    expect((await answer(unclaimed, { body: 'Again.' })).status).toBe(409);
+    // Questions asked moments apart share the start of their ids, so it matches both.
+    let shared = 0;
+    while (engineer[shared] === unclaimed[shared]) shared++;
+    expect((await show(engineer.slice(0, Math.max(shared, 8)))).body.error.message).toContain(
+      'matches 2 questions',
+    );
+    expect((await answer(engineer, { body: 'Ask QA.' })).status).toBe(200);
+    expect((await list()).body.data).toEqual([]);
+    expect((await list('?status=answered')).body.data.map((q) => q.id)).toEqual([
+      engineer,
+      unclaimed,
+    ]);
+    expect((await list('?status=all&board=true')).body.data.map((q) => q.id)).toEqual([unclaimed]);
   });
 
   it('mirrors pages to wiki/ and records edits made to the files', async () => {

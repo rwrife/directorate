@@ -4,6 +4,7 @@ import {
   type AgentsPage,
   API_PREFIX,
   type ApiErrorBody,
+  answerQuestionRequestSchema,
   archivePageRequestSchema,
   cancelWorkRequestSchema,
   createCompanyRequestSchema,
@@ -38,6 +39,7 @@ import { searchKnowledge } from './knowledge.js';
 import type { Logger } from './logger.js';
 import { agentInbox, channelMessages, listChannels, postBoardMessage } from './messages.js';
 import { type Office, officeInfo } from './office.js';
+import { answerQuestion, listQuestions, questionDetail } from './questions.js';
 import type { TemplateLibrary } from './templates.js';
 import { wakeAgent } from './wakes.js';
 import {
@@ -324,6 +326,34 @@ export function createApiHandler(
         await company.runner.idle();
         const status = query.get('status') ?? undefined;
         return ok({ data: listCandidates(company, { status }) });
+      },
+    }),
+    route('/companies/:slug/questions', {
+      GET: async ({ params, query }) => {
+        const company = companies.require(params.slug as string);
+        await company.runner.idle();
+        const board = query.get('board');
+        if (board !== null && board !== 'true' && board !== 'false') {
+          throw new ApiError('bad_request', '"board" must be true or false');
+        }
+        const filter = { status: query.get('status') ?? undefined, board: board === 'true' };
+        return ok({ data: listQuestions(company, filter) });
+      },
+    }),
+    route('/companies/:slug/questions/:question', {
+      GET: async ({ params }) => {
+        const company = companies.require(params.slug as string);
+        await company.runner.idle();
+        return ok({ data: questionDetail(company, params.question as string) });
+      },
+    }),
+    route('/companies/:slug/questions/:question/answer', {
+      POST: async (request) => {
+        const input = request.body(answerQuestionRequestSchema);
+        const company = companies.require(request.params.slug as string);
+        const ref = request.params.question as string;
+        const { question, events } = await answerQuestion(company, ref, input);
+        return ok({ data: question, events });
       },
     }),
     route('/companies/:slug/knowledge/search', {

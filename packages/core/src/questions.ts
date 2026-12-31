@@ -1,4 +1,4 @@
-import type { QuestionTarget } from '@directorate/shared';
+import { EVENT_TYPES, type EventDraft, type QuestionTarget } from '@directorate/shared';
 import type { CompanyModel } from './company-model.js';
 import { curatorOf, type QuestionRecord } from './knowledge.js';
 import { bm25Scores, MemoryTextIndex, words } from './text-index.js';
@@ -7,7 +7,8 @@ import { bm25Scores, MemoryTextIndex, words } from './text-index.js';
  * Routing questions (ADR-0026). The expert directory profiles each agent from what everyone may
  * see: its identity and declared skills, and what it has done in the open. A question for the
  * experts goes to the best match; an ask-board question to the department's best-matching member;
- * and when nobody matches, down a chain of fallbacks that ends with the Board.
+ * and when nobody matches, down a chain of fallbacks that ends with the Board. A question nobody
+ * answers in time is passed on, down a similar chain.
  */
 
 /** Recent items of each kind a profile draws on. */
@@ -157,4 +158,75 @@ export function openQuestionsFor(model: CompanyModel, agent: string): QuestionRe
           (q.to.kind === 'department' && q.to.department === department)),
     )
     .sort((a, b) => a.askedAt - b.askedAt || (a.id < b.id ? -1 : 1));
+}
+
+/** Who has an open question now: whom it was last passed on to, else whom it was routed to. */
+export function questionHolders(question: QuestionRecord): QuestionRoute[] {
+  const last = question.escalations.at(-1);
+  return last ? [last.to] : [...question.routedTo];
+}
+
+/** Whether a question reached the Board's queue, by routing or by being passed on. */
+export const reachedBoard = (question: QuestionRecord): boolean =>
+  question.routedTo.includes('board') || question.escalations.some((e) => e.to === 'board');
+
+/**
+ * Whom an unanswered question is passed on to next (ADR-0026): the head of the department it was
+ * routed into (its own, for an ask-board question), then the curator, then the Board, skipping the
+ * asker, anyone already asked and anyone not active. Null once it has reached the Board.
+ */
+export function nextQuestionHolder(
+  model: CompanyModel,
+  question: QuestionRecord,
+): QuestionRoute | null {
+  if (reachedBoard(question)) return null;
+  const { org } = model;
+  const asked = new Set([...question.routedTo, ...question.escalations.map((e) => e.to)]);
+  const routee = question.routedTo[0];
+  const departmentId =
+    question.to.kind === 'department'
+      ? question.to.department
+      : routee
+        ? org.agents[routee]?.department
+        : null;
+  const department = departmentId ? org.departments[departmentId] : undefined;
+  const eligible = (id: string | null | undefined): id is string =>
+    !!id && id !== question.asker && !asked.has(id) && org.agents[id]?.status === 'active';
+  const chain = [department ? org.handles[department.head] : undefined, curatorOf(org)];
+  return chain.find(eligible) ?? 'board';
+}
+
+/**
+ * The open questions an office passes on now (ADR-0026): those its agents asked that have waited
+ * `answerMs` since they were asked or last passed on. A question whose asker is no longer active
+ * is left alone.
+ */
+export function dueQuestionEscalations(
+  model: CompanyModel,
+  office: string,
+  now: number,
+  answerMs: number,
+): EventDraft[] {
+  const drafts: EventDraft[] = [];
+  const questions = Object.values(model.knowledge.questions).sort(
+    (a, b) => a.askedAt - b.askedAt || (a.id < b.id ? -1 : 1),
+  );
+  for (const question of questions) {
+    if (question.status !== 'open') continue;
+    const asker = model.org.agents[question.asker];
+    if (asker?.homeOffice !== office || asker.status !== 'active') continue;
+    const since = question.escalations.at(-1)?.at ?? question.askedAt;
+    if (now - since < answerMs) continue;
+    const to = nextQuestionHolder(model, question);
+    if (!to) continue;
+    drafts.push({
+      type: EVENT_TYPES.questionEscalated,
+      actor: 'system',
+      subject: question.id,
+      causationId: question.entry,
+      correlationId: question.entry,
+      payload: { question: question.id, to, level: question.escalations.length + 1 },
+    });
+  }
+  return drafts;
 }

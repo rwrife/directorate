@@ -2,6 +2,7 @@ import {
   type Clock,
   type CompanyDefinition,
   type CompanyModel,
+  dueQuestionEscalations,
   type KnowledgeSearch,
   type Ledger,
   type MessageRecord,
@@ -12,6 +13,7 @@ import {
   EVENT_TYPES,
   type EventDraft,
   type IdSource,
+  knowledgeSettings,
   parseChannel,
   type RuntimeLimits,
   type SignedEvent,
@@ -30,8 +32,9 @@ import { runWake, type WakeResult, type WakeTrigger } from './wake.js';
  * recorded as `trigger.dropped`. Work and questions have no hop limit: questions have a depth
  * limit instead.
  *
- * While agents wake by themselves, the scheduler also watches its agents' tasks (ADR-0025): once a
- * minute, and whenever a review lands, it records the stalls and escalations that are due.
+ * While agents wake by themselves, the scheduler also watches its agents' tasks (ADR-0025) and
+ * questions (ADR-0026): once a minute, and whenever a review lands, it records the stalls and
+ * escalations that are due.
  */
 
 /** Entries that can leave work notices. */
@@ -132,8 +135,9 @@ export class Scheduler {
   }
 
   /**
-   * Records the stalls and escalations due on this office's tasks now, and returns them. Runs
-   * once a minute and after reviews while agents wake by themselves.
+   * Records the stalls and escalations due now on this office's tasks, and on the questions its
+   * agents asked, and returns them. Runs once a minute and after reviews while agents wake by
+   * themselves.
    */
   async checkWork(): Promise<SignedEvent[]> {
     let written: SignedEvent[] = [];
@@ -146,13 +150,14 @@ export class Scheduler {
   async #recordDueWork(): Promise<SignedEvent[]> {
     if (this.#stopped) return [];
     const model = await this.#options.state();
+    const { office, clock } = this.#options;
+    const now = clock.now();
     const heartbeatMs = this.#options.limits().heartbeatMinutes * 60_000;
-    const drafts = dueWorkEntries(
-      model,
-      this.#options.office,
-      this.#options.clock.now(),
-      heartbeatMs,
-    );
+    const answerMs = knowledgeSettings(this.#options.definition().config).answerMinutes * 60_000;
+    const drafts = [
+      ...dueWorkEntries(model, office, now, heartbeatMs),
+      ...dueQuestionEscalations(model, office, now, answerMs),
+    ];
     return drafts.length > 0 ? this.#options.ledger.append(drafts) : [];
   }
 

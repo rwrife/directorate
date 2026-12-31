@@ -4,6 +4,7 @@ import {
   companyDefaultsSchema,
   DEFAULT_RUNTIME_LIMITS,
   insertYamlKeys,
+  knowledgeSettings,
   parseYaml,
   runtimeLimits,
   splitFrontmatter,
@@ -42,6 +43,18 @@ describe('runtimeLimits', () => {
       reason: expect.stringContaining('runtime.max_hops'),
     });
     expect(validate(companyDefaultsSchema, { ...base, runtime: { typo: 1 } }).ok).toBe(false);
+  });
+
+  it('reads how long questions wait before they are passed on', () => {
+    const settings = (knowledge?: unknown) => {
+      const config = validate(companyDefaultsSchema, { ...base, knowledge });
+      return config.ok ? knowledgeSettings(config.value) : config.reason;
+    };
+    expect(settings()).toEqual({ answerMinutes: 60 });
+    expect(settings({ answer_minutes: 15 })).toEqual({ answerMinutes: 15 });
+    expect(settings({ answer_minutes: 0 })).toMatch(/knowledge\.answer_minutes/);
+    expect(settings({ answer_minutes: 1.5 })).toMatch(/knowledge\.answer_minutes/);
+    expect(settings({ typo: 1 })).toMatch(/knowledge/);
   });
 });
 

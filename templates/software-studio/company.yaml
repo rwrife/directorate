@@ -30,3 +30,9 @@ concurrency:
 #   max_hops: 6
 #   max_wakes_per_hour: 30
 #   heartbeat_minutes: 60
+
+# Optional knowledge settings, shown with their defaults. A question nobody answers within
+# answer_minutes is passed on: to the head of the department it went to, then the CKO, then the
+# Board.
+# knowledge:
+#   answer_minutes: 60

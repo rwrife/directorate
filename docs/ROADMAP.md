@@ -71,7 +71,7 @@ Design: [ADR-0026](adr/0026-knowledge-wiki-search-questions-and-curation.md). Pu
 2. Search: the index port with in-memory and SQLite FTS5 adapters, ranking over the visible documents, the corpus with each document's audience, the daemon keeping it current, and search for the Board in the API and CLI. ✅
 3. The wiki in the company repo: the Board's wiki commands in the API and CLI, pages mirrored to `wiki/` and committed with an export log, and edits made outside Directorate reconciled. ✅
 4. Reading and writing: the `knowledge.search`, `wiki.read` and `wiki.write` tools, retrieved knowledge in every wake's context, and the template's tool lists for them. ✅
-5. Questions: the `knowledge.ask` and `knowledge.answer` tools, the expert directory, the `knowledge` trigger, escalation of unanswered questions, the Board's question queue and commands, and the template's tool lists for them. Asking, answering, routing and question wakes ✅; escalation and the Board's queue are next.
+5. Questions: the `knowledge.ask` and `knowledge.answer` tools, the expert directory, the `knowledge` trigger, escalation of unanswered questions, the Board's question queue and commands, and the template's tool lists for them. ✅ (#84, #85)
 6. Curation: the `knowledge.reject` and `wiki.review` tools, batched review requests, stale pages, goal summaries, and the curation tools for the CKO and the CEO as its fallback.
 7. Semantic search: optional embeddings through the provider, the exact-scan vector store and hybrid ranking.
 8. An offline simulation: the demo model searches, asks, answers and curates, and a daemon test shows knowledge being reused.

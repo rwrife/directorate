@@ -1,6 +1,12 @@
 import { type Actor, EVENT_TYPES, type EventDraft, newId } from '@directorate/shared';
 import { describe, expect, it } from 'vitest';
-import { expertProfiles, openQuestionsFor, routeQuestion } from './questions.js';
+import {
+  dueQuestionEscalations,
+  expertProfiles,
+  openQuestionsFor,
+  questionHolders,
+  routeQuestion,
+} from './questions.js';
 import {
   appendChecked,
   foundTestCompany,
@@ -156,5 +162,72 @@ describe('open questions for an agent', () => {
       citations: [],
     });
     expect(await open(agents.dev)).toEqual([board, expert]);
+  });
+});
+
+describe('unanswered questions', () => {
+  const HOUR = 3_600_000;
+
+  it('are passed on each hour to the head, then the curator, then the Board', async () => {
+    const { test, agents, ask, model } = await company();
+    const office = test.keys.officeId;
+    // QA asks the experts, and the question reaches an engineer.
+    const question = await ask(agents.qa, { routedTo: [agents.dev] });
+    const asked = (await model()).knowledge.questions[question]?.askedAt as number;
+    const pass = async (now: number) => {
+      test.clock.set(now);
+      const drafts = dueQuestionEscalations(await model(), office, now, HOUR);
+      if (drafts.length > 0) await test.ledger.append(drafts);
+      return drafts.map((d) => d.payload);
+    };
+
+    expect(await pass(asked + HOUR - 1)).toEqual([]);
+    expect(await pass(asked + HOUR)).toEqual([{ question, to: agents.head, level: 1 }]);
+    // The hour restarts once it is passed on.
+    expect(await pass(asked + 2 * HOUR - 1)).toEqual([]);
+    expect(await pass(asked + 2 * HOUR)).toEqual([{ question, to: agents.cko, level: 2 }]);
+    expect(await pass(asked + 3 * HOUR)).toEqual([{ question, to: 'board', level: 3 }]);
+    expect(await pass(asked + 10 * HOUR)).toEqual([]);
+
+    const done = (await model()).knowledge.questions[question];
+    expect(done?.escalations.map((e) => e.to)).toEqual([agents.head, agents.cko, 'board']);
+    expect(questionHolders(done as never)).toEqual(['board']);
+    // Each one it reached was told; the Board has no notices.
+    expect((await model()).knowledge.notices[agents.cko]).toMatchObject([
+      { item: question, reason: 'question_escalated' },
+    ]);
+    expect((await model()).rejected).toEqual([]);
+  });
+
+  it("skip the asker and anyone already asked, and only their asker's office passes them on", async () => {
+    const { test, agents, ok, ask, model } = await company();
+    const office = test.keys.officeId;
+    // The head of eng asks its own ask board: the head is skipped for the curator.
+    const board = await ask(agents.head, {
+      to: { kind: 'department', department: 'eng' },
+      routedTo: [agents.dev],
+    });
+    // A direct question to the curator skips straight to the Board.
+    const direct = await ask(agents.dev, {
+      to: { kind: 'agent', agent: agents.cko },
+      routedTo: [agents.cko],
+    });
+    // Nothing is passed on from a question that already waits for the Board, or is answered.
+    await ask(agents.ceo, { routedTo: ['board'] });
+    const answered = await ask(agents.cto, { routedTo: [agents.qa] });
+    await ok(agents.qa, EVENT_TYPES.questionAnswered, {
+      question: answered,
+      body: 'Done.',
+      citations: [],
+    });
+
+    const later = test.clock.now() + HOUR;
+    expect(dueQuestionEscalations(await model(), 'ofc_elsewhere', later, HOUR)).toEqual([]);
+    expect(
+      dueQuestionEscalations(await model(), office, later, HOUR).map((d) => d.payload),
+    ).toEqual([
+      { question: board, to: agents.cko, level: 1 },
+      { question: direct, to: 'board', level: 1 },
+    ]);
   });
 });

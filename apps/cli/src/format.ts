@@ -16,6 +16,8 @@ import type {
   OrgProblemInfo,
   PageDetail,
   PageSummary,
+  QuestionDetail,
+  QuestionSummary,
   SearchResults,
   TaskDetail,
   TaskSummary,
@@ -246,6 +248,53 @@ export function candidateRows(candidates: readonly CandidateInfo[]): string {
       c.title,
     ]),
   );
+}
+
+export function questionRows(questions: readonly QuestionSummary[]): string {
+  return table(
+    ['id', 'status', 'from', 'to', 'waiting on', 'title'],
+    questions.map((q) => [
+      q.id,
+      q.status,
+      q.asker.name,
+      q.to,
+      q.status === 'answered' ? '-' : q.waitingOn.map((a) => a.name).join(', '),
+      q.title,
+    ]),
+  );
+}
+
+/** A question: its record, the question, and its answer if it has one. */
+export function questionCard(question: QuestionDetail): string {
+  const passedOn = question.escalationList.map((e) => `${e.to.name} at ${minute(e.at)}`);
+  const lines = [
+    `Question ${question.id}`,
+    fields([
+      ['status', question.status],
+      ['from', question.asker.name],
+      ['to', question.to],
+      ['routed to', question.routedTo.map((r) => r.name).join(', ')],
+      ...(passedOn.length > 0 ? [['passed on to', passedOn.join(', ')] as const] : []),
+      ...(question.status === 'open'
+        ? [['waiting on', question.waitingOn.map((a) => a.name).join(', ')] as const]
+        : []),
+      ['asked', minute(question.askedAt)],
+      ...(question.inReplyTo ? [['asked while answering', question.inReplyTo] as const] : []),
+    ]),
+    '',
+    question.body,
+  ];
+  if (question.kbHits.length > 0) {
+    lines.push('', 'The knowledge base offered', ...question.kbHits.map((h) => `  - ${h}`));
+  }
+  const { answer } = question;
+  if (answer) {
+    lines.push('', `Answered by ${answer.by.name} at ${minute(answer.at)}`, '', answer.body);
+    if (answer.citations.length > 0) {
+      lines.push('', 'Citations', ...answer.citations.map((c) => `  - ${c}`));
+    }
+  }
+  return lines.join('\n');
 }
 
 /** Search results, best first: title, then source, ref and score, then the snippet. */

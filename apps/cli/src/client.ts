@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import {
   type AgentDetail,
   type AgentsPage,
+  type AnswerQuestionRequest,
   API_PREFIX,
   type ApiErrorBody,
   type ArchivePageRequest,
@@ -26,6 +27,8 @@ import {
   type PageDetail,
   type PageSummary,
   type PostMessageRequest,
+  type QuestionDetail,
+  type QuestionSummary,
   type RevisePageRequest,
   type SearchResults,
   type SetGoalRequest,
@@ -331,6 +334,46 @@ export class DaemonClient {
         `/companies/${enc(slug)}/knowledge/candidates${suffix}`,
       )
     ).data;
+  }
+
+  /** Questions; open ones unless `status` says otherwise, and only the Board's with `board`. */
+  async questions(
+    slug: string,
+    filter: { status?: string; board?: boolean } = {},
+  ): Promise<QuestionSummary[]> {
+    const params = new URLSearchParams();
+    if (filter.status) params.set('status', filter.status);
+    if (filter.board) params.set('board', 'true');
+    const suffix = params.size > 0 ? `?${params}` : '';
+    return (
+      await this.#request<DataResponse<QuestionSummary[]>>(
+        'GET',
+        `/companies/${enc(slug)}/questions${suffix}`,
+      )
+    ).data;
+  }
+
+  /** A question by id or unique id prefix. */
+  async question(slug: string, ref: string): Promise<QuestionDetail> {
+    return (
+      await this.#request<DataResponse<QuestionDetail>>(
+        'GET',
+        `/companies/${enc(slug)}/questions/${enc(ref)}`,
+      )
+    ).data;
+  }
+
+  answerQuestion(
+    slug: string,
+    ref: string,
+    request: AnswerQuestionRequest,
+  ): Promise<MutationResponse<QuestionDetail>> {
+    return this.#request(
+      'POST',
+      `/companies/${enc(slug)}/questions/${enc(ref)}/answer`,
+      request,
+      randomUUID(),
+    );
   }
 
   /** Searches a company's knowledge as the Board, or as an agent with `as`. */
