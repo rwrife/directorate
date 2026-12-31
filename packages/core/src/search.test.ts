@@ -1,7 +1,13 @@
 import { type Actor, EVENT_TYPES, type EventDraft, newId } from '@directorate/shared';
 import { describe, expect, it } from 'vitest';
 import { type PageRecord, pagePathFor } from './knowledge.js';
-import { KnowledgeSearch, knowledgeCorpus, pageSections, snippetOf } from './search.js';
+import {
+  KnowledgeSearch,
+  knowledgeCorpus,
+  pageSections,
+  pageSectionText,
+  snippetOf,
+} from './search.js';
 import {
   appendChecked,
   boardPost,
@@ -107,6 +113,16 @@ describe('page sections', () => {
       { anchor: 'section', headings: ['Ünïcode 日本', '日本'], text: 'Words.' },
     ]);
     expect(pageSections('   ')).toEqual([]);
+
+    // A section in full: its heading and everything under it, up to the next heading as high.
+    expect(pageSectionText(body, 'setup')).toBe(
+      body.slice(body.indexOf('# Setup'), body.indexOf('# Ü') - 1),
+    );
+    expect(pageSectionText(body, 'install')).toBe(
+      '## Install\nRun the installer.\n```sh\n# not a heading\n```',
+    );
+    expect(pageSectionText(body, 'section')).toBe('### 日本\nWords.');
+    expect(pageSectionText(body, 'nope')).toBeNull();
   });
 });
 

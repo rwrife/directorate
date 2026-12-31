@@ -270,3 +270,43 @@ export const questionEscalatedPayloadSchema = z.strictObject({
   level: z.int().min(1).max(10),
 });
 export type QuestionEscalatedPayload = z.infer<typeof questionEscalatedPayloadSchema>;
+
+/** Results the `knowledge.search` tool returns at most. */
+export const KNOWLEDGE_SEARCH_TOOL_MAX = 10;
+
+const writtenRef = z.string().trim().min(1).max(300);
+
+/** Arguments of the `knowledge.search` tool. Unknown keys are ignored: models add them. */
+export const knowledgeSearchArgumentsSchema = z.object({
+  query: z.string().trim().min(1).max(500),
+  limit: z.number().int().min(1).max(KNOWLEDGE_SEARCH_TOOL_MAX).nullish(),
+});
+export type KnowledgeSearchArguments = z.infer<typeof knowledgeSearchArgumentsSchema>;
+
+/** Arguments of the `wiki.read` tool: a page (id, prefix or path, optionally `#section`) or a candidate. */
+export const wikiReadArgumentsSchema = z.object({ ref: writtenRef });
+export type WikiReadArguments = z.infer<typeof wikiReadArgumentsSchema>;
+
+/**
+ * Arguments of the `wiki.write` tool: a new page, or a revision of `page` naming the revision read
+ * as `base`, where fields left out keep their values.
+ */
+export const wikiWriteArgumentsSchema = z.object({
+  page: writtenRef.nullish(),
+  base: z.string().trim().toLowerCase().min(1).max(64).nullish(),
+  title: title.nullish(),
+  kind: z.enum(PAGE_KINDS).nullish(),
+  /** A department, with or without `#`, or `none`. */
+  department: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .transform((d) => d.replace(/^#/, ''))
+    .nullish(),
+  /** Who may read it; empty for everyone. */
+  readers: z.array(z.string().trim().toLowerCase()).max(ACL_MAX).nullish(),
+  body: text(PAGE_BODY_MAX).nullish(),
+  sources: z.array(writtenRef).max(REFS_MAX).nullish(),
+  resolves: z.array(writtenRef).max(REFS_MAX).nullish(),
+});
+export type WikiWriteArguments = z.infer<typeof wikiWriteArgumentsSchema>;
