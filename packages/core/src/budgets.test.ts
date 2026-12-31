@@ -1,6 +1,6 @@
 import { type Actor, EVENT_TYPES, type EventDraft } from '@directorate/shared';
 import { describe, expect, it } from 'vitest';
-import { companyBudgetDraft, scopeBudget } from './budgets.js';
+import { budgetHeadroom, companyBudgetDraft, dueCrossings, scopeBudget } from './budgets.js';
 import { appendChecked, foundTestCompany, seedWork } from './testing/index.js';
 
 const WAKE = 'wak_01ARYZ6S41TSV4RRFFQ69G5FAV';
@@ -130,5 +130,43 @@ describe('budgets', () => {
     expect(
       companyBudgetDraft((await test.model()).governance.budget, edited)?.payload,
     ).toMatchObject({ tokens: 900 });
+  });
+
+  it('records each threshold once per scope, period and cap, and only from the system', async () => {
+    const test = await foundTestCompany();
+    const dev = (await test.model()).org.handles.dev as Actor;
+    const scope = `agent:${dev}`;
+    await appendChecked(test, cap(scope, 1000));
+    await test.ledger.append([woke(dev), called(dev, 850), slept(dev)]);
+    const budget = async () => (await test.model()).governance.budget;
+
+    const warn = dueCrossings(await budget(), test.clock.now());
+    expect(warn.map((d) => [d.actor, d.subject, d.payload])).toEqual([
+      ['system', dev, { scope, period: '2026-01', level: 'warn', spent: 850, cap: 1000 }],
+    ]);
+    expect(budgetHeadroom(await budget(), ['company', scope], test.clock.now())).toBe(150);
+    expect(budgetHeadroom(await budget(), [scope], test.clock.now(), () => 100)).toBe(50);
+    expect(budgetHeadroom(await budget(), ['company'], test.clock.now())).toBeNull();
+    await test.ledger.append(warn);
+    // Another office recording the same crossing changes nothing.
+    expect(await appendChecked(test, warn[0] as EventDraft)).toBeUndefined();
+    expect(Object.keys((await budget()).crossings)).toHaveLength(1);
+    expect(dueCrossings(await budget(), test.clock.now())).toEqual([]);
+    expect(await appendChecked(test, { ...(warn[0] as EventDraft), actor: 'board' })).toBe(
+      'Only the system records budget thresholds',
+    );
+
+    await test.ledger.append([woke(dev), called(dev, 200), slept(dev)]);
+    expect(dueCrossings(await budget(), test.clock.now()).map((d) => d.payload)).toEqual([
+      { scope, period: '2026-01', level: 'pause', spent: 1050, cap: 1000 },
+    ]);
+    // A higher cap can be crossed again in the same month, and a new month starts afresh.
+    await appendChecked(test, cap(scope, 1200));
+    expect(dueCrossings(await budget(), test.clock.now()).map((d) => d.payload)).toEqual([
+      { scope, period: '2026-01', level: 'warn', spent: 1050, cap: 1200 },
+    ]);
+    test.clock.advance(31 * DAY);
+    expect(dueCrossings(await budget(), test.clock.now())).toEqual([]);
+    expect(budgetHeadroom(await budget(), [scope], test.clock.now())).toBe(1200);
   });
 });

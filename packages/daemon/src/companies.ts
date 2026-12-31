@@ -475,6 +475,17 @@ export class CompanyService {
           posted: result.posted.length,
         });
       },
+      onThreshold: ({ scope, period, level, spent, cap }) => {
+        const [kind, id = ''] = scope.split(':');
+        const name = kind === 'agent' ? `@${handle(id)}` : kind === 'department' ? `#${id}` : scope;
+        logger.warn(level === 'pause' ? 'Budget paused' : 'Budget warning', {
+          slug,
+          scope: name,
+          period,
+          spent,
+          cap,
+        });
+      },
       onError: (error) =>
         logger.error('Scheduling agents failed', { slug, error: (error as Error).message }),
     });

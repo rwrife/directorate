@@ -22,6 +22,7 @@ import {
   type CompanySummary,
   type DataResponse,
   EVENT_TYPES,
+  EVENTS_PAGE_MAX,
   type EventsPage,
   type GoalDetail,
   type GoalSummary,
@@ -42,7 +43,7 @@ import {
   type WakeSummary,
 } from '@directorate/shared';
 import { SqliteEventStore, SqliteVectorStore } from '@directorate/storage-sqlite';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { writeCompanyRepo } from './companies.js';
 import {
@@ -51,7 +52,7 @@ import {
   readDaemonInfo,
   startDaemon,
 } from './daemon.js';
-import { silentLogger } from './logger.js';
+import { type Logger, silentLogger } from './logger.js';
 import { loadOrCreateOffice } from './office.js';
 import { companyPaths, homePaths } from './paths.js';
 import { createModelRouter } from './providers.js';
@@ -76,7 +77,9 @@ afterEach(async () => {
  * Git is off unless a test is about versioning: spawning git is slow, especially on Windows.
  * Agents only wake when the Board wakes them, unless a test is about them answering by themselves.
  */
-async function start(options: { git?: boolean; agents?: boolean } = {}): Promise<RunningDaemon> {
+async function start(
+  options: { git?: boolean; agents?: boolean; logger?: Logger } = {},
+): Promise<RunningDaemon> {
   const daemon = await startDaemon({
     home,
     port: 0,
@@ -666,6 +669,35 @@ describe('budgets', () => {
     const yaml = await readFile(join(homePaths(home).companiesDir, 'acme', 'company.yaml'), 'utf8');
     expect(yaml).toMatch(/^ {2}tokens_per_month: 2000000$/m);
     expect(yaml).toMatch(/^ {2}warn_at: 0.5$/m);
+  });
+
+  it('records and logs the thresholds a lower cap crosses, and shows the scope paused', async () => {
+    const warnings: unknown[][] = [];
+    const logger = { ...silentLogger, warn: (...args: unknown[]) => warnings.push(args) };
+    const daemon = await start({ logger });
+    await createCompany(daemon, { name: 'Acme' });
+    await api(daemon, '/v1/companies/acme/agents/eng-head/wake', { method: 'POST' });
+    const capped = await setBudget(daemon, { scope: '@eng-head', tokens: 1000 });
+    expect(capped.body.data.scopes.find((s) => s.name === '@eng-head')?.status).toBe('paused');
+
+    await vi.waitFor(() => expect(warnings).toHaveLength(2));
+    const spent = capped.body.data.scopes.find((s) => s.name === '@eng-head')?.spent;
+    const period = capped.body.data.period;
+    expect(warnings).toEqual([
+      ['Budget warning', { slug: 'acme', scope: '@eng-head', period, spent, cap: 1000 }],
+      ['Budget paused', { slug: 'acme', scope: '@eng-head', period, spent, cap: 1000 }],
+    ]);
+    const events = await api<EventsPage>(
+      daemon,
+      `/v1/companies/acme/events?limit=${EVENTS_PAGE_MAX}`,
+    );
+    const crossed = events.body.data
+      .map((r) => r.event)
+      .filter((e) => e.type === 'budget.threshold_crossed');
+    expect(crossed.map((e) => [e.actor, (e.payload as { level: string }).level])).toEqual([
+      ['system', 'warn'],
+      ['system', 'pause'],
+    ]);
   });
 
   it('records edits to the budget in company.yaml made while the daemon was down', async () => {

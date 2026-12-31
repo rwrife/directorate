@@ -45,6 +45,7 @@ export const EVENT_TYPES = {
   questionAnswered: 'question.answered',
   questionEscalated: 'question.escalated',
   budgetSet: 'budget.set',
+  budgetThresholdCrossed: 'budget.threshold_crossed',
 } as const;
 
 export const AUTONOMY_LEVELS = ['supervised', 'balanced', 'autonomous'] as const;

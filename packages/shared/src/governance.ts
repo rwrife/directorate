@@ -50,3 +50,17 @@ export const budgetSetPayloadSchema = z
     path: ['warnAt'],
   });
 export type BudgetSetPayload = z.infer<typeof budgetSetPayloadSchema>;
+
+export const BUDGET_LEVELS = ['warn', 'pause'] as const;
+export type BudgetLevel = (typeof BUDGET_LEVELS)[number];
+
+/** Recorded by the system the first time a scope's spend reaches a level of its cap in a period. */
+export const budgetThresholdCrossedPayloadSchema = z.strictObject({
+  scope: z.string().max(100).regex(BUDGET_SCOPE_REGEX, 'Expected a budget scope'),
+  /** The calendar month (`2027-01`), or `total` for a goal. */
+  period: z.string().regex(/^(?:\d{4}-\d{2}|total)$/, 'Expected YYYY-MM or total'),
+  level: z.enum(BUDGET_LEVELS),
+  spent: z.int().min(0).max(Number.MAX_SAFE_INTEGER),
+  cap: z.int().positive().max(Number.MAX_SAFE_INTEGER),
+});
+export type BudgetThresholdCrossedPayload = z.infer<typeof budgetThresholdCrossedPayloadSchema>;

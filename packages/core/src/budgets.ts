@@ -1,7 +1,9 @@
 import {
+  type BudgetLevel,
   type BudgetSetPayload,
   type BudgetStatus,
   budgetSetPayloadSchema,
+  budgetThresholdCrossedPayloadSchema,
   type CompanyDefaults,
   DEFAULT_PAUSE_AT,
   DEFAULT_WARN_AT,
@@ -38,6 +40,8 @@ export interface BudgetState {
   readonly pauseAt: number;
   /** Tokens spent per scope and period: a UTC month (`2027-01`), or `total` for a goal. */
   readonly spent: Readonly<Record<string, Readonly<Record<string, number>>>>;
+  /** The `budget.threshold_crossed` entry for each scope, period, level and cap, by `crossingKey`. */
+  readonly crossings: Readonly<Record<string, string>>;
 }
 
 export const emptyBudget = (): BudgetState => ({
@@ -45,7 +49,21 @@ export const emptyBudget = (): BudgetState => ({
   warnAt: DEFAULT_WARN_AT,
   pauseAt: DEFAULT_PAUSE_AT,
   spent: {},
+  crossings: {},
 });
+
+/**
+ * Identifies a crossing. The cap is part of it, so a scope whose cap is raised can cross the same
+ * level again in the same period.
+ */
+export function crossingKey(
+  scope: string,
+  period: string,
+  level: BudgetLevel,
+  cap: number,
+): string {
+  return `${scope}|${period}|${level}|${cap}`;
+}
 
 /** A goal's budget covers its whole life. */
 export const GOAL_PERIOD = 'total';
@@ -122,6 +140,17 @@ export function applyBudgetEvent(
     };
   }
 
+  if (event.type === EVENT_TYPES.budgetThresholdCrossed) {
+    const parsed = parsePayload(budgetThresholdCrossedPayloadSchema, event.payload);
+    if (!parsed.ok) return { reject: parsed.reason };
+    if (event.actor !== 'system') return { reject: 'Only the system records budget thresholds' };
+    const { scope, period, level, cap } = parsed.value;
+    const key = crossingKey(scope, period, level, cap);
+    // Two offices can see the same crossing; the first one recorded counts.
+    if (state.crossings[key]) return state;
+    return { ...state, crossings: { ...state.crossings, [key]: event.id } };
+  }
+
   return state;
 }
 
@@ -189,4 +218,53 @@ export function companyBudgetDraft(
     payload: { scope: 'company', tokens, warnAt, pauseAt, approval: null },
     causationId,
   };
+}
+
+/**
+ * Tokens left before the first of these scopes to run out reaches its pause point, in the period
+ * `now` falls in, less what `reserved` says running and queued wakes may still spend. Null if none
+ * of them has a cap.
+ */
+export function budgetHeadroom(
+  state: BudgetState,
+  scopes: readonly string[],
+  now: number,
+  reserved: (scope: string) => number = () => 0,
+): number | null {
+  let least: number | null = null;
+  for (const scope of scopes) {
+    const cap = state.caps[scope]?.tokens ?? null;
+    if (cap === null) continue;
+    const spent = spentIn(state, scope, periodOf(scope, now));
+    const left = Math.floor(cap * state.pauseAt) - spent - reserved(scope);
+    if (least === null || left < least) least = left;
+  }
+  return least;
+}
+
+/**
+ * The `budget.threshold_crossed` entries due now: every level a capped scope's spend has reached
+ * in the current period that is not recorded yet (ADR-0027).
+ */
+export function dueCrossings(state: BudgetState, now: number): EventDraft[] {
+  const drafts: EventDraft[] = [];
+  for (const [scope, { tokens: cap }] of Object.entries(state.caps)) {
+    if (cap === null) continue;
+    const period = periodOf(scope, now);
+    const spent = spentIn(state, scope, period);
+    const levels: readonly [BudgetLevel, number][] = [
+      ['warn', state.warnAt],
+      ['pause', state.pauseAt],
+    ];
+    for (const [level, share] of levels) {
+      if (spent < cap * share || state.crossings[crossingKey(scope, period, level, cap)]) continue;
+      drafts.push({
+        type: EVENT_TYPES.budgetThresholdCrossed,
+        actor: 'system',
+        subject: scope === 'company' ? null : scope.slice(scope.indexOf(':') + 1),
+        payload: { scope, period, level, spent, cap },
+      });
+    }
+  }
+  return drafts;
 }
