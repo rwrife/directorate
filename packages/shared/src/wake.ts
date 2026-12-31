@@ -11,7 +11,7 @@ import { MESSAGE_BODY_MAX } from './messaging.js';
 
 export const WAKE_ID_REGEX = /^wak_[0-9A-HJKMNP-TV-Z]{26}$/;
 
-export const WAKE_TRIGGERS = ['message', 'mention', 'manual', 'work'] as const;
+export const WAKE_TRIGGERS = ['message', 'mention', 'manual', 'work', 'knowledge'] as const;
 export type WakeTriggerKind = (typeof WAKE_TRIGGERS)[number];
 
 export const WAKE_OUTCOMES = ['completed', 'limit', 'failed'] as const;
@@ -29,6 +29,9 @@ export const WAKE_READ_MAX = 1000;
 const KNOWLEDGE_ITEM_REGEX = /^(?:qst|kcd|pag|gol)_[0-9A-HJKMNP-TV-Z]{26}$/;
 
 const wakeId = z.string().regex(WAKE_ID_REGEX, 'Expected a wake id');
+const knowledgeItem = z
+  .string()
+  .regex(KNOWLEDGE_ITEM_REGEX, 'Expected a question, candidate, page or goal id');
 const eventId = z.string().regex(EVENT_ID_REGEX, 'Expected an event id');
 const count = z.int().min(0).max(Number.MAX_SAFE_INTEGER);
 const toolName = z.string().max(100).regex(TOOL_NAME_REGEX, 'Invalid tool name');
@@ -39,15 +42,22 @@ export const agentWokePayloadSchema = z.strictObject({
   trigger: z
     .strictObject({
       kind: z.enum(WAKE_TRIGGERS),
-      /** The message that woke the agent; null for manual and work wakes. */
+      /** The message that woke the agent; null for manual, work and knowledge wakes. */
       message: eventId.nullable(),
       /** The work entry that woke the agent, for a work wake (ADR-0025). */
       entry: eventId.optional(),
+      /** The question, candidate, page or goal that woke the agent, for a knowledge wake (ADR-0026). */
+      item: knowledgeItem.optional(),
     })
     .refine(
       (t) =>
         t.kind === 'work' ? t.entry !== undefined && t.message === null : t.entry === undefined,
       'A work wake names the entry that woke it, and only a work wake does',
+    )
+    .refine(
+      (t) =>
+        t.kind === 'knowledge' ? t.item !== undefined && t.message === null : t.item === undefined,
+      'A knowledge wake names the item that woke it, and only a knowledge wake does',
     ),
 });
 export type AgentWokePayload = z.infer<typeof agentWokePayloadSchema>;
@@ -118,12 +128,16 @@ export type AgentSleptPayload = z.infer<typeof agentSleptPayloadSchema>;
 export const TRIGGER_DROP_REASONS = ['hop_limit', 'rate_limit'] as const;
 export type TriggerDropReason = (typeof TRIGGER_DROP_REASONS)[number];
 
-/** A message or work entry that would have woken an agent but did not, written by the system. */
+/**
+ * A message, work entry or knowledge item that would have woken an agent but did not, written by
+ * the system.
+ */
 export const triggerDroppedPayloadSchema = z.strictObject({
   agent: z.string().regex(AGENT_ID_REGEX, 'Expected an agent id'),
   trigger: z.union([
     z.strictObject({ kind: z.enum(['message', 'mention']), message: eventId }),
     z.strictObject({ kind: z.literal('work'), entry: eventId }),
+    z.strictObject({ kind: z.literal('knowledge'), item: knowledgeItem }),
   ]),
   reason: z.enum(TRIGGER_DROP_REASONS),
 });

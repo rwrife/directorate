@@ -21,12 +21,14 @@ import { dueWorkEntries } from './heartbeats.js';
 import { runWake, type WakeResult, type WakeTrigger } from './wake.js';
 
 /**
- * Decides when agents wake (ADR-0023). A direct message, a mention or a work notice (ADR-0025)
- * wakes its recipient, if the agent is active and homed at this office. Each agent has at most one wake at a time: triggers
- * that arrive while it is queued or awake are coalesced, and if unread triggers remain when it
- * sleeps it wakes once more, messages first. Wakes run at most `maxActiveAgents` at a time.
- * Messages at the hop limit wake no one, and automatic wakes beyond the hourly rate limit are
- * dropped; both are recorded as `trigger.dropped`. Work has no hop limit.
+ * Decides when agents wake (ADR-0023). A direct message, a mention, a work notice (ADR-0025) or a
+ * knowledge notice (ADR-0026) wakes its recipient, if the agent is active and homed at this
+ * office. Each agent has at most one wake at a time: triggers that arrive while it is queued or
+ * awake are coalesced, and if unread triggers remain when it sleeps it wakes once more, messages
+ * first, then work, then questions. Wakes run at most `maxActiveAgents` at a time. Messages at the
+ * hop limit wake no one, and automatic wakes beyond the hourly rate limit are dropped; both are
+ * recorded as `trigger.dropped`. Work and questions have no hop limit: questions have a depth
+ * limit instead.
  *
  * While agents wake by themselves, the scheduler also watches its agents' tasks (ADR-0025): once a
  * minute, and whenever a review lands, it records the stalls and escalations that are due.
@@ -47,6 +49,13 @@ const WORK_TYPES: ReadonlySet<string> = new Set([
   EVENT_TYPES.taskEscalated,
 ]);
 
+/** Entries that can leave knowledge notices for agents. */
+const KNOWLEDGE_TYPES: ReadonlySet<string> = new Set([
+  EVENT_TYPES.questionAsked,
+  EVENT_TYPES.questionAnswered,
+  EVENT_TYPES.questionEscalated,
+]);
+
 export interface SchedulerOptions {
   readonly ledger: Ledger;
   /** The company model once every stored entry is applied. */
@@ -56,7 +65,10 @@ export interface SchedulerOptions {
   readonly office: string;
   readonly provider: ModelProvider;
   readonly clock: Clock;
-  /** Wake agents for messages, mentions and work. When false, only manual wakes run. Default true. */
+  /**
+   * Wake agents for messages, mentions, work and questions. When false, only manual wakes run.
+   * Default true.
+   */
   readonly automatic?: boolean;
   readonly ids?: IdSource;
   /** The company's knowledge search, shared by its wakes (ADR-0026). */
@@ -223,7 +235,8 @@ export class Scheduler {
     if (!this.automatic || this.#stopped) return;
     const posted = events.filter((e) => e.type === EVENT_TYPES.messagePosted);
     const work = new Set(events.filter((e) => WORK_TYPES.has(e.type)).map((e) => e.id));
-    if (posted.length === 0 && work.size === 0) return;
+    const knowledge = new Set(events.filter((e) => KNOWLEDGE_TYPES.has(e.type)).map((e) => e.id));
+    if (posted.length === 0 && work.size === 0 && knowledge.size === 0) return;
     const model = await this.#options.state();
     const dropped: EventDraft[] = [];
     for (const event of posted) {
@@ -247,6 +260,12 @@ export class Scheduler {
       const drop = this.#enqueue(agent, workTrigger(notice.entry), model);
       if (drop) dropped.push(droppedWorkDraft(agent, notice.entry, drop));
     }
+    for (const [agent, notices] of Object.entries(model.knowledge.notices)) {
+      const notice = notices.find((n) => knowledge.has(n.entry));
+      if (!notice || !this.#wakeable(model, agent)) continue;
+      const drop = this.#enqueue(agent, knowledgeTrigger(notice.item), model);
+      if (drop) dropped.push(droppedKnowledgeDraft(agent, notice.entry, notice.item, drop));
+    }
     if (dropped.length > 0) await this.#options.ledger.append(dropped);
     // A review may have pushed a task past the thrash limit.
     if (events.some((e) => e.type === EVENT_TYPES.reviewSubmitted)) await this.#recordDueWork();
@@ -257,9 +276,7 @@ export class Scheduler {
     const model = await this.#options.state();
     for (const agent of Object.keys(model.org.agents)) {
       if (!this.#wakeable(model, agent)) continue;
-      const trigger =
-        newestUnreadTrigger(model, agent, this.#options.limits().maxHops) ??
-        nextWorkTrigger(model, agent);
+      const trigger = nextTrigger(model, agent, this.#options.limits().maxHops);
       if (trigger) this.#enqueue(agent, trigger, model);
     }
   }
@@ -373,13 +390,18 @@ export class Scheduler {
     ) {
       await this.#serially(async () => {
         const model = await this.#options.state();
-        const trigger =
-          newestUnreadTrigger(model, agent, this.#options.limits().maxHops) ??
-          nextWorkTrigger(model, agent);
+        const trigger = nextTrigger(model, agent, this.#options.limits().maxHops);
         if (!trigger || !this.#wakeable(model, agent)) return;
         if (this.#enqueue(agent, trigger, model) !== 'rate_limit') return;
         if (trigger.entry) {
           await this.#options.ledger.append(droppedWorkDraft(agent, trigger.entry, 'rate_limit'));
+          return;
+        }
+        if (trigger.item) {
+          const notice = model.knowledge.notices[agent]?.find((n) => n.item === trigger.item);
+          await this.#options.ledger.append(
+            droppedKnowledgeDraft(agent, notice?.entry ?? null, trigger.item, 'rate_limit'),
+          );
           return;
         }
         const message = model.messaging.messages[trigger.message as string] as MessageRecord;
@@ -436,6 +458,19 @@ export function newestUnreadTrigger(
   return found ? { kind: found.kind, message: found.message.id } : null;
 }
 
+/** What an agent should wake for next: unread messages, then work, then questions. */
+export function nextTrigger(
+  model: CompanyModel,
+  agent: string,
+  maxHops: number,
+): WakeTrigger | null {
+  return (
+    newestUnreadTrigger(model, agent, maxHops) ??
+    nextWorkTrigger(model, agent) ??
+    nextKnowledgeTrigger(model, agent)
+  );
+}
+
 /** The oldest work notice an agent has not seen, as a trigger, if any. */
 export function nextWorkTrigger(model: CompanyModel, agent: string): WakeTrigger | null {
   const notice = model.work.notices[agent]?.[0];
@@ -444,6 +479,32 @@ export function nextWorkTrigger(model: CompanyModel, agent: string): WakeTrigger
 
 function workTrigger(entry: string): WakeTrigger {
   return { kind: 'work', message: null, entry };
+}
+
+/** The oldest knowledge notice an agent has not seen, as a trigger, if any. */
+export function nextKnowledgeTrigger(model: CompanyModel, agent: string): WakeTrigger | null {
+  const notice = model.knowledge.notices[agent]?.[0];
+  return notice ? knowledgeTrigger(notice.item) : null;
+}
+
+function knowledgeTrigger(item: string): WakeTrigger {
+  return { kind: 'knowledge', message: null, item };
+}
+
+function droppedKnowledgeDraft(
+  agent: string,
+  entry: string | null,
+  item: string,
+  reason: 'rate_limit',
+): EventDraft {
+  return {
+    type: EVENT_TYPES.triggerDropped,
+    actor: 'system',
+    subject: agent,
+    causationId: entry,
+    correlationId: entry,
+    payload: { agent, trigger: { kind: 'knowledge', item }, reason },
+  };
 }
 
 function droppedWorkDraft(agent: string, entry: string, reason: 'rate_limit'): EventDraft {

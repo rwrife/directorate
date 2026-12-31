@@ -1,11 +1,13 @@
 import type { ToolSpec } from '@directorate/core';
 import { KNOWLEDGE_TOOLS } from './knowledge-tools.js';
 import { messageSend } from './message-tool.js';
+import { QUESTION_TOOLS } from './question-tools.js';
 import type { Tool } from './tool-types.js';
 import { WORK_TOOLS } from './work-tools.js';
 
 export { KNOWLEDGE_SEARCH, WIKI_READ, WIKI_WRITE } from './knowledge-tools.js';
 export { MESSAGE_SEND } from './message-tool.js';
+export { KNOWLEDGE_ANSWER, KNOWLEDGE_ASK } from './question-tools.js';
 export {
   GOAL_PLAN,
   REVIEW_REQUEST,
@@ -19,7 +21,12 @@ export {
  * Tools the runtime implements. An agent is offered the tools that are both in its allowlist and
  * implemented here (ADR-0023).
  */
-export const IMPLEMENTED_TOOLS: readonly Tool[] = [messageSend, ...WORK_TOOLS, ...KNOWLEDGE_TOOLS];
+export const IMPLEMENTED_TOOLS: readonly Tool[] = [
+  messageSend,
+  ...WORK_TOOLS,
+  ...KNOWLEDGE_TOOLS,
+  ...QUESTION_TOOLS,
+];
 
 const byName = new Map(IMPLEMENTED_TOOLS.map((tool) => [tool.spec.name, tool]));
 

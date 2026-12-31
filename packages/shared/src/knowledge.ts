@@ -310,3 +310,21 @@ export const wikiWriteArgumentsSchema = z.object({
   resolves: z.array(writtenRef).max(REFS_MAX).nullish(),
 });
 export type WikiWriteArguments = z.infer<typeof wikiWriteArgumentsSchema>;
+
+/**
+ * Arguments of the `knowledge.ask` tool: `to` is `@handle` for a direct question, `#department` for
+ * its ask board, or left out for the expert directory.
+ */
+export const knowledgeAskArgumentsSchema = z.object({
+  question: text(QUESTION_BODY_MAX),
+  to: z.string().trim().toLowerCase().max(100).nullish(),
+});
+export type KnowledgeAskArguments = z.infer<typeof knowledgeAskArgumentsSchema>;
+
+/** Arguments of the `knowledge.answer` tool. */
+export const knowledgeAnswerArgumentsSchema = z.object({
+  question: writtenRef,
+  answer: text(ANSWER_BODY_MAX),
+  citations: z.array(writtenRef).max(REFS_MAX).nullish(),
+});
+export type KnowledgeAnswerArguments = z.infer<typeof knowledgeAnswerArgumentsSchema>;

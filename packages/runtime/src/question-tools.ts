@@ -1,0 +1,238 @@
+import {
+  actorName,
+  buildOrgIndex,
+  type CompanyModel,
+  canSee,
+  questionAudience,
+  resolveQuestionRef,
+  resolveRef,
+  routeQuestion,
+  type ToolSpec,
+} from '@directorate/core';
+import {
+  type Actor,
+  ANSWER_BODY_MAX,
+  EVENT_TYPES,
+  knowledgeAnswerArgumentsSchema,
+  knowledgeAskArgumentsSchema,
+  newId,
+  parsePayload,
+  QUESTION_BODY_MAX,
+  QUESTION_DEPTH_MAX,
+  type QuestionTarget,
+  REFS_MAX,
+  SEARCH_QUERY_MAX,
+} from '@directorate/shared';
+import { checked, displayRef } from './knowledge-tools.js';
+import { argumentsError, type Tool } from './tool-types.js';
+
+/**
+ * The question tools (ADR-0026): `knowledge.ask` routes a tracked question to a colleague, a
+ * department's ask board or the expert directory, and `knowledge.answer` answers one. Whoever a
+ * question reaches is woken, and so is the asker when it is answered.
+ */
+
+/** Knowledge base hits a question records and returns to the asker. */
+export const ASK_HITS = 5;
+
+export const KNOWLEDGE_ASK: ToolSpec = {
+  name: 'knowledge.ask',
+  description:
+    'Ask a question the knowledge base does not answer. Give to as "@handle" for a direct question or "#department" for its ask board, or leave it out to reach whoever knows most about it. The question is tracked: whoever gets it is woken, it is passed on if nobody answers, and you are woken with the answer. Search first.',
+  parameters: {
+    type: 'object',
+    properties: {
+      question: {
+        type: 'string',
+        description: 'The question, with the context needed to answer it.',
+        maxLength: QUESTION_BODY_MAX,
+      },
+      to: {
+        type: 'string',
+        description: 'Optional: "@handle" or "#department". Leave it out to ask the experts.',
+      },
+    },
+    required: ['question'],
+    additionalProperties: false,
+  },
+};
+
+export const KNOWLEDGE_ANSWER: ToolSpec = {
+  name: 'knowledge.answer',
+  description:
+    'Answer a question asked of you, your department or the experts, by its id (qst_…). Cite the refs you rely on. The asker is woken with your answer, and the curator may add it to the wiki. Answer only what you know.',
+  parameters: {
+    type: 'object',
+    properties: {
+      question: { type: 'string', description: 'The question id, or a unique prefix of it.' },
+      answer: { type: 'string', maxLength: ANSWER_BODY_MAX },
+      citations: {
+        type: 'array',
+        items: { type: 'string' },
+        maxItems: REFS_MAX,
+        description:
+          'Refs the answer relies on: pages, questions, goals, initiatives, tasks or messages.',
+      },
+    },
+    required: ['question', 'answer'],
+    additionalProperties: false,
+  },
+};
+
+export const knowledgeAsk: Tool = {
+  spec: KNOWLEDGE_ASK,
+  plan(raw, run) {
+    const args = parsePayload(knowledgeAskArgumentsSchema, raw);
+    if (!args.ok) return argumentsError(args.reason);
+    const { model } = run;
+    const { org, knowledge } = model;
+    const asker = run.agent.id;
+    const to = questionTarget(model, asker, args.value.to ?? null);
+    if ('error' in to) return to;
+    const body = args.value.question;
+    const repeated = Object.values(knowledge.questions).find(
+      (q) => q.asker === asker && q.status === 'open' && q.body === body,
+    );
+    if (repeated) {
+      return {
+        error: `You already asked this as ${repeated.id}; you will be woken with the answer`,
+      };
+    }
+    const parent = run.question ? knowledge.questions[run.question] : undefined;
+    const depth = parent ? parent.depth + 1 : 1;
+    if (parent && depth > QUESTION_DEPTH_MAX) {
+      return {
+        error: `You are answering ${parent.id}, which is already ${parent.depth} questions deep; answer it with what you know instead of asking another`,
+      };
+    }
+    const hits = run.search.search(model, {
+      viewer: asker as Actor,
+      query: body.slice(0, SEARCH_QUERY_MAX),
+      limit: ASK_HITS,
+    });
+    const skills = Object.fromEntries(
+      buildOrgIndex(run.definition, org).agents.map((a) => [a.id, a.skills]),
+    );
+    const routedTo = routeQuestion(model, { asker, to, body, skills });
+    const id = newId('qst', run.ids);
+    return checked(
+      run,
+      {
+        type: EVENT_TYPES.questionAsked,
+        actor: asker as Actor,
+        subject: id,
+        payload: {
+          question: id,
+          body,
+          to,
+          routedTo,
+          kbHits: hits.map((h) => h.ref),
+          depth,
+          inReplyTo: parent?.id ?? null,
+        },
+      },
+      () => {
+        const whom = routedTo.map((r) => actorName(org, r)).join(', ');
+        return {
+          question: id,
+          routed_to: whom,
+          note:
+            routedTo[0] === 'board'
+              ? 'Nobody else could take it, so it waits for the Board. You will be woken with the answer.'
+              : `${whom} will be woken to answer it, and you will be woken with the answer.`,
+          ...(hits.length > 0
+            ? {
+                related: hits.map((h) => ({
+                  ref: displayRef(h.ref),
+                  title: h.title,
+                  snippet: h.snippet,
+                })),
+              }
+            : {}),
+        };
+      },
+    );
+  },
+};
+
+export const knowledgeAnswer: Tool = {
+  spec: KNOWLEDGE_ANSWER,
+  plan(raw, run) {
+    const args = parsePayload(knowledgeAnswerArgumentsSchema, raw);
+    if (!args.ok) return argumentsError(args.reason);
+    const { model } = run;
+    const { org } = model;
+    const actor = run.agent.id as Actor;
+    const found = resolveQuestionRef(model.knowledge, args.value.question);
+    // A question the agent may not see is as good as missing.
+    if (!found.ok || !canSee(org, actor, questionAudience(found.question))) {
+      return {
+        error: found.ok ? `There is no question "${args.value.question}"` : found.reason,
+      };
+    }
+    const question = found.question;
+    if (question.asker === actor)
+      return { error: 'You asked it; nobody answers their own question' };
+    if (question.answer) {
+      return {
+        error: `${question.id} was already answered by ${actorName(org, question.answer.by)}`,
+      };
+    }
+    const citations: string[] = [];
+    for (const written of args.value.citations ?? []) {
+      const resolved = resolveRef(model, actor, written);
+      if (!resolved.ok) return { error: resolved.reason };
+      if (!citations.includes(resolved.ref)) citations.push(resolved.ref);
+    }
+    return checked(
+      run,
+      {
+        type: EVENT_TYPES.questionAnswered,
+        actor,
+        subject: question.id,
+        payload: { question: question.id, body: args.value.answer, citations },
+      },
+      () => ({
+        question: question.id,
+        status: 'answered',
+        note: `${actorName(org, question.asker)} will be woken with your answer, and the curator may add it to the wiki.`,
+      }),
+    );
+  },
+};
+
+export const QUESTION_TOOLS: readonly Tool[] = [knowledgeAsk, knowledgeAnswer];
+
+/** Whom `to` names: an agent by handle, a department, or the experts when it is left out. */
+function questionTarget(
+  model: CompanyModel,
+  asker: string,
+  written: string | null,
+): QuestionTarget | { error: string } {
+  const { org } = model;
+  const to = (written ?? '').trim();
+  if (!to || to === 'experts' || to === 'the experts') return { kind: 'experts' };
+  if (to === 'board' || to === '@board' || to === 'the board') {
+    return { error: 'The Board does not take questions; send it a message with message.send' };
+  }
+  if (to.startsWith('#')) {
+    const department = to.slice(1);
+    return org.departments[department]
+      ? { kind: 'department', department }
+      : { error: `There is no department #${department}` };
+  }
+  const handle = to.replace(/^@/, '');
+  const agent = org.handles[handle];
+  if (agent) {
+    if (agent === asker) return { error: 'Ask someone other than yourself' };
+    const status = org.agents[agent]?.status;
+    if (status !== 'active') {
+      return { error: `@${handle} is ${status ?? 'gone'}; ask their department or the experts` };
+    }
+    return { kind: 'agent', agent };
+  }
+  if (!to.startsWith('@') && org.departments[to]) return { kind: 'department', department: to };
+  return {
+    error: `"${written}" is neither an @handle nor a #department; leave to out to ask the experts`,
+  };
+}

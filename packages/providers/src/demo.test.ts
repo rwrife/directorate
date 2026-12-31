@@ -56,6 +56,35 @@ describe('the demo model', () => {
     expect(text.message.toolCalls).toEqual([]);
     expect(text.message.content).toContain('offline demo model');
   });
+
+  it('answers questions routed to the agent with a placeholder, and notes answers', async () => {
+    const answer = { name: 'knowledge.answer', description: 'Answer.', parameters: {} };
+    const question = `qst_${'1'.repeat(26)}`;
+    const fence = `<question id="${question}" from="@ceo" to="the experts" at="2026-01-01T00:00Z">\nWhy?\n</question>`;
+    for (const lead of [
+      'You were woken because @ceo asked you a question (2026-01-01T00:00Z):',
+      'You were woken because @ceo asked #eng a question, and it was routed to you (2026-01-01T00:00Z):',
+      'You were woken because nobody answered a question @ceo asked, so it was passed on to you (2026-01-01T00:00Z):',
+    ]) {
+      const args = await argumentsOf(request(`${lead}\n\n${fence}`, { tools: [send, answer] }));
+      expect(args).toMatchObject({ question });
+      expect((args as { answer: string }).answer).toContain('placeholder');
+    }
+    const provider = createDemoProvider();
+    const without = await provider.complete(
+      request(`You were woken because @ceo asked you a question (2026-01-01T00:00Z):\n\n${fence}`),
+    );
+    expect(without.message).toEqual({
+      content: 'dev cannot answer questions without knowledge.answer.',
+      toolCalls: [],
+    });
+    const noted = await provider.complete(
+      request(
+        `You were woken because @cto answered your question (2026-01-01T00:00Z):\n\n${fence}`,
+      ),
+    );
+    expect(noted.message).toEqual({ content: 'Noted the answer.', toolCalls: [] });
+  });
 });
 
 const ORG = `# Organization

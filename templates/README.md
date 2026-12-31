@@ -41,8 +41,8 @@ optional `autonomy_override`.
 
 **Agent frontmatter**: `handle` (must match the file name); `name`; `role`; `tier` (1 director,
 2 department head, 3 individual contributor); `department` (`null` for directors); `reports_to`
-(a handle, or `board` for the CEO only); optional `model`; `tools` (the allowlist); `skills`; optional
-`autonomy_override`. Templates never set `id`; companies always do. The text after the frontmatter is
+(a handle, or `board` for the CEO only); optional `model`; `tools` (the allowlist); `skills` (what the
+agent knows about, which the expert directory uses to route questions); optional `autonomy_override`. Templates never set `id`; companies always do. The text after the frontmatter is
 the agent's persona and standing instructions.
 
 ## Rules

@@ -1,5 +1,6 @@
 import type { ModelProvider, ModelRequest, ModelResponse, ToolCall } from '@directorate/core';
 import {
+  appendChecked,
   boardPost,
   foundTestCompany,
   miniTemplateFiles,
@@ -409,6 +410,52 @@ describe('the scheduler', () => {
     expect(await scheduler.wake(ids.dev)).toMatchObject({ status: 'slept', work: [entry] });
   });
 
+  it('wakes whoever a question reaches, then its asker with the answer', async () => {
+    const { test, ids, scheduler } = await setup({
+      provider: createDemoProvider(),
+      tools: ['message.send', 'knowledge.answer'],
+    });
+    await scheduler.start();
+    const question = await askQuestion(test, ids.dev, ids.head);
+    await scheduler.idle();
+
+    const model = await test.model();
+    expect(model.rejected).toEqual([]);
+    expect(model.knowledge.questions[question]?.answer).toMatchObject({ by: ids.head });
+    expect(model.knowledge.questions[question]?.answer?.body).toContain('placeholder');
+    const trigger = { kind: 'knowledge', message: null, item: question };
+    expect(await wokeFor(test, ids.head)).toEqual([trigger]);
+    expect(await wokeFor(test, ids.dev)).toEqual([trigger]);
+    expect(model.knowledge.notices).toEqual({});
+    // The demo model notes the answer without writing anything more.
+    expect(Object.keys(model.messaging.messages)).toEqual([]);
+  });
+
+  it('drops question wakes over the hourly rate limit', async () => {
+    const { test, ids, scheduler } = await setup({ limits: { maxWakesPerHour: 1 } });
+    await scheduler.start();
+    await boardPost(test, '@eng-head', 'Morning.');
+    await scheduler.idle();
+    const question = await askQuestion(test, ids.dev, ids.head);
+    await scheduler.idle();
+
+    const model = await test.model();
+    const entry = model.knowledge.questions[question]?.entry;
+    const dropped = await entries(test, EVENT_TYPES.triggerDropped);
+    expect(dropped.map((e) => [e.causationId, e.payload])).toEqual([
+      [
+        entry,
+        { agent: ids.head, trigger: { kind: 'knowledge', item: question }, reason: 'rate_limit' },
+      ],
+    ]);
+    // The notice waits for the next wake, which shows the question.
+    expect(model.knowledge.notices[ids.head]?.map((n) => n.reason)).toEqual(['question_asked']);
+    expect(await scheduler.wake(ids.head)).toMatchObject({
+      status: 'slept',
+      knowledge: [question],
+    });
+  });
+
   it('carries a goal from the Board to closed as each agent does its work', async () => {
     const call = (name: string, args: Record<string, JsonValue>): Answer => ({
       toolCalls: [{ id: 'call_1', name, arguments: args }],
@@ -518,6 +565,27 @@ describe('the scheduler', () => {
     expect((await wokeFor(test, ids.ceo)).map((t) => t.entry)).toContain(escalations[0]?.id);
   });
 });
+
+/** An agent asks another a question directly; returns its id. */
+async function askQuestion(test: TestCompany, asker: string, to: string): Promise<string> {
+  const question = newId('qst', seededIds(31));
+  const rejected = await appendChecked(test, {
+    type: EVENT_TYPES.questionAsked,
+    actor: asker as Actor,
+    subject: question,
+    payload: {
+      question,
+      body: 'Is the build green?',
+      to: { kind: 'agent', agent: to },
+      routedTo: [to],
+      kbHits: [],
+      depth: 1,
+      inReplyTo: null,
+    },
+  });
+  if (rejected) throw new Error(rejected);
+  return question;
+}
 
 async function seedGoal(test: TestCompany): Promise<void> {
   await test.ledger.append({

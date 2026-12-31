@@ -1409,6 +1409,77 @@ describe('agents and the knowledge base', () => {
       await fake.close();
     }
   });
+
+  it('lets agents ask the experts and answer the questions routed to them', async () => {
+    const fake = await startFakeChatServer();
+    try {
+      await writeFile(
+        join(home, 'config.yaml'),
+        `schema: 1\nproviders:\n  local:\n    kind: openai-compatible\n    base_url: ${fake.url}\n`,
+      );
+      const first = await start();
+      await createCompany(first, { name: 'Acme' });
+      await stop(first);
+      const file = join(home, 'companies', 'acme', 'company.yaml');
+      await writeFile(
+        file,
+        (await readFile(file, 'utf8')).replaceAll('mock/scripted', 'local/tiny'),
+      );
+      const daemon = await start();
+      const state = () => daemon.companies.require('acme').runner.state;
+
+      // The engineer asks without naming anyone; the template's skills route it to QA.
+      fake.reply(
+        {
+          body: chatCompletion({
+            tool_calls: [
+              functionCall('knowledge_ask', {
+                question: 'Which test suites must pass before we merge?',
+              }),
+            ],
+          }),
+        },
+        { body: chatCompletion({ content: 'Asked.' }) },
+      );
+      await api(daemon, '/v1/companies/acme/agents/software-engineer/wake', { method: 'POST' });
+      const offered = JSON.stringify(fake.requests[0]?.body.tools);
+      for (const tool of ['knowledge_ask', 'knowledge_answer']) {
+        expect(offered).toContain(`"name":"${tool}"`);
+      }
+      const [asked] = toolResults(fake.requests[1] as FakeChatRequest);
+      expect(asked).toMatchObject({ ok: true, routed_to: '@qa-head' });
+
+      // QA sees it among the questions waiting for it, and answers.
+      fake.reply(
+        {
+          body: chatCompletion({
+            tool_calls: [
+              functionCall('knowledge_answer', {
+                question: asked.question,
+                answer: 'The unit and checkout suites.',
+              }),
+            ],
+          }),
+        },
+        { body: chatCompletion({ content: 'Answered.' }) },
+      );
+      await api(daemon, '/v1/companies/acme/agents/qa-head/wake', { method: 'POST' });
+      const messages = (fake.requests[2] as FakeChatRequest).body.messages as { content: string }[];
+      const prompt = messages[1]?.content ?? '';
+      expect(prompt).toContain('# Questions for you (1, oldest first)');
+      expect(prompt).toContain(`<question id="${asked.question}" from="@software-engineer"`);
+      const [answered] = toolResults(fake.requests[3] as FakeChatRequest);
+      expect(answered).toMatchObject({ ok: true, status: 'answered' });
+      const question = state().knowledge.questions[asked.question];
+      expect(question?.answer?.body).toBe('The unit and checkout suites.');
+      expect(state().knowledge.notices[question?.asker as string]).toMatchObject([
+        { item: asked.question, reason: 'question_answered' },
+      ]);
+      expect(state().rejected).toEqual([]);
+    } finally {
+      await fake.close();
+    }
+  });
 });
 
 describe('agents at work', () => {

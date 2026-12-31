@@ -6,8 +6,9 @@ import {
   type KnowledgeState,
   messageAudience,
   type PageRecord,
+  type QuestionRecord,
 } from './knowledge.js';
-import { resolveWorkRef, WORK_REF_MIN } from './work.js';
+import { resolveWorkRef } from './work.js';
 
 /**
  * Turning the short refs agents and people write into the full refs entries record (ADR-0026):
@@ -71,6 +72,28 @@ export function resolveCandidateRef(
   };
 }
 
+/** Finds a question by its id or a unique prefix of it. */
+export function resolveQuestionRef(
+  knowledge: KnowledgeState,
+  ref: string,
+): { ok: true; question: QuestionRecord } | { ok: false; reason: string } {
+  const written = ref.trim();
+  const exact = knowledge.questions[written];
+  if (exact) return { ok: true, question: exact };
+  const matches =
+    written.length >= REF_PREFIX_MIN
+      ? Object.values(knowledge.questions).filter((q) => q.id.startsWith(written))
+      : [];
+  const [found, ...more] = matches;
+  if (found && more.length === 0) return { ok: true, question: found };
+  return {
+    ok: false,
+    reason: found
+      ? `"${written}" matches ${matches.length} questions; use more of the id`
+      : `There is no question "${written}"`,
+  };
+}
+
 /**
  * The full ref for one an agent wrote: a page by id, prefix or path (keeping a `#section`), a
  * question, goal, initiative or task by id or prefix, or a message by a prefix of its id. Message
@@ -102,19 +125,8 @@ export function resolveRef(
     return found.ok ? { ok: true, ref: found.id } : { ok: false, reason: found.reason };
   }
   if (written.startsWith('qst_')) {
-    const matches =
-      written.length >= WORK_REF_MIN
-        ? Object.keys(model.knowledge.questions).filter((id) => id.startsWith(written))
-        : [];
-    return matches.length === 1
-      ? { ok: true, ref: matches[0] as string }
-      : {
-          ok: false,
-          reason:
-            matches.length > 1
-              ? `"${written}" matches ${matches.length} questions; use more of the id`
-              : `There is no question "${written}"`,
-        };
+    const found = resolveQuestionRef(model.knowledge, written);
+    return found.ok ? { ok: true, ref: found.question.id } : found;
   }
   if (/^[0-9a-f]+$/.test(lower) && lower.length >= REF_PREFIX_MIN) {
     const matches = Object.values(model.messaging.messages).filter(

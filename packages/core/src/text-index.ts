@@ -90,6 +90,38 @@ export class MemoryTextIndex implements TextIndex {
   }
 }
 
+const BM25_K1 = 1.2;
+const BM25_B = 0.75;
+
+/**
+ * BM25 scores of the documents among `ids` that contain any of `terms`, with term statistics taken
+ * over those documents only, so documents outside them do not shift the scores.
+ */
+export function bm25Scores(
+  index: TextIndex,
+  terms: readonly string[],
+  ids: ReadonlySet<string>,
+): Map<string, number> {
+  const scores = new Map<string, number>();
+  const n = ids.size;
+  if (n === 0) return scores;
+  let total = 0;
+  for (const id of ids) total += index.length(id);
+  const average = total / n || 1;
+  for (const term of terms) {
+    const postings = [...index.postings(term)].filter(([id]) => ids.has(id));
+    if (postings.length === 0) continue;
+    const idf = Math.log(1 + (n - postings.length + 0.5) / (postings.length + 0.5));
+    for (const [id, tf] of postings) {
+      const length = index.length(id);
+      const score =
+        (idf * tf * (BM25_K1 + 1)) / (tf + BM25_K1 * (1 - BM25_B + (BM25_B * length) / average));
+      scores.set(id, (scores.get(id) ?? 0) + score);
+    }
+  }
+  return scores;
+}
+
 /** Splits text into case-folded words without diacritics. */
 export function words(text: string): string[] {
   return text
