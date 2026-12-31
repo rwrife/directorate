@@ -63,18 +63,25 @@ Deferred from Phase 3 to the phase that needs them:
 - Business hours and pacing for heartbeats ([open question 19](#open-design-questions)): heartbeats count wall-clock time.
 - Checking the budget before a wake, and hiring after founding: still Phase 5.
 
-### Phase 4: Knowledge (in progress)
+### Phase 4: Knowledge ✅
 
-Design: [ADR-0026](adr/0026-knowledge-wiki-search-questions-and-curation.md). Pull requests, in order:
+Design: [ADR-0026](adr/0026-knowledge-wiki-search-questions-and-curation.md) (#78). Knowledge lives in the ledger: agents search and read a wiki mirrored into the company repo, propose changes that the curator (the CKO) reviews in batches, and ask questions that the expert directory routes to whoever knows most, passed up the chain when nobody answers in time. Search is filtered to what each agent may read, ranked by keyword, and semantic too when a company configures an embedding model. On the demo model the loop runs offline.
 
-1. Knowledge records: wiki pages, candidates and questions in the ledger, with their revisions, audiences, provenance, permissions and notices, in the company model. ✅
-2. Search: the index port with in-memory and SQLite FTS5 adapters, ranking over the visible documents, the corpus with each document's audience, the daemon keeping it current, and search for the Board in the API and CLI. ✅
-3. The wiki in the company repo: the Board's wiki commands in the API and CLI, pages mirrored to `wiki/` and committed with an export log, and edits made outside Directorate reconciled. ✅
-4. Reading and writing: the `knowledge.search`, `wiki.read` and `wiki.write` tools, retrieved knowledge in every wake's context, and the template's tool lists for them. ✅
+1. Knowledge records: wiki pages, candidates and questions in the ledger, with their revisions, audiences, provenance, permissions and notices, in the company model. ✅ (#79)
+2. Search: the index port with in-memory and SQLite FTS5 adapters, ranking over the visible documents, the corpus with each document's audience, the daemon keeping it current, and search for the Board in the API and CLI. ✅ (#80)
+3. The wiki in the company repo: the Board's wiki commands in the API and CLI, pages mirrored to `wiki/` and committed with an export log, and edits made outside Directorate reconciled. ✅ (#81, #82)
+4. Reading and writing: the `knowledge.search`, `wiki.read` and `wiki.write` tools, retrieved knowledge in every wake's context, and the template's tool lists for them. ✅ (#83)
 5. Questions: the `knowledge.ask` and `knowledge.answer` tools, the expert directory, the `knowledge` trigger, escalation of unanswered questions, the Board's question queue and commands, and the template's tool lists for them. ✅ (#84, #85)
 6. Curation: the `knowledge.reject` and `wiki.review` tools, batched review requests, stale pages, goal summaries, and the curation tools for the CKO and the CEO as its fallback. ✅ (#86, #87)
 7. Semantic search: optional embeddings through the provider, the exact-scan vector store and hybrid ranking. ✅ (#88, #89)
 8. An offline simulation: the demo model searches, asks, answers and curates, and a daemon test shows knowledge being reused. ✅ (#90)
+
+Deferred from Phase 4 to later phases:
+
+- Delegated reviewers to share the curator's load: Phase 5, with the policy engine. Until then the CKO curates, the CEO stands in without one, and the Board can curate too.
+- A persistent search index: the keyword index is rebuilt in memory whenever a company opens, which is fast at a solo company's scale.
+- `sqlite-vec` as the vector backend, once it supports every platform we do: until then semantic search scans every vector.
+- Measuring knowledge reuse with a real model, for the v0.1 definition of done: the offline test shows the loop working, not how well a model uses it.
 
 ### Phase 5: Governance
 
@@ -92,7 +99,7 @@ Design: [ADR-0026](adr/0026-knowledge-wiki-search-questions-and-curation.md). Pu
 - A scripted simulation of the `software-studio` company completes a goal offline in CI. ✅ (#76, on the demo model)
 - The same scenario runs against one real provider.
 - Budgets pause work at 100%, approvals gate the listed actions, stalled tasks escalate.
-- Agents measurably reuse wiki knowledge instead of re-asking.
+- Agents measurably reuse wiki knowledge instead of re-asking. Shown offline on the demo model (#90); measuring it with a real provider remains.
 
 ### Phase 7: Roaming (mesh), after v0.1
 
@@ -123,7 +130,7 @@ Builds the [mesh](MESH.md) on the Phase 1 foundations. Order approximate:
 
 The remaining design work, in the order we plan to tackle it:
 
-1. **Agent loop and context assembly:** what an agent sees on each wake, token budgeting, retrieval strategy, planning and reflection. *First cut in [ADR-0023](adr/0023-native-agent-loop-org-records-and-messaging.md), built in Phase 2; retrieval, planning and reflection remain.*
+1. **Agent loop and context assembly:** what an agent sees on each wake, token budgeting, retrieval strategy, planning and reflection. *First cut in [ADR-0023](adr/0023-native-agent-loop-org-records-and-messaging.md), built in Phase 2; retrieval in [ADR-0026](adr/0026-knowledge-wiki-search-questions-and-curation.md), built in Phase 4; planning and reflection remain.*
 2. **Policy and gate language:** how review gates, approval rules and CISO policies are expressed in config.
 3. **Event schemas and API contract:** concrete payloads, versioning and the first set of endpoints. *Started:* the Phase 1 envelope, company events and `/v1` endpoints are in `packages/shared`; each phase extends them.
 4. **Company template format:** structure, parameters, distribution and the `software-studio` content. *Done for v1 of the format:* see [templates/README.md](../templates/README.md); parameters and distribution remain open.
