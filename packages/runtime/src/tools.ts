@@ -1,5 +1,6 @@
 import type { ToolSpec } from '@directorate/core';
 import { CURATION_TOOLS } from './curation-tools.js';
+import { GOVERNANCE_TOOLS } from './governance-tools.js';
 import { KNOWLEDGE_TOOLS } from './knowledge-tools.js';
 import { messageSend } from './message-tool.js';
 import { QUESTION_TOOLS } from './question-tools.js';
@@ -7,6 +8,7 @@ import type { Tool } from './tool-types.js';
 import { WORK_TOOLS } from './work-tools.js';
 
 export { KNOWLEDGE_REJECT, WIKI_REVIEW } from './curation-tools.js';
+export { APPROVAL_REQUEST } from './governance-tools.js';
 export { KNOWLEDGE_SEARCH, WIKI_READ, WIKI_WRITE } from './knowledge-tools.js';
 export { MESSAGE_SEND } from './message-tool.js';
 export { KNOWLEDGE_ANSWER, KNOWLEDGE_ASK } from './question-tools.js';
@@ -29,6 +31,7 @@ export const IMPLEMENTED_TOOLS: readonly Tool[] = [
   ...KNOWLEDGE_TOOLS,
   ...QUESTION_TOOLS,
   ...CURATION_TOOLS,
+  ...GOVERNANCE_TOOLS,
 ];
 
 const byName = new Map(IMPLEMENTED_TOOLS.map((tool) => [tool.spec.name, tool]));

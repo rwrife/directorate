@@ -14,6 +14,8 @@ import {
   type AgentDetail,
   type AgentsPage,
   type ApiErrorBody,
+  type ApprovalDetail,
+  type ApprovalSummary,
   type BudgetView,
   type CancelResult,
   type CandidateInfo,
@@ -589,6 +591,110 @@ describe('org', () => {
     const again = await start();
     const reopened = await api<DataResponse<CompanyDetail>>(again, '/v1/companies/old-co');
     expect(reopened.body.data.events).toBe(FOUNDING_EVENTS);
+  });
+});
+
+describe('approvals', () => {
+  it("lists the Board's queue, shows an approval and records the Board's decision", async () => {
+    const infos: unknown[][] = [];
+    const logger = { ...silentLogger, info: (...args: unknown[]) => infos.push(args) };
+    const daemon = await start({ logger });
+    await createCompany(daemon, { name: 'Acme' });
+    const company = daemon.companies.require('acme');
+    await company.runner.idle();
+    const cto = company.runner.state.org.handles.cto as `agt_${string}`;
+    const approval = newId('apr');
+    await company.ledger.append({
+      type: EVENT_TYPES.approvalRequested,
+      actor: cto,
+      payload: {
+        approval,
+        tool: null,
+        arguments: null,
+        class: null,
+        summary: 'May we adopt Rust for the build tools?',
+        reason: 'They are slow.',
+        reviewers: ['board'],
+        rule: 'decision',
+      },
+    });
+    await vi.waitFor(() =>
+      expect(infos.filter(([m]) => m === 'Approval waiting for the Board')).toEqual([
+        [
+          'Approval waiting for the Board',
+          {
+            slug: 'acme',
+            approval,
+            from: 'cto',
+            summary: 'May we adopt Rust for the build tools?',
+          },
+        ],
+      ]),
+    );
+
+    const queue = async (query = '') =>
+      api<DataResponse<ApprovalSummary[]>>(daemon, `/v1/companies/acme/approvals${query}`);
+    expect((await queue()).body.data).toEqual([
+      expect.objectContaining({
+        id: approval,
+        status: 'pending',
+        requester: { id: cto, name: '@cto' },
+        tool: null,
+        rule: 'decision',
+        waitingOn: { id: 'board', name: 'board' },
+        decidedAt: null,
+      }),
+    ]);
+    expect((await queue('?board=true')).body.data).toHaveLength(1);
+    const detail = await api<DataResponse<CompanyDetail>>(daemon, '/v1/companies/acme');
+    expect(detail.body.data.approvalsWaiting).toBe(1);
+    const shown = await api<DataResponse<ApprovalDetail>>(
+      daemon,
+      `/v1/companies/acme/approvals/${approval.slice(4, 14)}`,
+    );
+    expect(shown.body.data).toMatchObject({
+      id: approval,
+      reason: 'They are slow.',
+      arguments: null,
+      reviewers: [{ id: 'board', name: 'board' }],
+      decisions: [],
+      executed: null,
+    });
+
+    const decide = (body: unknown) =>
+      api<MutationResponse<ApprovalDetail>>(
+        daemon,
+        `/v1/companies/acme/approvals/${approval}/decide`,
+        {
+          method: 'POST',
+          body,
+        },
+      );
+    expect((await decide({ verdict: 'maybe' })).status).toBe(400);
+    const decided = await decide({ verdict: 'approved', note: 'Try it on one tool first.' });
+    expect(decided.status).toBe(200);
+    expect(decided.body.data).toMatchObject({
+      status: 'approved',
+      waitingOn: null,
+      decisions: [
+        {
+          by: { id: 'board', name: 'board' },
+          verdict: 'approved',
+          note: 'Try it on one tool first.',
+        },
+      ],
+    });
+    expect(decided.body.events).toEqual([
+      expect.objectContaining({ type: 'approval.decided', actor: 'board' }),
+    ]);
+    expect(company.runner.state.governance.notices[cto]).toMatchObject([
+      { item: approval, reason: 'approval_decided' },
+    ]);
+    expect((await decide({ verdict: 'denied' })).status).toBe(409);
+    expect((await api(daemon, '/v1/companies/acme/approvals/apr_nope')).status).toBe(404);
+    expect((await queue()).body.data).toEqual([]);
+    expect((await queue('?status=all')).body.data).toHaveLength(1);
+    expect((await queue('?status=open')).status).toBe(400);
   });
 });
 

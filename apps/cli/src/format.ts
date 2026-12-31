@@ -1,6 +1,8 @@
 import type {
   AgentDetail,
   AgentSummary,
+  ApprovalDetail,
+  ApprovalSummary,
   AuditInfo,
   BudgetView,
   CancellationInfo,
@@ -69,6 +71,9 @@ export function companyCard(company: CompanyDetail): string {
       ['commit', company.repo.head ? company.repo.head.slice(0, 12) : '(not versioned)'],
       ...(company.rejected > 0
         ? ([['rejected', `${company.rejected} ledger entries`]] as const)
+        : []),
+      ...(company.approvalsWaiting > 0
+        ? ([['approvals', `${company.approvalsWaiting} waiting for you`]] as const)
         : []),
     ]),
     '',
@@ -249,6 +254,60 @@ export function candidateRows(candidates: readonly CandidateInfo[]): string {
       c.title,
     ]),
   );
+}
+
+export function approvalRows(approvals: readonly ApprovalSummary[]): string {
+  return table(
+    ['id', 'status', 'from', 'action', 'waiting on', 'summary'],
+    approvals.map((a) => [
+      a.id,
+      a.status,
+      a.requester.name,
+      a.tool ?? 'decision',
+      a.waitingOn?.name ?? '-',
+      a.summary,
+    ]),
+  );
+}
+
+/** An approval: what was asked and why, who decided, and how the action went. */
+export function approvalCard(approval: ApprovalDetail): string {
+  const lines = [
+    `Approval ${approval.id}`,
+    fields([
+      ['status', approval.status],
+      ['from', approval.requester.name],
+      ['action', approval.tool ? `${approval.tool} (${approval.class})` : 'a decision'],
+      ['required by', approval.rule],
+      ['reviewers', approval.reviewers.map((r) => r.name).join(', then ')],
+      ...(approval.waitingOn ? [['waiting on', approval.waitingOn.name] as const] : []),
+      ['asked', minute(approval.requestedAt)],
+      ...(approval.decidedAt ? [['decided', minute(approval.decidedAt)] as const] : []),
+    ]),
+    '',
+    approval.summary,
+  ];
+  if (approval.reason.trim()) lines.push('', approval.reason.trim());
+  if (approval.arguments) {
+    lines.push('', 'Arguments', indent(JSON.stringify(approval.arguments, null, 2)));
+  }
+  for (const d of approval.decisions) {
+    lines.push(
+      '',
+      `${d.verdict === 'approved' ? 'Approved' : 'Denied'} by ${d.by.name} at ${minute(d.at)}`,
+    );
+    if (d.note.trim()) lines.push(indent(d.note.trim()));
+  }
+  const { executed } = approval;
+  if (executed) {
+    lines.push(
+      '',
+      executed.ok
+        ? `The action ran at ${minute(executed.at)}`
+        : `The action could not run at ${minute(executed.at)}: ${executed.error}`,
+    );
+  }
+  return lines.join('\n');
 }
 
 export function questionRows(questions: readonly QuestionSummary[]): string {

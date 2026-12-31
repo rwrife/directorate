@@ -1,8 +1,16 @@
 import { z } from 'zod';
+import type { JsonValue } from './canonical-json.js';
 import { AUTONOMY_LEVELS, type Autonomy, SLUG_REGEX } from './company.js';
 import { HANDLE_REGEX } from './company-files.js';
 import { EVENT_ID_REGEX, type SignedEvent } from './events.js';
-import type { BudgetStatus } from './governance.js';
+import {
+  type ActionClass,
+  APPROVAL_NOTE_MAX,
+  APPROVAL_VERDICTS,
+  type ApprovalStatus,
+  type ApprovalVerdict,
+  type BudgetStatus,
+} from './governance.js';
 import {
   ANSWER_BODY_MAX,
   CURATION_BATCH_MAX,
@@ -135,6 +143,8 @@ export interface CompanyDetail extends CompanySummary {
   rejected: number;
   /** The company repo on this office: its folder, and its git commit (null if not versioned). */
   repo: { path: string; head: string | null };
+  /** Pending approvals whose next reviewer is the Board (ADR-0027). */
+  approvalsWaiting: number;
 }
 
 export interface AgentSummary {
@@ -293,6 +303,40 @@ export interface BudgetView {
   /** The company, every department, and agents and goals with a cap or spend this period. */
   scopes: BudgetScopeInfo[];
 }
+
+/** `GET /v1/companies/:slug/approvals`: pending approvals unless `status` says otherwise. */
+export interface ApprovalSummary {
+  id: string;
+  status: ApprovalStatus;
+  requester: ActorRef;
+  /** The tool call that runs once approved, or null for a decision. */
+  tool: string | null;
+  class: ActionClass | null;
+  summary: string;
+  /** What required it: an autonomy level, a security rule, or `decision`. */
+  rule: string;
+  /** Who decides next; null once decided. The Board may decide at any step. */
+  waitingOn: ActorRef | null;
+  requestedAt: string;
+  decidedAt: string | null;
+}
+
+/** `GET /v1/companies/:slug/approvals/:approval`, by id or a unique prefix of one. */
+export interface ApprovalDetail extends ApprovalSummary {
+  reason: string;
+  arguments: { [key: string]: JsonValue } | null;
+  reviewers: ActorRef[];
+  decisions: { by: ActorRef; verdict: ApprovalVerdict; note: string; at: string }[];
+  /** How the approved action went, once it ran. */
+  executed: { ok: boolean; error: string | null; at: string } | null;
+}
+
+/** `POST /v1/companies/:slug/approvals/:approval/decide`: the Board approves or denies. */
+export const decideApprovalRequestSchema = z.strictObject({
+  verdict: z.enum(APPROVAL_VERDICTS),
+  note: z.string().trim().max(APPROVAL_NOTE_MAX).default(''),
+});
+export type DecideApprovalRequest = z.input<typeof decideApprovalRequestSchema>;
 
 /** `POST /v1/companies/:slug/goals/:goal/sign-off`: the Board approves or rejects an audited goal. */
 export const signOffGoalRequestSchema = z.strictObject({

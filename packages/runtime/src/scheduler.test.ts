@@ -829,3 +829,78 @@ describe('the scheduler and budgets', () => {
     expect(new Set(wakes.map(([, actor]) => actor))).toEqual(new Set([ids.head, ids.dev]));
   });
 });
+
+describe('the scheduler and approvals', () => {
+  it('lets an agent ask the Board for a decision, and wakes it with the answer', async () => {
+    const ask = {
+      toolCalls: [
+        {
+          id: 'call_1',
+          name: 'approval.request',
+          arguments: {
+            summary: 'May we spend a week on the migration?',
+            reason: 'Builds are slow.',
+          },
+        },
+      ],
+    };
+    const { test, ids, provider, scheduler } = await setup({
+      tools: ['message.send', 'approval.request'],
+      script: (agent, request) =>
+        agent === 'dev' && request.messages[1]?.content.startsWith('The Board woke you')
+          ? ask
+          : null,
+    });
+    await scheduler.start();
+    await scheduler.wake(ids.dev);
+    // Asking the same again returns the pending request.
+    await scheduler.wake(ids.dev);
+    await scheduler.idle();
+
+    let model = await test.model();
+    const [approval, ...others] = Object.values(model.governance.approvals);
+    expect(others).toEqual([]);
+    expect(approval).toMatchObject({
+      requester: ids.dev,
+      tool: null,
+      summary: 'May we spend a week on the migration?',
+      reason: 'Builds are slow.',
+      reviewers: ['board'],
+      rule: 'decision',
+      status: 'pending',
+    });
+    const results = provider.requests
+      .map((r) => r.messages.at(-1))
+      .filter((m) => m?.role === 'tool')
+      .map((m) => JSON.parse(m?.content ?? '{}'));
+    expect(results).toMatchObject([
+      { ok: true, approval: approval?.id, status: 'pending' },
+      { ok: true, approval: approval?.id, status: 'pending' },
+    ]);
+
+    const decision: EventDraft = {
+      type: EVENT_TYPES.approvalDecided,
+      actor: 'board',
+      payload: { approval: approval?.id as string, verdict: 'approved', note: 'Go ahead.' },
+    };
+    expect(await appendChecked(test, decision)).toBeUndefined();
+    await scheduler.idle();
+
+    expect((await wokeFor(test, ids.dev)).at(-1)).toEqual({
+      kind: 'governance',
+      message: null,
+      item: approval?.id,
+    });
+    const context = provider.requests.at(-1)?.messages[1]?.content ?? '';
+    expect(context).toMatch(
+      new RegExp(
+        `^You were woken because your approval ${approval?.id} was approved by the Board\\. Their note: "Go ahead\\."`,
+      ),
+    );
+    expect(context).toContain('Act on the decision now');
+    model = await test.model();
+    expect(model.governance.notices[ids.dev]).toBeUndefined();
+    const slept = (await entries(test, EVENT_TYPES.agentSlept)).at(-1);
+    expect(slept?.payload).toMatchObject({ governance: [approval?.id] });
+  });
+});

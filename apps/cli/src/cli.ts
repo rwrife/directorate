@@ -24,6 +24,8 @@ import {
 import {
   agentCard,
   agentRows,
+  approvalCard,
+  approvalRows,
   budgetRows,
   candidateRows,
   channelRows,
@@ -308,6 +310,76 @@ const COMMANDS: readonly Command[] = [
       return 0;
     },
   },
+  {
+    name: ['approval', 'list'],
+    args: ['<slug>'],
+    summary: "List a company's approvals: pending ones by default",
+    options: { status: { type: 'string' }, board: { type: 'boolean' } },
+    optionHelp: [
+      ['--status <status>', 'pending (the default), approved, denied or all'],
+      ['--board', 'Only those waiting for the Board'],
+    ],
+    run: async (ctx) => {
+      const status = ctx.values.status as string | undefined;
+      const board = ctx.values.board === true;
+      const { client } = await discover(ctx.home);
+      const approvals = await client.approvals(ctx.args[0] as string, {
+        ...(status ? { status } : {}),
+        ...(board ? { board } : {}),
+      });
+      if (ctx.json) ctx.print(approvals);
+      else if (approvals.length === 0)
+        ctx.out(
+          board
+            ? 'No approvals are waiting for the Board'
+            : status && status !== 'pending'
+              ? 'No approvals'
+              : 'No pending approvals',
+        );
+      else ctx.out(approvalRows(approvals));
+      return 0;
+    },
+  },
+  {
+    name: ['approval', 'show'],
+    args: ['<slug>', '<approval>'],
+    summary: 'Show an approval: what was asked, who decided and how it went',
+    run: async (ctx) => {
+      const [slug, ref] = ctx.args as [string, string];
+      const { client } = await discover(ctx.home);
+      const approval = await client.approval(slug, ref);
+      if (ctx.json) ctx.print(approval);
+      else ctx.out(approvalCard(approval));
+      return 0;
+    },
+  },
+  ...(['approve', 'deny'] as const).map(
+    (verb): Command => ({
+      name: ['approval', verb],
+      args: ['<slug>', '<approval>'],
+      summary:
+        verb === 'approve'
+          ? 'Approve as the Board, at any step: an action then runs, and its agent is told'
+          : 'Deny as the Board, at any step; its agent is told',
+      options: { note: { type: 'string' } },
+      optionHelp: [['--note <text>', 'Why, for the agent that asked']],
+      run: async (ctx) => {
+        const [slug, ref] = ctx.args as [string, string];
+        const note = ctx.values.note as string | undefined;
+        const { client } = await discover(ctx.home);
+        const { data } = await client.decideApproval(slug, ref, {
+          verdict: verb === 'approve' ? 'approved' : 'denied',
+          ...(note ? { note } : {}),
+        });
+        if (ctx.json) ctx.print(data);
+        else
+          ctx.out(
+            `${verb === 'approve' ? 'Approved' : 'Denied'} ${data.id}; ${data.requester.name} will be told`,
+          );
+        return 0;
+      },
+    }),
+  ),
   {
     name: ['agent', 'list'],
     args: ['<slug>'],
