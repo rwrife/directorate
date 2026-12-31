@@ -46,7 +46,14 @@ export function createModelRouter(
         );
       }
     }
-    router.register(new OpenAICompatibleProvider({ id, baseUrl: provider.base_url, apiKey }));
+    router.register(
+      new OpenAICompatibleProvider({
+        id,
+        baseUrl: provider.base_url,
+        apiKey,
+        requestsPerMinute: provider.requests_per_minute,
+      }),
+    );
   }
   return router;
 }

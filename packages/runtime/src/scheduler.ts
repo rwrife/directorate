@@ -116,8 +116,15 @@ export interface SchedulerOptions {
   readonly search?: KnowledgeSearch;
   /** How often to check tasks for stalls, in milliseconds. Default one minute. */
   readonly heartbeatCheckMs?: number;
+  /**
+   * When to wake an agent again after a wake its provider failed: the first delay, doubled after each
+   * failure in a row up to the most. Default 30 seconds, up to 15 minutes (ADR-0028).
+   */
+  readonly failedWakeRetry?: { readonly firstMs: number; readonly maxMs: number };
   /** Called after every wake, for logging. */
   readonly onWake?: (agent: string, result: WakeResult) => void;
+  /** Called when a failed wake is to be retried, for logging. */
+  readonly onRetry?: (agent: string, delayMs: number) => void;
   /** Called for each budget threshold this office records, for logging. */
   readonly onThreshold?: (crossing: BudgetThresholdCrossedPayload) => void;
   /** Called when scheduling itself fails; wakes record their own failures. */
@@ -144,12 +151,22 @@ interface Reservation {
   readonly tokens: number;
 }
 
+/** The backoff for an agent whose wakes its provider failed. */
+interface Retry {
+  readonly delayMs: number;
+  timer: ReturnType<typeof setTimeout> | undefined;
+}
+
+const DEFAULT_FAILED_WAKE_RETRY = { firstMs: 30_000, maxMs: 15 * 60_000 };
+
 export class Scheduler {
   readonly #options: SchedulerOptions;
   readonly #slots = new Map<string, AgentSlot>();
   readonly #queue: string[] = [];
   /** Agents with unread triggers that a budget holds back. */
   readonly #held = new Set<string>();
+  /** Agents whose last wakes failed for their provider. */
+  readonly #retries = new Map<string, Retry>();
   readonly #runs = new Set<Promise<void>>();
   readonly #abort = new AbortController();
   #unsubscribe: (() => void) | undefined;
@@ -302,6 +319,8 @@ export class Scheduler {
     this.#stopped = true;
     this.#unsubscribe?.();
     clearInterval(this.#ticker);
+    for (const retry of this.#retries.values()) clearTimeout(retry.timer);
+    this.#retries.clear();
     await this.#work.catch(() => {});
     for (const agent of this.#queue.splice(0)) {
       const slot = this.#slots.get(agent);
@@ -612,13 +631,47 @@ export class Scheduler {
         if (result.status === 'slept') await this.#recordCrossings();
         if (!this.automatic) return;
         if (result.status === 'slept' && result.outcome !== 'failed') {
+          this.#clearRetry(agent);
           await this.#wakeNext(await this.#options.state(), agent);
+        } else if (result.status === 'slept' && result.retryable) {
+          this.#retryLater(agent);
+        } else if (result.status === 'slept') {
+          // Trying again cannot help; the next trigger wakes the agent.
+          this.#clearRetry(agent);
         }
         // What this wake reserved is free again.
         await this.#retryHeld();
       });
     }
     this.#pump();
+  }
+
+  /**
+   * Wakes an agent again for what is still unread after a backoff, doubled after each failure in a
+   * row. Its triggers stay unread meanwhile, and a new one may wake it sooner.
+   */
+  #retryLater(agent: string): void {
+    if (this.#stopped) return;
+    const { firstMs, maxMs } = this.#options.failedWakeRetry ?? DEFAULT_FAILED_WAKE_RETRY;
+    const previous = this.#retries.get(agent);
+    clearTimeout(previous?.timer);
+    const delayMs = previous ? Math.min(previous.delayMs * 2, maxMs) : firstMs;
+    const retry: Retry = { delayMs, timer: undefined };
+    retry.timer = setTimeout(() => {
+      retry.timer = undefined;
+      void this.#serially(async () => {
+        if (this.#stopped) return;
+        await this.#wakeNext(await this.#options.state(), agent);
+      });
+    }, delayMs);
+    retry.timer.unref?.();
+    this.#retries.set(agent, retry);
+    this.#options.onRetry?.(agent, delayMs);
+  }
+
+  #clearRetry(agent: string): void {
+    clearTimeout(this.#retries.get(agent)?.timer);
+    this.#retries.delete(agent);
   }
 }
 

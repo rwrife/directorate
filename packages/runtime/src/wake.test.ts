@@ -1,4 +1,9 @@
-import type { ModelProvider, ModelRequest, ModelResponse } from '@directorate/core';
+import {
+  type ModelProvider,
+  ModelProviderError,
+  type ModelRequest,
+  type ModelResponse,
+} from '@directorate/core';
 import {
   boardPost,
   foundTestCompany,
@@ -293,9 +298,28 @@ describe('a wake', () => {
       kind: 'message',
       message: dm.id,
     });
-    expect(broken).toMatchObject({ outcome: 'failed', read: [], modelCalls: 0 });
+    // A script that has run out cannot do better later.
+    expect(broken).toMatchObject({ outcome: 'failed', read: [], modelCalls: 0, retryable: false });
     if (broken.status !== 'slept') return;
     expect(broken.error).toContain('No scripted reply');
+
+    const limited: ModelProvider = {
+      id: 'mock',
+      complete: () =>
+        Promise.reject(new ModelProviderError('rate_limited', 'Rate limited (HTTP 429)')),
+    };
+    const rateLimited = await wake(
+      test,
+      limited,
+      ids.dev,
+      { kind: 'message', message: dm.id },
+      { ids: seededIds(8) },
+    );
+    expect(rateLimited).toMatchObject({
+      outcome: 'failed',
+      error: 'Rate limited (HTTP 429)',
+      retryable: true,
+    });
 
     const controller = new AbortController();
     const hanging: ModelProvider = {
@@ -313,10 +337,25 @@ describe('a wake', () => {
       { kind: 'message', message: dm.id },
       { signal: controller.signal, ids: seededIds(9) },
     );
-    expect(interrupted).toMatchObject({ outcome: 'failed', error: 'interrupted' });
+    expect(interrupted).toMatchObject({ outcome: 'failed', error: 'interrupted', retryable: true });
     const model = await test.model();
     expect(model.messaging.read[ids.dev]).toBeUndefined();
-    expect(model.wakes.agents[ids.dev]).toMatchObject({ wakes: 2, lastOutcome: 'failed' });
+    expect(model.wakes.agents[ids.dev]).toMatchObject({ wakes: 3, lastOutcome: 'failed' });
+  });
+
+  it('records how many attempts a model call took when the provider retried', async () => {
+    const { test, ids } = await setup();
+    const retried = fakeProvider(() => ({ content: 'Done.' }));
+    const provider: ModelProvider = {
+      id: 'mock',
+      complete: async (request) => ({ ...(await retried.complete(request)), attempts: 3 }),
+    };
+    const result = await wake(test, provider, ids.dev, { kind: 'manual', message: null });
+    expect(result).toMatchObject({ outcome: 'completed', retryable: false });
+    if (result.status !== 'slept') return;
+    const called = result.events.find((e) => e.type === EVENT_TYPES.modelCalled);
+    expect(called?.payload).toMatchObject({ attempts: 3 });
+    expect((await test.model()).rejected).toEqual([]);
   });
 
   it('skips agents it cannot wake, writing nothing', async () => {

@@ -733,6 +733,12 @@ export class CompanyService {
           posted: result.posted.length,
         });
       },
+      onRetry: (agent, delayMs) =>
+        logger.info('Retrying the wake later', {
+          slug,
+          agent: handle(agent),
+          inSeconds: Math.round(delayMs / 1000),
+        }),
       onThreshold: ({ scope, period, level, spent, cap }) => {
         const [kind, id = ''] = scope.split(':');
         const name = kind === 'agent' ? `@${handle(id)}` : kind === 'department' ? `#${id}` : scope;

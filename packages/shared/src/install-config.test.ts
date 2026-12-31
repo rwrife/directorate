@@ -11,6 +11,7 @@ describe('install config', () => {
         '    kind: openai-compatible',
         '    base_url: https://api.openai.com/v1',
         '    api_key_env: OPENAI_API_KEY',
+        '    requests_per_minute: 15',
         '  ollama:',
         '    kind: openai-compatible',
         '    base_url: http://127.0.0.1:11434/v1',
@@ -25,6 +26,7 @@ describe('install config', () => {
             kind: 'openai-compatible',
             base_url: 'https://api.openai.com/v1',
             api_key_env: 'OPENAI_API_KEY',
+            requests_per_minute: 15,
           },
           ollama: { kind: 'openai-compatible', base_url: 'http://127.0.0.1:11434/v1' },
         },
@@ -58,6 +60,11 @@ describe('install config', () => {
     expect(
       problem(provider('kind: openai-compatible\nbase_url: https://x.test\napi_key_env: my-key')),
     ).toBe('providers.local.api_key_env: Expected an environment variable name');
+    expect(
+      problem(
+        provider('kind: openai-compatible\nbase_url: https://x.test\nrequests_per_minute: 0'),
+      ),
+    ).toMatch(/^providers\.local\.requests_per_minute: /);
     expect(problem(provider('kind: openai-compatible\nbase_url: https://x.test', 'mock'))).toBe(
       'providers.mock: This provider is built in',
     );
