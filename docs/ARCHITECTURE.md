@@ -258,6 +258,8 @@ The first build follows [ADR-0026](adr/0026-knowledge-wiki-search-questions-and-
 
 - **The knowledge loop runs offline.** On the demo model, an agent answering a message cites the best result from its wake's knowledge base, mentioning no one. Asked a real question (at least four words ending in "?") that its context has nothing on, it calls `knowledge.search`, and if that finds nothing but the message itself, asks the experts with `knowledge.ask` and says whom. Whoever the question reaches answers with a labelled placeholder, the curator rejects that answer as a candidate, and the answered question is still found by the next agent asked the same thing.
 
+- **Governance runs offline too.** On the demo model, a director whose message asks it to hire calls `org.propose_hire` for someone `like` the first active member of the department the message names (else of the largest department), as `<their handle>-2` or the next free number, and tells the asker the approval and whom it waits for. A reviewer woken for a request with `approval.review` approves it with a note saying no real check was made. A daemon test hires an engineer this way (the CISO reviews the unbuilt tools the hire would get, then the Board approves), caps engineering below its spend so the goal the CEO plans waits, and raises the cap so the goal closes.
+
 ### Layers
 
 | Layer | Visibility | Examples |

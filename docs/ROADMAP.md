@@ -94,7 +94,7 @@ Design: [ADR-0027](adr/0027-governance-policy-approvals-budgets-and-hiring.md). 
 5. Hiring: `org.propose_hire`, hires with their definition, agent files written from the ledger, buddies and onboarding packets. ✅ (#98, #99).
 6. Pausing and offboarding: the Board's commands, handoff notes and reassigned work. ✅ (#100).
 7. Security review: security rules in the policy engine, `policy.manage`, the Board's `policy` commands, `approval.review` and review of tool grants. ✅ (#101, #102)
-8. An offline simulation: the demo model hires through an approval, and a budget pauses work until the Board raises it.
+8. An offline simulation: the demo model hires through an approval, and a budget pauses work until the Board raises it. ✅ (#103)
 
 Sandboxed execution moves to the workspaces design, with the file, shell and outbound tools it protects: nothing runs outside the ledger yet.
 

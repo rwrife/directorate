@@ -1,5 +1,6 @@
 import type { ModelRequest } from '@directorate/core';
 import { type JsonValue, QUESTION_BODY_MAX, SEARCH_QUERY_MAX } from '@directorate/shared';
+import { demoHire, demoReview, hireOutcome } from './demo-governance.js';
 import { demoWork } from './demo-work.js';
 import { MockProvider, type MockReplySpec, type MockRule } from './mock.js';
 
@@ -16,6 +17,9 @@ import { MockProvider, type MockReplySpec, type MockRule } from './mock.js';
  *   further effect, though the answered question is then found by search.
  * - The curator rejects the demo's own placeholder answers, so they never reach the wiki, and
  *   leaves stale pages, closed goals and everything else for a real model.
+ * - A director whose message asks it to hire proposes a hire like a member of the department the
+ *   message names, and tells the asker where the request waits; reviewers approve the requests
+ *   that reach them, noting that no real check was made (see demo-governance.ts).
  */
 
 /** The first line of a wake's user message (see the runtime's context assembly). */
@@ -52,6 +56,8 @@ export function demoReply(request: ModelRequest): MockReplySpec {
   if (last?.role === 'tool') return afterTool(request, agent);
   if (last?.role !== 'user') return 'Done.';
   if (ANSWER_WAKE.test(last.content)) return 'Noted the answer.';
+  const review = demoReview(request, last.content);
+  if (review) return { toolCalls: review };
   if (GOVERNANCE_WAKE.test(last.content)) return 'Noted the decision.';
   if (BUDGET_WAKE.test(last.content)) return 'Noted the budget; the spend is expected.';
   const joined = ONBOARDING_WAKE.exec(last.content);
@@ -71,11 +77,14 @@ export function demoReply(request: ModelRequest): MockReplySpec {
   const work = demoWork(request, last.content);
   if (typeof work === 'string') return work;
   if (work) return { toolCalls: work };
+  const woken = WOKEN_BY.exec(last.content);
+  const trigger = woken ? TRIGGER.exec(last.content) : null;
+  const asked = trigger?.[2]?.trim() ?? '';
+  const hire = woken ? demoHire(request, asked, woken[1] as string) : null;
+  if (hire) return 'calls' in hire ? { toolCalls: hire.calls } : reply(request, agent, hire.note);
   const known = KNOWLEDGE.exec(last.content);
   if (known) return reply(request, agent, cited(known[2] ?? '', known[1] ?? '', known[3] ?? ''));
   // Asked something the wake's context has nothing on: search, then ask if that finds nothing.
-  const trigger = WOKEN_BY.test(last.content) ? TRIGGER.exec(last.content) : null;
-  const asked = trigger?.[2]?.trim() ?? '';
   if (isQuestion(asked) && offers(request, 'knowledge.search')) {
     const query = asked.slice(0, SEARCH_QUERY_MAX);
     return { toolCalls: [{ name: 'knowledge.search', arguments: { query } }] };
@@ -108,6 +117,10 @@ function afterTool(request: ModelRequest, agent: string): MockReplySpec {
     );
   }
   if (call?.name === 'knowledge.ask') return reply(request, agent, '');
+  if (call?.name === 'org.propose_hire') {
+    const raw = request.messages.at(-1)?.content ?? '';
+    return reply(request, agent, unmention(hireOutcome(result, raw)));
+  }
   return 'Done.';
 }
 
