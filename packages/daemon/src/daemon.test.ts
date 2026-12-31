@@ -48,6 +48,7 @@ import { loadOrCreateOffice } from './office.js';
 import { companyPaths, homePaths } from './paths.js';
 import { createModelRouter } from './providers.js';
 import { DEFAULT_TEMPLATES_DIR, readTree } from './templates.js';
+import { parsePageFile } from './wiki-mirror.js';
 
 let home: string;
 const daemons: RunningDaemon[] = [];
@@ -1169,6 +1170,116 @@ describe('knowledge', () => {
     });
     expect((await candidates('?status=bogus')).status).toBe(400);
   });
+
+  it('mirrors pages to wiki/ and records edits made to the files', async () => {
+    let daemon = await start();
+    await createCompany(daemon, { name: 'Acme' });
+    const dir = join(homePaths(home).companiesDir, 'acme');
+    const file = (path: string) => join(dir, ...path.split('/'));
+    const read = (path: string) => readFile(file(path), 'utf8');
+    type Page = MutationResponse<PageDetail>;
+    const wiki = '/v1/companies/acme/wiki';
+    const write = async (body: unknown) =>
+      (await api<Page>(daemon, wiki, { method: 'POST', body })).body.data;
+    const revise = async (page: PageDetail, body: unknown) =>
+      (await api<Page>(daemon, `${wiki}/${page.id}`, { method: 'PATCH', body })).body.data;
+    const show = async (ref: string) =>
+      (await api<DataResponse<PageDetail>>(daemon, `${wiki}/${encodeURIComponent(ref)}`)).body.data;
+    const pages = async () =>
+      (await api<DataResponse<PageSummary[]>>(daemon, `${wiki}?status=all`)).body.data;
+    const candidates = async () =>
+      (await api<DataResponse<CandidateInfo[]>>(daemon, '/v1/companies/acme/knowledge/candidates'))
+        .body.data;
+
+    const schedule = await write({ title: 'Release schedule', kind: 'faq', body: 'Fridays.' });
+    const rota = await write({
+      title: 'Hotfix rota',
+      kind: 'playbook',
+      body: 'Weekly.',
+      department: 'qa',
+    });
+    const text = await read(schedule.path);
+    expect(text).toMatch(/^---\n# Managed by Directorate/);
+    expect(text).toContain(`id: ${schedule.id}\n`);
+    expect(text).toContain(`revision: ${schedule.revision}\n`);
+    expect(text.endsWith('---\n\nFridays.\n')).toBe(true);
+    expect(parsePageFile(text)).toEqual({
+      ok: true,
+      title: 'Release schedule',
+      department: null,
+      acl: null,
+      body: 'Fridays.',
+    });
+    expect(parsePageFile(await read(rota.path))).toMatchObject({ department: 'qa' });
+
+    // A file edited while Directorate runs is kept as a candidate when the page moves on first.
+    await writeFile(file(schedule.path), text.replace('Fridays.', 'Thursdays.'));
+    const noon = await revise(schedule, { base: schedule.revision, body: 'Fridays at noon.' });
+    expect(await read(schedule.path)).toContain('version: 2\n');
+    expect(await read(schedule.path)).toContain('\nFridays at noon.\n');
+    expect(await candidates()).toEqual([
+      expect.objectContaining({
+        proposedBy: expect.objectContaining({ id: 'board' }),
+        page: schedule.id,
+        body: 'Thursdays.',
+      }),
+    ]);
+
+    const twin = await write({ title: 'Release schedule', kind: 'faq', body: 'A copy.' });
+    await api(daemon, `${wiki}/${twin.id}/archive`, { method: 'POST', body: { reason: 'Copy.' } });
+    await expect(stat(file(twin.path))).rejects.toThrow();
+    await stop(daemon);
+
+    // Edits made while it was down are recorded as the Board's when it starts.
+    const edited = (await read(schedule.path))
+      .replace('title: Release schedule', 'title: When we release')
+      .replace('Fridays at noon.', 'Fridays at noon, after QA signs off.')
+      .replace(/\n/g, '\r\n');
+    await writeFile(file(schedule.path), edited);
+    await rm(file(rota.path));
+    await mkdir(file('wiki/notes'), { recursive: true });
+    await writeFile(file('wiki/notes/onboarding.md'), '# Onboarding\n\nAsk the CKO first.\n');
+    await mkdir(file('wiki/drafts'), { recursive: true });
+    await writeFile(file('wiki/drafts/idea.md'), 'Not a page folder.');
+    await writeFile(file('wiki/faq/sales.md'), '---\ndepartment: sales\n---\nWe sell.');
+
+    daemon = await start();
+    expect(await show(schedule.id)).toMatchObject({
+      title: 'When we release',
+      body: 'Fridays at noon, after QA signs off.',
+      version: 3,
+    });
+    expect((await show(schedule.id)).revisions[2]?.by.id).toBe('board');
+    expect((await show(schedule.id)).revisions[1]?.revision).toBe(noon.revision);
+    expect(await read(schedule.path)).toContain('version: 3\n');
+    expect(await read(schedule.path)).not.toContain('\r');
+    expect(await show(rota.id)).toMatchObject({ status: 'archived' });
+    expect(await show('wiki/notes/onboarding.md')).toMatchObject({
+      title: 'Onboarding',
+      kind: 'note',
+      body: '# Onboarding\n\nAsk the CKO first.',
+      createdBy: { id: 'board' },
+    });
+    expect(await read('wiki/notes/onboarding.md')).toMatch(/^---\n# Managed by Directorate/);
+    // An unknown department is dropped rather than losing the page.
+    expect(await show('wiki/faq/sales.md')).toMatchObject({ title: 'Sales', department: null });
+    expect(await read('wiki/drafts/idea.md')).toBe('Not a page folder.');
+    expect((await pages()).map((p) => p.path)).toHaveLength(5);
+    const entries = () => daemon.companies.require('acme').store.count();
+    const recorded = await entries();
+    await stop(daemon);
+
+    // Starting again records nothing, even without the export log.
+    daemon = await start();
+    expect(await entries()).toBe(recorded);
+    await stop(daemon);
+    await rm(
+      join(companyPaths(homePaths(home).companiesDir, 'acme').stateDir, 'wiki-exports.json'),
+    );
+    daemon = await start();
+    expect(await entries()).toBe(recorded);
+    expect(await read(schedule.path)).toContain('version: 3\n');
+  });
 });
 
 describe('agents at work', () => {
@@ -1442,6 +1553,58 @@ describe('company repo versioning', () => {
     );
     expect(git(dir, 'show', '--format=', '--name-only', 'HEAD')).toBe('company.yaml');
     expect(changed.body.data.repo.head).toBe(git(dir, 'rev-parse', 'HEAD'));
+  });
+
+  it('commits each wiki page as whoever changed it, and only its file', async () => {
+    const daemon = await start({ git: true });
+    await createCompany(daemon, { name: 'Acme' });
+    const dir = join(homePaths(home).companiesDir, 'acme');
+    const last = () => git(dir, 'log', '-1', '--format=%an <%ae>%x09%s');
+    const trailer = () =>
+      git(dir, 'log', '-1', '--format=%(trailers:key=Directorate-Event,valueonly)');
+    await writeFile(join(dir, 'charter.md'), '# Charter\n\nNot part of the page.\n');
+
+    const wiki = '/v1/companies/acme/wiki';
+    const created = await api<MutationResponse<PageDetail>>(daemon, wiki, {
+      method: 'POST',
+      body: { title: 'Release schedule', kind: 'faq', body: 'Fridays.' },
+    });
+    const page = created.body.data;
+    expect(last()).toBe('Board <board@directorate.local>\tAdd wiki page "Release schedule"');
+    expect(trailer()).toBe(created.body.events[0]?.id);
+    expect(git(dir, 'show', '--format=', '--name-only', 'HEAD')).toBe(page.path);
+    expect(git(dir, 'status', '--porcelain')).toBe('M charter.md');
+
+    const company = daemon.companies.require('acme');
+    const cko = company.runner.state.org.handles.cko as `agt_${string}`;
+    const [revised] = await company.ledger.append({
+      type: EVENT_TYPES.wikiPageWritten,
+      actor: cko,
+      subject: page.id,
+      payload: {
+        page: page.id,
+        base: page.revision,
+        path: page.path,
+        title: page.title,
+        kind: 'faq',
+        department: null,
+        acl: null,
+        body: 'Fridays at noon.',
+        sources: [],
+        resolves: [],
+      },
+    });
+    await company.wiki.flush();
+    const name = company.runner.state.org.agents[cko]?.name;
+    expect(last()).toBe(
+      `${name} (@cko) <cko@agents.directorate.local>\tUpdate wiki page "Release schedule" to version 2`,
+    );
+    expect(trailer()).toBe(revised?.id);
+
+    await api(daemon, `${wiki}/${page.id}/archive`, { method: 'POST', body: { reason: 'Moved.' } });
+    expect(last()).toBe('Board <board@directorate.local>\tArchive wiki page "Release schedule"');
+    expect(git(dir, 'ls-files', 'wiki')).toBe('');
+    expect(git(dir, 'status', '--porcelain')).toBe('M charter.md');
   });
 
   it('adopts unversioned companies and records outside edits when it starts', async () => {

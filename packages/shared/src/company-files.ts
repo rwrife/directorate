@@ -1,4 +1,4 @@
-import { type Document, isMap, parseDocument } from 'yaml';
+import { type Document, isMap, parseDocument, stringify } from 'yaml';
 import { z } from 'zod';
 import { AUTONOMY_LEVELS, SLUG_REGEX } from './company.js';
 import { AGENT_ID_REGEX } from './ids.js';
@@ -168,6 +168,11 @@ export function parseYaml(text: string): ParseResult<unknown> {
       reason: (error.message.split('\n')[0] ?? 'Invalid YAML').replace(/:$/, ''),
     };
   return { ok: true, value: doc.toJS() };
+}
+
+/** Writes a value as a YAML document, keeping the order of its keys. */
+export function stringifyYaml(value: unknown): string {
+  return stringify(value, { lineWidth: 0 });
 }
 
 /** Validates data against a schema, naming the first problem's field. */

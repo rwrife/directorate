@@ -144,6 +144,17 @@ export const pageFieldSchemas = {
   resolves: unique(candidateRef, REFS_MAX, 'Candidates'),
 };
 
+/**
+ * The frontmatter of a page file in `wiki/` that a person may edit: the title, department and
+ * ACL. Every other key is written by Directorate and ignored when the file is read back.
+ */
+export const pageFileFrontmatterSchema = z.looseObject({
+  title: pageContent.title.optional(),
+  department: pageContent.department.optional(),
+  acl: pageContent.acl.optional(),
+});
+export type PageFileFrontmatter = z.infer<typeof pageFileFrontmatterSchema>;
+
 export const wikiPageWrittenPayloadSchema = z
   .strictObject({
     page: pageId,

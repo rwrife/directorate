@@ -17,7 +17,14 @@ export {
   startDaemon,
 } from './daemon.js';
 export { ApiError } from './errors.js';
-export { BOARD_IDENTITY, type CommitOptions, type GitIdentity, GitVersioning } from './git.js';
+export {
+  actorIdentity,
+  BOARD_IDENTITY,
+  type CommitOptions,
+  type GitIdentity,
+  GitVersioning,
+  SYSTEM_IDENTITY,
+} from './git.js';
 export { type ApiContext, createApiHandler, MAX_BODY_BYTES } from './http.js';
 export { createLogger, type Logger, type LogLevel, silentLogger } from './logger.js';
 export { loadOrCreateOffice, type Office, officeInfo } from './office.js';
@@ -31,3 +38,4 @@ export {
 export { EventStream, STREAM_PATH } from './stream.js';
 export { DEFAULT_TEMPLATES_DIR, readTree, TemplateLibrary } from './templates.js';
 export { VERSION } from './version.js';
+export { type ParsedPageFile, parsePageFile, renderPageFile, WikiMirror } from './wiki-mirror.js';

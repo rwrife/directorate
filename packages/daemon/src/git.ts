@@ -15,10 +15,30 @@ export interface CommitOptions {
   readonly author: GitIdentity;
   /** Appended as git trailers, for example `Directorate-Event: <event id>`. */
   readonly trailers?: Readonly<Record<string, string>>;
+  /** Commit only these paths (relative to the repo), leaving other changes uncommitted. */
+  readonly paths?: readonly string[];
 }
 
 /** The Board's identity in company repo history. */
 export const BOARD_IDENTITY: GitIdentity = { name: 'Board', email: 'board@directorate.local' };
+/** Directorate itself, for changes the system records. */
+export const SYSTEM_IDENTITY: GitIdentity = {
+  name: 'Directorate',
+  email: 'system@directorate.local',
+};
+
+/** Who an actor is in company repo history: the Board, the system or an agent by its handle. */
+export function actorIdentity(
+  actor: string,
+  agent: { readonly name: string; readonly handle: string } | undefined,
+): GitIdentity {
+  if (actor === 'board') return BOARD_IDENTITY;
+  if (actor === 'system' || !agent) return SYSTEM_IDENTITY;
+  return {
+    name: `${agent.name} (@${agent.handle})`,
+    email: `${agent.handle}@agents.directorate.local`,
+  };
+}
 
 // Settings that keep commits identical everywhere, whatever the user's git config says: no line
 // ending conversion, no signing prompts and no hooks.
@@ -74,16 +94,26 @@ export class GitVersioning {
     });
   }
 
-  /** Stages everything and commits it. Returns the new commit, or undefined if nothing changed. */
+  /**
+   * Stages everything, or only `paths`, and commits it. Returns the new commit, or undefined if
+   * nothing changed.
+   */
   commitAll(dir: string, options: CommitOptions): Promise<string | undefined> {
     return this.#serial(dir, async () => {
-      await this.#git(dir, ['add', '-A']);
-      if (!(await this.#hasStagedChanges(dir))) return undefined;
+      const paths = options.paths ? ['--', ...options.paths] : [];
+      try {
+        await this.#git(dir, ['add', '-A', ...paths]);
+      } catch (error) {
+        // A path that was never committed and is now gone matches nothing: there is nothing to add.
+        if (paths.length === 0) throw error;
+      }
+      if (!(await this.#hasStagedChanges(dir, paths))) return undefined;
       const trailers = Object.entries(options.trailers ?? {})
         .map(([key, value]) => `${key}: ${value}`)
         .join('\n');
       const args = ['commit', '-q', '--no-verify', '-m', options.message];
       if (trailers) args.push('-m', trailers);
+      args.push(...paths);
       await this.#git(dir, args, {
         GIT_AUTHOR_NAME: options.author.name,
         GIT_AUTHOR_EMAIL: options.author.email,
@@ -101,9 +131,9 @@ export class GitVersioning {
     }
   }
 
-  async #hasStagedChanges(dir: string): Promise<boolean> {
+  async #hasStagedChanges(dir: string, paths: readonly string[] = []): Promise<boolean> {
     try {
-      await this.#git(dir, ['diff', '--cached', '--quiet']);
+      await this.#git(dir, ['diff', '--cached', '--quiet', ...paths]);
       return false;
     } catch (error) {
       if ((error as { code?: unknown }).code === 1) return true;

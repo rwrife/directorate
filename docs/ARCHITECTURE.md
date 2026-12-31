@@ -224,14 +224,17 @@ Tools are exposed to agents through the tool host: MCP client/server support, bu
 
 The first build follows [ADR-0026](adr/0026-knowledge-wiki-search-questions-and-curation.md): pages, candidates and questions are ledger entries, search is a derived keyword index with optional embeddings, and the CKO curates in batches.
 
-**Built so far** (Phase 4, `packages/core` and `packages/storage-sqlite`):
+**Built so far** (Phase 4, `packages/core`, `packages/storage-sqlite` and `packages/daemon`):
 - **Knowledge records.** The company model tracks pages with their revisions, audiences and provenance; candidates; questions with their routes and escalations; and the curator's queue.
 - **The Board's wiki.** `directorate wiki list|show|write|edit|archive|candidates` and `/v1/companies/:slug/wiki` let the Board publish pages, revise them (naming the revision it read, so concurrent changes are refused rather than overwritten), archive them and see the candidates waiting for the curator.
 - **Board search.** `directorate search` and `GET /v1/companies/:slug/knowledge/search` (with `as` to see what one agent may see) cover page sections, answered questions, work and the last 90 days of messages.
   - Results are filtered to what the viewer may see, then ranked with BM25 over that visible set and weighted by source.
   - The index is an in-memory FTS5 table that the daemon fills when a company opens and updates as the model changes.
+- **The `wiki/` mirror.** After a page changes, the daemon writes `wiki/<folder>/<slug>.md` with its record in the frontmatter and commits only that file, authored as whoever changed the page and citing the entry; an archived page's file is removed. Each export is logged first in `.directorate/wiki-exports.json` with the file's hash, so the mirror tells its own files from a person's edits, even after a crash.
+  - Edits to a file's title, department, ACL or body are recorded as the Board's when the company opens: a revision if the page has not moved on since the export, otherwise a candidate for the curator. A deleted file archives its page, and a new file in a page folder becomes a new page. While the daemon runs, an edit is found when its page next changes, and kept as a candidate so neither side is lost.
+  - Settings the rules refuse, such as an unknown department, are dropped and the change kept as a candidate; anything still refused is saved to `.directorate/wiki-conflicts/`. Files outside the page folders are ignored.
 
-Agent tools, the `wiki/` mirror and curation come next.
+Agent tools and curation come next.
 
 ### Layers
 

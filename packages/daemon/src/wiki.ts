@@ -192,6 +192,8 @@ async function writeKnowledge(company: HostedCompany, draft: EventDraft): Promis
   if (denied) throw new ApiError('conflict', denied);
   const events = await company.ledger.append(draft);
   await company.runner.idle();
+  // So the page's file is written and committed when the Board's request returns.
+  await company.wiki.flush();
   const id = events[0]?.id;
   const rejected = company.runner.state.rejected.find((r) => r.id === id);
   if (rejected) {
