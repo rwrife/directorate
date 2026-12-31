@@ -409,6 +409,71 @@ const COMMANDS: readonly Command[] = [
     },
   },
   {
+    name: ['agent', 'hire'],
+    args: ['<slug>', '<handle>'],
+    summary: 'Hire an individual contributor into a department',
+    options: {
+      name: { type: 'string' },
+      department: { type: 'string' },
+      reason: { type: 'string' },
+      like: { type: 'string' },
+      role: { type: 'string' },
+      tool: { type: 'string', multiple: true },
+      skill: { type: 'string', multiple: true },
+      persona: { type: 'string' },
+      file: { type: 'string' },
+      model: { type: 'string' },
+    },
+    optionHelp: [
+      ['--name <name>', 'Their display name (required)'],
+      ['--department <id>', 'The department they join (required)'],
+      ['--reason <text>', 'Why the company needs them (required)'],
+      ['--like <agent>', 'An individual contributor whose role, tools, skills and persona to copy'],
+      ['--role <role>', 'Or, for a new role: its name'],
+      ['--tool <name>', 'For a new role: a tool they may use; repeat for more'],
+      ['--skill <skill>', 'A skill; repeat for more (added to those copied with --like)'],
+      ['--persona <text>', 'For a new role: who they are; with --like, notes added to it'],
+      ['--file <path>', 'Read the persona from a file'],
+      ['--model <provider/model>', 'Their model (default: copied with --like, else by tier)'],
+    ],
+    run: async (ctx) => {
+      const [slug, handle] = ctx.args as [string, string];
+      const value = (key: string) => ctx.values[key] as string | undefined;
+      const list = (key: string) =>
+        (ctx.values as Record<string, unknown>)[key] as string[] | undefined;
+      for (const key of ['name', 'department', 'reason']) {
+        if (!value(key)) throw new UsageError(`--${key} is required`);
+      }
+      const persona = value('persona');
+      const file = value('file');
+      if (persona !== undefined && file !== undefined) {
+        throw new UsageError('Give --persona or --file, not both');
+      }
+      const text = file === undefined ? persona : await readFile(file, 'utf8');
+      const like = value('like');
+      const role = value('role');
+      const tools = list('tool');
+      const skills = list('skill');
+      const model = value('model');
+      const { client } = await discover(ctx.home);
+      const { data } = await client.hire(slug, {
+        handle,
+        name: value('name') as string,
+        department: value('department') as string,
+        reason: value('reason') as string,
+        ...(like ? { like } : {}),
+        ...(role ? { role } : {}),
+        ...(tools ? { tools } : {}),
+        ...(skills ? { skills } : {}),
+        ...(text ? { persona: text } : {}),
+        ...(model ? { model } : {}),
+      });
+      if (ctx.json) ctx.print(data);
+      else ctx.out(`Hired @${data.handle} into #${data.department}\n\n${agentCard(data)}`);
+      return 0;
+    },
+  },
+  {
     name: ['agent', 'wake'],
     args: ['<slug>', '<agent>'],
     summary: 'Wake an agent to check its messages, and wait until it is done',

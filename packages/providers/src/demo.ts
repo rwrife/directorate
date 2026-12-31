@@ -31,6 +31,8 @@ const QUESTION_ID = /<question id="(qst_[0-9A-HJKMNP-TV-Z]{26})"/;
 const CURATION_WAKE = /^You were woken as the curator\b/m;
 /** The first line of a governance wake: an approval to review, or the agent's own decided. */
 const GOVERNANCE_WAKE = /^You were woken (?:because your approval|to review approval)\b/m;
+/** The first line of a new hire's onboarding wake, with its role and department. */
+const ONBOARDING_WAKE = /^You were woken because you just joined .+ as (\S+) in (#[a-z0-9-]+)\./m;
 /** The first line of the CFO's wake about a budget threshold. */
 const BUDGET_WAKE =
   /^You were woken because .+ reached the (?:warning|pause) level of its budget\b/m;
@@ -52,6 +54,8 @@ export function demoReply(request: ModelRequest): MockReplySpec {
   if (ANSWER_WAKE.test(last.content)) return 'Noted the answer.';
   if (GOVERNANCE_WAKE.test(last.content)) return 'Noted the decision.';
   if (BUDGET_WAKE.test(last.content)) return 'Noted the budget; the spend is expected.';
+  const joined = ONBOARDING_WAKE.exec(last.content);
+  if (joined) return introduce(request, agent, joined[1] as string, joined[2] as string);
   if (CURATION_WAKE.test(last.content)) return curate(request, agent, last.content);
   const question = QUESTION_WAKE.test(last.content) ? QUESTION_ID.exec(last.content)?.[1] : null;
   if (question) {
@@ -126,6 +130,18 @@ function curate(request: ModelRequest, agent: string, content: string): MockRepl
     };
   }
   return `${agent} leaves curation to a real model: the offline demo model does not edit the wiki.`;
+}
+
+/** A new hire says hello in its department's channel, mentioning nobody, so nobody is woken. */
+function introduce(
+  request: ModelRequest,
+  agent: string,
+  role: string,
+  department: string,
+): MockReplySpec {
+  const body = `Hello ${department}, I am ${agent}, the new ${role}. I run on the offline demo model, so my work is scripted until a model provider is configured.`;
+  if (!offers(request, 'message.send')) return body;
+  return { toolCalls: [{ name: 'message.send', arguments: { to: department, body } }] };
 }
 
 /** Answers whoever woke the agent: in the channel that mentioned it, else directly. */

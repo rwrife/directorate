@@ -8,6 +8,7 @@ import {
   type CompanyModel,
   companyBudgetDraft,
   companyModelProjection,
+  draftHire,
   emptyBudget,
   foundCompany,
   instantiateTemplate,
@@ -27,6 +28,7 @@ import {
 } from '@directorate/core';
 import { Scheduler } from '@directorate/runtime';
 import {
+  type ActorRef,
   AGENT_ID_REGEX,
   type AgentDetail,
   type AgentSummary,
@@ -35,12 +37,14 @@ import {
   type CompanyDetail,
   type CompanySummary,
   EVENT_TYPES,
+  type HireRequest,
   insertYamlKeys,
   knowledgeSettings,
   runtimeLimits,
   type SignedEvent,
   SLUG_REGEX,
   slugify,
+  systemIdSource,
 } from '@directorate/shared';
 import { SqliteEventStore, SqliteTextIndex, SqliteVectorStore } from '@directorate/storage-sqlite';
 import { approvalsWaiting } from './approvals.js';
@@ -257,6 +261,42 @@ export class CompanyService {
     await company.runner.idle();
     await this.writeConfig(company, { autonomy }, `Set autonomy to ${autonomy}`, events[0]?.id);
     return { company, events };
+  }
+
+  /**
+   * The Board hires an individual contributor (ADR-0027), homed at this office. The response waits
+   * for the agent's file to be written.
+   */
+  async hire(
+    slug: string,
+    request: HireRequest,
+  ): Promise<{ company: HostedCompany; agent: string; events: SignedEvent[] }> {
+    const company = this.require(slug);
+    await company.runner.idle();
+    const hire = draftHire({
+      model: company.runner.state,
+      definition: company.definition,
+      request,
+      actor: 'board',
+      homeOffice: this.#options.office.keys.officeId,
+      ids: systemIdSource,
+    });
+    if (!hire.ok) {
+      const kind = /already|taken/.test(hire.reason)
+        ? 'conflict'
+        : /^There is no/.test(hire.reason)
+          ? 'not_found'
+          : 'bad_request';
+      throw new ApiError(kind, hire.reason);
+    }
+    const events = await company.ledger.append(hire.draft);
+    await company.runner.idle();
+    const rejected = company.runner.state.rejected.find((r) => r.id === events[0]?.id);
+    if (rejected) {
+      throw new ApiError('conflict', `The hire was recorded but rejected: ${rejected.reason}`);
+    }
+    await this.#queueFiles(company, () => this.#writeHires(company));
+    return { company, agent: hire.payload.agent, events };
   }
 
   /**
@@ -770,10 +810,17 @@ export function agentSummary(company: HostedCompany, entry: OrgIndexEntry): Agen
 
 export function agentDetail(company: HostedCompany, entry: OrgIndexEntry): AgentDetail {
   const activity = company.runner.state.wakes.agents[entry.id];
+  const ref = (actor: string): ActorRef => {
+    const handle = company.runner.state.org.agents[actor]?.handle;
+    return { id: actor, name: handle ? `@${handle}` : actor };
+  };
   return {
     ...agentSummary(company, entry),
     source: entry.source,
     hiredBy: entry.hiredBy,
+    hirer: ref(entry.hirer),
+    buddy: entry.buddy ? ref(entry.buddy) : null,
+    reason: entry.reason,
     tools: [...entry.tools],
     skills: [...entry.skills],
     definitionPath: entry.definitionPath,

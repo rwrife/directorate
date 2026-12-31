@@ -134,8 +134,10 @@ export function agentCard(agent: AgentDetail): string {
       ['file', agent.definitionPath ?? '(missing)'],
       [
         'hired',
-        `${agent.source === 'template' ? 'from the template' : 'by the Board'} (${agent.hiredBy.slice(0, 12)})`,
+        `${agent.source === 'template' ? 'from the template' : `by ${agent.hirer.name === 'board' ? 'the Board' : agent.hirer.name}`} (${agent.hiredBy.slice(0, 12)})`,
       ],
+      ...(agent.reason ? [['why', agent.reason] as [string, string]] : []),
+      ...(agent.buddy ? [['buddy', agent.buddy.name] as [string, string]] : []),
       ['activity', activity(agent.activity)],
     ]),
   ];

@@ -14,6 +14,7 @@ import {
   EVENTS_PAGE_MAX,
   type EventsPage,
   type HealthResponse,
+  hireRequestSchema,
   MESSAGES_PAGE_DEFAULT,
   MESSAGES_PAGE_MAX,
   postMessageRequestSchema,
@@ -199,6 +200,14 @@ export function createApiHandler(
           problems: [...index.problems],
         };
         return ok(page);
+      },
+      POST: async (request) => {
+        const input = request.body(hireRequestSchema);
+        const { company, agent, events } = await companies.hire(
+          request.params.slug as string,
+          input,
+        );
+        return ok({ data: agentDetail(company, findAgent(company, agent)), events }, 201);
       },
     }),
     route('/companies/:slug/agents/:ref', {

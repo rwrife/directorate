@@ -64,7 +64,14 @@ describe('hiring', () => {
         persona: `${dev?.persona}\n\nFocus on the API.`,
       },
     });
-    expect(await appendChecked(test, result.draft)).toBeUndefined();
+    const [hired] = await test.ledger.append(result.draft);
+    expect((await test.model()).rejected).toEqual([]);
+    // Only a runtime hire is onboarded: founding members have no notice.
+    expect((await test.model()).governance.notices).toEqual({
+      [result.payload.agent]: [
+        { entry: hired?.id, item: hired?.id, reason: 'onboarding', by: ceo, at: hired?.ts },
+      ],
+    });
 
     // Until its file is written, the org index uses the definition the hire recorded.
     const model = await test.model();

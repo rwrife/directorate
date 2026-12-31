@@ -2523,6 +2523,70 @@ describe('company repo versioning', () => {
     expect(detail.body.data.orgProblems).toEqual([]);
   });
 
+  it('hires an agent for the Board, who joins and introduces itself', async () => {
+    const daemon = await start({ git: true, agents: true });
+    await createCompany(daemon, { name: 'Acme' });
+    const dir = join(homePaths(home).companiesDir, 'acme');
+    const company = daemon.companies.require('acme');
+    const request = {
+      handle: '@writer',
+      name: 'Wren Writer',
+      department: '#documentation',
+      reason: 'The docs lag behind.',
+      role: 'technical-writer',
+      tools: ['message.send'],
+      persona: 'You write the docs.',
+    };
+    const hired = await api<MutationResponse<AgentDetail>>(daemon, '/v1/companies/acme/agents', {
+      method: 'POST',
+      body: request,
+    });
+    expect(hired.status).toBe(201);
+    const { handles } = company.runner.state.org;
+    expect(hired.body.data).toMatchObject({
+      handle: 'writer',
+      role: 'technical-writer',
+      tier: 3,
+      department: 'documentation',
+      reportsTo: 'docs-head',
+      source: 'hire',
+      hirer: { id: 'board', name: 'board' },
+      buddy: { id: handles['docs-head'], name: '@docs-head' },
+      reason: 'The docs lag behind.',
+      definitionPath: 'agents/writer.md',
+      tools: ['message.send'],
+      persona: 'You write the docs.',
+    });
+    expect(git(dir, 'log', '-1', '--format=%an%x09%s')).toBe(
+      'Board\tHire @writer (Wren Writer) into #documentation',
+    );
+
+    // The new agent wakes to be onboarded and greets its department.
+    await vi.waitFor(async () => {
+      await company.scheduler.idle();
+      const greeting = Object.values(company.runner.state.messaging.messages).find(
+        (m) => m.author === handles.writer,
+      );
+      expect(greeting).toMatchObject({ channel: 'dept:documentation' });
+      expect(greeting?.body).toMatch(/^Hello #documentation, I am .*the new technical-writer/);
+    });
+    expect(company.runner.state.governance.notices[handles.writer as string] ?? []).toEqual([]);
+
+    const refusals = [
+      [{ handle: 'writer' }, 409],
+      [{ handle: 'writer-2', department: '#sales' }, 404],
+      [{ handle: 'writer-2', like: '@docs-head', role: undefined, tools: undefined }, 400],
+      [{ handle: 'writer-2', persona: undefined }, 400],
+    ] as const;
+    for (const [changes, status] of refusals) {
+      const refused = await api(daemon, '/v1/companies/acme/agents', {
+        method: 'POST',
+        body: { ...request, ...changes },
+      });
+      expect(refused.status).toBe(status);
+    }
+  });
+
   it('adopts unversioned companies and records outside edits when it starts', async () => {
     const unversioned = await start({ git: false });
     const created = await createCompany(unversioned, { name: 'Acme' });

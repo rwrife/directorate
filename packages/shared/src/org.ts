@@ -114,3 +114,4 @@ export const hireRequestSchema = z
     },
   );
 export type HireRequest = z.infer<typeof hireRequestSchema>;
+export type HireRequestInput = z.input<typeof hireRequestSchema>;
