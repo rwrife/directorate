@@ -11,15 +11,16 @@ const WORK_WAKE = /^You were woken because there is work for you: (.+) \(.+ at [
 const WORK_ITEM =
   /<work id="((?:gol|ini|tsk)_[0-9A-Z]{26})" kind="(?:goal|initiative|task)">\n([\s\S]*?)\n<\/work>/;
 const DIRECTORY_LINE =
-  /^- @([a-z0-9-]+): .*, (?:(heads )?#([a-z0-9-]+)|directors)\)( \(you\))?( \[[a-z_]+\])?$/;
+  /^- @([a-z0-9-]+): .* \(([^,()]+), (?:(heads )?#([a-z0-9-]+)|directors)\)( \(you\))?( \[[a-z_]+\])?$/;
 
 const PLACEHOLDER =
   'This is a placeholder from the offline demo model: no real work was done. Configure a model provider in config.yaml in your Directorate home to put agents to work.';
 
 export type DemoCall = Omit<ToolCall, 'id'>;
 
-interface Member {
+export interface Member {
   readonly handle: string;
+  readonly role: string;
   readonly department: string | null;
   readonly heads: boolean;
   readonly you: boolean;
@@ -143,21 +144,22 @@ function workItem(content: string): WorkItem | null {
   return { id, title, text };
 }
 
-/** Active colleagues from the org directory in the system message. */
-function directory(request: ModelRequest): Member[] {
+/** Active colleagues from the org directory in the system message; with `all`, paused ones too. */
+export function directory(request: ModelRequest, all = false): Member[] {
   const system = request.messages[0]?.content ?? '';
   const start = system.indexOf('# Organization\n');
   if (start < 0) return [];
   const section = system.slice(start).split('\n\n')[1] ?? '';
   return section.split('\n').flatMap((line) => {
     const match = DIRECTORY_LINE.exec(line);
-    if (!match || match[5]) return [];
+    if (!match || (match[6] && !all)) return [];
     return [
       {
         handle: match[1] as string,
-        department: match[3] ?? null,
-        heads: Boolean(match[2]),
-        you: Boolean(match[4]),
+        role: match[2] as string,
+        department: match[4] ?? null,
+        heads: Boolean(match[3]),
+        you: Boolean(match[5]),
       },
     ];
   });

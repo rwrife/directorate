@@ -2369,6 +2369,105 @@ describe('agents at work', () => {
     expect(Object.values(state.messaging.messages).filter((m) => m.author === cko)).toEqual([]);
     expect(Object.values(state.knowledge.pages)).toEqual([]);
   });
+
+  it('hires through an approval and pauses work on a budget offline, on the demo model', async () => {
+    const daemon = await start({ agents: true });
+    await createCompany(daemon, { name: 'Acme' });
+    const company = daemon.companies.require('acme');
+    const cap = (scope: string, tokens: number) =>
+      api(daemon, '/v1/companies/acme/budget', { method: 'POST', body: { scope, tokens } });
+    const engineering = async () =>
+      (
+        await api<DataResponse<BudgetView>>(daemon, '/v1/companies/acme/budget')
+      ).body.data.scopes.find((s) => s.name === '#engineering');
+
+    // Asked to hire, the CTO proposes someone like the engineer. The hire would get tools that are
+    // not built yet, so the CISO reviews it before it reaches the Board.
+    await post(daemon, {
+      to: '@cto',
+      body: 'Please hire another engineer for #engineering: the backlog is growing.',
+    });
+    await company.scheduler.idle();
+    const queue = await api<DataResponse<ApprovalSummary[]>>(
+      daemon,
+      '/v1/companies/acme/approvals?board=true',
+    );
+    expect(queue.body.data).toMatchObject([
+      {
+        requester: { name: '@cto' },
+        tool: 'org.propose_hire',
+        summary:
+          'Hire @software-engineer-2 (Software Engineer 2) into #engineering, like @software-engineer',
+        rule: 'autonomy:balanced grant:workspace.edit,shell.run',
+        waitingOn: { name: 'board' },
+      },
+    ]);
+    const approval = queue.body.data[0]?.id as string;
+    const detail = await api<DataResponse<ApprovalDetail>>(
+      daemon,
+      `/v1/companies/acme/approvals/${approval}`,
+    );
+    expect(detail.body.data).toMatchObject({
+      arguments: {
+        reason:
+          'The Board asked: "Please hire another engineer for #engineering: the backlog is growing."',
+      },
+      decisions: [
+        {
+          by: { name: '@ciso' },
+          verdict: 'approved',
+          note: expect.stringContaining('no real check was made'),
+        },
+      ],
+    });
+    expect((await messages(daemon, '@cto')).at(-1)?.body).toContain(
+      `I proposed the hire; it is approval ${approval}, waiting for ciso, then the Board.`,
+    );
+
+    // The Board approves: the engineer joins and introduces itself.
+    await api(daemon, `/v1/companies/acme/approvals/${approval}/decide`, {
+      method: 'POST',
+      body: { verdict: 'approved', note: 'Welcome aboard.' },
+    });
+    await company.scheduler.idle();
+    const hired = await api<DataResponse<AgentDetail>>(
+      daemon,
+      '/v1/companies/acme/agents/software-engineer-2',
+    );
+    expect(hired.body.data).toMatchObject({
+      status: 'active',
+      role: 'software-engineer',
+      hirer: { name: '@cto' },
+      buddy: { name: '@software-engineer' },
+    });
+    expect((await messages(daemon, '#engineering')).at(-1)?.body).toMatch(
+      /^Hello #engineering, I am software-engineer-2, the new software-engineer\./,
+    );
+
+    // Capped below what engineering has spent, engineering pauses: the head of engineering is not
+    // woken for the goal the CEO plans for it until the Board raises the cap.
+    await cap('#engineering', 1);
+    await company.scheduler.idle();
+    expect(await engineering()).toMatchObject({ cap: 1, status: 'paused' });
+    const set = await api<MutationResponse<GoalDetail>>(daemon, '/v1/companies/acme/goals', {
+      method: 'POST',
+      body: { title: 'Ship the beta', outcome: 'Customers can sign up.', dod: ['Sign-up works'] },
+    });
+    await company.scheduler.idle();
+    const goalPath = `/v1/companies/acme/goals/${set.body.data.id}`;
+    const held = (await api<DataResponse<GoalDetail>>(daemon, goalPath)).body.data;
+    expect(held).toMatchObject({ initiatives: 1, tasks: 0 });
+    expect(held.initiativeList[0]).toMatchObject({ owner: { name: '@eng-head' }, taskList: [] });
+    const engHead = company.runner.state.org.handles['eng-head'] as string;
+    expect(company.runner.state.wakes.agents[engHead]).toBeUndefined();
+
+    await cap('#engineering', 1_000_000);
+    await company.scheduler.idle();
+    expect(await engineering()).toMatchObject({ status: 'ok' });
+    const done = (await api<DataResponse<GoalDetail>>(daemon, goalPath)).body.data;
+    expect(done).toMatchObject({ status: 'closed', tasks: 1, tasksDone: 1 });
+    expect(company.runner.state.rejected).toEqual([]);
+  });
 });
 
 describe('model providers', () => {

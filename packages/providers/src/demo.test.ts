@@ -1,6 +1,7 @@
 import type { ModelRequest } from '@directorate/core';
 import { describe, expect, it } from 'vitest';
 import { createDemoProvider } from './demo.js';
+import { DEMO_REVIEW_NOTE } from './demo-governance.js';
 
 const send = { name: 'message.send', description: 'Send.', parameters: { type: 'object' } };
 
@@ -371,5 +372,114 @@ describe('the demo model at work', () => {
     expect(reply.message.content).toContain(
       'dev has work, but the offline demo model cannot do this step.',
     );
+  });
+});
+
+describe('the demo model and governance', () => {
+  const tools = (names: string[]) =>
+    names.map((name) => ({ name, description: name, parameters: { type: 'object' } }));
+  const DM =
+    'You were woken because board sent you a direct message (message 0123456789ab in your direct messages with the Board):';
+  const asked = (body: string, options: { org?: string; tools?: string[] } = {}): ModelRequest => ({
+    model: 'mock/scripted',
+    messages: [
+      {
+        role: 'system',
+        content: `You are @cto.\n\n${(options.org ?? ORG).replace('(cto, directors)', '(cto, directors) (you)')}\n\n# How you work`,
+      },
+      {
+        role: 'user',
+        content: `${DM}\n\n<message id="0123456789ab" from="board">\n${body}\n</message>`,
+      },
+    ],
+    metadata: { agent: 'cto', purpose: 'wake' },
+    tools: tools(options.tools ?? ['message.send', 'org.propose_hire']),
+  });
+
+  it('proposes a hire like the first active member of the department asked for', async () => {
+    expect(await callsOf(asked('Please hire a developer for #eng.'))).toEqual([
+      {
+        name: 'org.propose_hire',
+        arguments: {
+          handle: 'dev-2',
+          name: 'Software Engineer 2',
+          department: '#eng',
+          like: '@dev',
+          reason: 'The Board asked: "Please hire a developer for #eng."',
+        },
+      },
+    ]);
+    // Taken handles are skipped, paused agents' included; no department named means the largest.
+    const taken = `${ORG}\n- @dev-2: Second (software-engineer, #eng) [paused]`;
+    expect(await argumentsOf(asked('Can you hire someone?', { org: taken }))).toMatchObject({
+      handle: 'dev-3',
+      department: '#eng',
+    });
+  });
+
+  it('says why it cannot hire, and leaves hiring to directors who may', async () => {
+    const design = await argumentsOf(asked('Please hire a designer for #design.'));
+    expect(design).toMatchObject({ to: 'board' });
+    expect((design as { body: string }).body).toContain(
+      'I cannot hire for #design offline: the demo model only hires someone like a member of the department, and it has none.',
+    );
+    const cannot = await callsOf(asked('Please hire a developer.', { tools: ['message.send'] }));
+    expect(cannot.map((c) => c.name)).toEqual(['message.send']);
+  });
+
+  it('tells the asker where the request waits, or why it was refused', async () => {
+    const after = (content: string): ModelRequest => {
+      const request = asked('Please hire a developer for #eng.');
+      return {
+        ...request,
+        messages: [
+          ...request.messages,
+          {
+            role: 'assistant',
+            content: '',
+            toolCalls: [{ id: 'call_0_0', name: 'org.propose_hire', arguments: {} }],
+          },
+          { role: 'tool', toolCallId: 'call_0_0', content },
+        ],
+      };
+    };
+    const approval = `apr_${'0'.repeat(26)}`;
+    const pending = await argumentsOf(
+      after(
+        JSON.stringify({ ok: false, pending: true, approval, waits_for: '@ciso, then the Board' }),
+      ),
+    );
+    expect(pending).toMatchObject({ to: 'board' });
+    expect((pending as { body: string }).body).toContain(
+      `I proposed the hire; it is approval ${approval}, waiting for ciso, then the Board.`,
+    );
+    const refused = await argumentsOf(after('Error: The handle @dev-2 is taken'));
+    expect((refused as { body: string }).body).toContain(
+      'I could not propose the hire: The handle dev-2 is taken',
+    );
+  });
+
+  it('approves the requests that reach a reviewer, saying no real check was made', async () => {
+    const approval = `apr_${'0'.repeat(26)}`;
+    const review = (names: string[]): ModelRequest => ({
+      model: 'mock/scripted',
+      messages: [
+        { role: 'system', content: 'You are @ciso.' },
+        {
+          role: 'user',
+          content: `You were woken to review approval ${approval}, asked by @cto:\n\n<approval id="${approval}">\nHire @dev-2\n</approval>`,
+        },
+      ],
+      metadata: { agent: 'ciso', purpose: 'wake' },
+      tools: tools(names),
+    });
+    expect(await callsOf(review(['approval.review']))).toEqual([
+      {
+        name: 'approval.review',
+        arguments: { approval, verdict: 'approved', note: DEMO_REVIEW_NOTE },
+      },
+    ]);
+    const noted = await createDemoProvider().complete(review(['message.send']));
+    expect(noted.message).toEqual({ content: 'Noted the decision.', toolCalls: [] });
   });
 });
