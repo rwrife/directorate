@@ -99,18 +99,17 @@ sequenceDiagram
     participant E as Existing office
     participant N as New office
     N->>N: generate office keypair
-    B->>E: request pairing code
+    B->>E: office invite (the Board's approval)
     E-->>B: short-lived single-use code
-    B->>N: enter the code
-    N->>E: PAKE handshake (direct or via relay)
-    E-->>B: new office fingerprint and capabilities
-    B->>E: approve, signed with a Board key
+    B->>N: office join <code>
+    N->>E: join request, proven with a key derived from the code
     E->>E: append office.enrolled
-    E-->>N: company key wrapped to N, then ledger bundle
-    N->>N: verify trust list, sync, ready
+    E-->>N: company key sealed with the code's key, and E's identity
+    N->>E: sync the ledger, then write the company files from it
+    N->>N: verify trust list, ready
 ```
 
-The pairing code is high-entropy, single-use and short-lived, and is used only to authenticate a key exchange (a password-authenticated key exchange such as SPAKE2), never as a long-term secret. The Board sees the new office's fingerprint before approving.
+The pairing code is high-entropy (256 bits), single-use and short-lived. Both sides derive a key from it, prove they hold it, and seal the company key with it; it is never a long-term secret. Because it cannot be guessed, no password-authenticated key exchange is needed ([ADR-0029](adr/0029-roaming-part-1-sync-pairing-company-files-and-home-offices.md)). Creating the invite is the Board's approval, and both offices show each other's fingerprint.
 
 ### Revoking an office
 
@@ -198,7 +197,7 @@ This is the mesh's equivalent of `git rebase`: unsynced work is replayed on top 
 
 ### 6.5 Markdown and git
 
-The company repo ([ADR-0006](adr/0006-markdown-company-repo-versioned-with-git.md)) remains a git repo, and each office holds its own clone. The daemon commits locally, then **fetches and merges** with peers over the same transports as the ledger. Non-overlapping edits merge automatically with git's three-way merge. A textual or semantic conflict opens a conflict record and both versions are kept until it is resolved. The ledger records `repo.committed` events with commit ids so the DAG knows which file state each decision saw.
+The company repo ([ADR-0006](adr/0006-markdown-company-repo-versioned-with-git.md)) remains a git repo on each office, but as that office's local history, not a transport ([ADR-0029](adr/0029-roaming-part-1-sync-pairing-company-files-and-home-offices.md)). Every change to a company file, whether Directorate made it or someone edited the file by hand, is recorded as a signed `file.written` or `file.removed` event naming the hash of the content it was made against. Values that have their own domain events, such as autonomy and budgets, are drawn into the files from those events instead. Every office folds those events into the same files: a concurrent change is merged with a deterministic line-based three-way merge, and a conflicting one keeps both sides until it is resolved. Wiki pages work the same way through their own revisions ([ADR-0026](adr/0026-knowledge-wiki-search-questions-and-curation.md)). Each office then writes the files and commits them locally, so commit ids differ between offices and nothing depends on them.
 
 ## 7. The Overseer
 

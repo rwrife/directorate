@@ -1,6 +1,6 @@
 # ADR-0020: Conflict resolution ladder
 
-- **Status:** Accepted (amended by [ADR-0026](0026-knowledge-wiki-search-questions-and-curation.md): the three-way merge for wiki pages runs on page revisions in the ledger)
+- **Status:** Accepted (amended by [ADR-0026](0026-knowledge-wiki-search-questions-and-curation.md): the three-way merge for wiki pages runs on page revisions in the ledger; and by [ADR-0029](0029-roaming-part-1-sync-pairing-company-files-and-home-offices.md): so does the merge for other company files)
 - **Date:** 2026-12-30
 - **Deciders:** project maintainers
 

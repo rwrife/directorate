@@ -32,12 +32,12 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by ADR-N
 | [0013](0013-governance-autonomy-approvals-and-budgets.md) | Governance: autonomy dial, approvals and budgets | Accepted (amended by 0019) |
 | [0014](0014-tooling-biome-vitest-conventional-commits.md) | Tooling: Biome, Vitest and Conventional Commits | Accepted |
 | [0015](0015-mesh-of-offices-for-roaming.md) | Mesh of offices for roaming | Accepted |
-| [0016](0016-per-office-signed-event-dag-with-checkpoints.md) | Per-office signed event DAG with checkpoints | Accepted |
+| [0016](0016-per-office-signed-event-dag-with-checkpoints.md) | Per-office signed event DAG with checkpoints | Accepted (amended by 0029) |
 | [0017](0017-overseer-deterministic-control-plane-and-fenced-leases.md) | Overseer: deterministic control plane and fenced leases | Accepted |
 | [0018](0018-placement-and-capabilities.md) | Placement and capabilities | Accepted |
 | [0019](0019-offline-authority-failover-and-budget-allowances.md) | Offline authority, failover and budget allowances | Accepted |
-| [0020](0020-conflict-resolution-ladder.md) | Conflict resolution ladder | Accepted (amended by 0026) |
-| [0021](0021-office-trust-enrollment-keys-and-revocation.md) | Office trust: enrollment, keys and revocation | Accepted |
+| [0020](0020-conflict-resolution-ladder.md) | Conflict resolution ladder | Accepted (amended by 0026, 0029) |
+| [0021](0021-office-trust-enrollment-keys-and-revocation.md) | Office trust: enrollment, keys and revocation | Accepted (amended by 0029) |
 | [0022](0022-sync-transports-workspaces-and-version-skew.md) | Sync, transports, workspaces and version skew | Accepted |
 | [0023](0023-native-agent-loop-org-records-and-messaging.md) | Native agent loop, org records and messaging | Accepted |
 | [0024](0024-openai-compatible-provider-and-install-config.md) | OpenAI-compatible provider and install configuration | Accepted |
@@ -45,3 +45,4 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by ADR-N
 | [0026](0026-knowledge-wiki-search-questions-and-curation.md) | Knowledge: wiki, search, questions and curation | Accepted |
 | [0027](0027-governance-policy-approvals-budgets-and-hiring.md) | Governance: policy, approvals, budgets and hiring | Accepted |
 | [0028](0028-v0-1-release-real-providers-scenario-and-packaging.md) | The v0.1 release: real providers, the scenario and packaging | Accepted |
+| [0029](0029-roaming-part-1-sync-pairing-company-files-and-home-offices.md) | Roaming, part 1: sync, pairing, company files and home offices | Accepted |
