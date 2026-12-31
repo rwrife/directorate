@@ -81,6 +81,7 @@ const COMMANDS: readonly Command[] = [
       port: { type: 'string' },
       'office-name': { type: 'string' },
       templates: { type: 'string' },
+      'no-git': { type: 'boolean' },
       'log-level': { type: 'string' },
     },
     optionHelp: [
@@ -88,6 +89,7 @@ const COMMANDS: readonly Command[] = [
       ['--port <port>', 'Port to listen on (default 7357; 0 picks a free port)'],
       ['--office-name <name>', 'Name for this office when it is first created'],
       ['--templates <dir>', 'Folder of company templates'],
+      ['--no-git', 'Do not version company repos with git'],
       ['--log-level <level>', 'debug, info, warn or error'],
     ],
     run: daemonStart,
@@ -353,6 +355,7 @@ async function daemonStart(ctx: Context): Promise<number> {
   for (const name of ['port', 'office-name', 'templates', 'log-level']) {
     if (v[name] !== undefined) args.push(`--${name}`, v[name] as string);
   }
+  if (ctx.values['no-git']) args.push('--no-git');
   const spawn = ctx.io.spawnDaemon ?? spawnDaemon;
 
   if (!ctx.values.detach) {

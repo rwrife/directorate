@@ -40,6 +40,8 @@ export function companyCard(company: CompanyDetail): string {
       ['created', company.createdAt],
       ['events', String(company.events)],
       ['offices', offices],
+      ['folder', company.repo.path],
+      ['commit', company.repo.head ? company.repo.head.slice(0, 12) : '(not versioned)'],
       ...(company.rejected > 0
         ? ([['rejected', `${company.rejected} ledger entries`]] as const)
         : []),

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -35,15 +36,22 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true });
 });
 
-async function start(): Promise<RunningDaemon> {
+/** Git is off unless a test is about versioning: spawning git is slow, especially on Windows. */
+async function start(options: { git?: boolean } = {}): Promise<RunningDaemon> {
   const daemon = await startDaemon({
     home,
     port: 0,
     logger: silentLogger,
     officeName: 'Test Office',
+    git: false,
+    ...options,
   });
   daemons.push(daemon);
   return daemon;
+}
+
+function git(dir: string, ...args: string[]): string {
+  return execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
 }
 
 async function stop(daemon: RunningDaemon): Promise<void> {
@@ -413,6 +421,54 @@ describe('HTTP API', () => {
     expect(empty.body).toEqual({ data: [], next: 4 });
     expect((await api(daemon, '/v1/companies/acme/events?limit=0')).status).toBe(400);
     expect((await api(daemon, '/v1/companies/acme/events?after=-1')).status).toBe(400);
+  });
+});
+
+describe('company repo versioning', () => {
+  it('commits the new company and every Board change, citing the event', async () => {
+    const daemon = await start({ git: true });
+    const created = await createCompany(daemon, { name: 'Acme' });
+    const dir = join(homePaths(home).companiesDir, 'acme');
+    expect(git(dir, 'log', '--format=%an%x09%cn%x09%s')).toBe(
+      'Board\tDirectorate (Test Office)\tCreate Acme from the software-studio template',
+    );
+    expect(git(dir, 'log', '-1', '--format=%(trailers:key=Directorate-Event,valueonly)')).toBe(
+      created.body.events[0]?.id,
+    );
+    expect(git(dir, 'ls-files')).not.toContain('.directorate');
+    expect(git(dir, 'status', '--porcelain')).toBe('');
+    expect(created.body.data.repo).toEqual({ path: dir, head: git(dir, 'rev-parse', 'HEAD') });
+
+    const changed = await api<MutationResponse<CompanyDetail>>(daemon, '/v1/companies/acme', {
+      method: 'PATCH',
+      body: { autonomy: 'supervised' },
+    });
+    expect(git(dir, 'log', '-1', '--format=%s')).toBe('Set autonomy to supervised');
+    expect(git(dir, 'log', '-1', '--format=%(trailers:key=Directorate-Event,valueonly)')).toBe(
+      changed.body.events[0]?.id,
+    );
+    expect(git(dir, 'show', '--format=', '--name-only', 'HEAD')).toBe('company.yaml');
+    expect(changed.body.data.repo.head).toBe(git(dir, 'rev-parse', 'HEAD'));
+  });
+
+  it('adopts unversioned companies and records outside edits when it starts', async () => {
+    const unversioned = await start({ git: false });
+    const created = await createCompany(unversioned, { name: 'Acme' });
+    expect(created.body.data.repo.head).toBeNull();
+    await stop(unversioned);
+    const dir = join(homePaths(home).companiesDir, 'acme');
+    await expect(stat(join(dir, '.git'))).rejects.toThrow();
+
+    await stop(await start({ git: true }));
+    expect(git(dir, 'log', '--format=%an%x09%s')).toBe('Board\tStart versioning company files');
+
+    await writeFile(join(dir, 'charter.md'), '# Charter\n\nEdited by hand.\n');
+    const daemon = await start({ git: true });
+    expect(git(dir, 'log', '--format=%s')).toBe(
+      'Record edits made outside Directorate\nStart versioning company files',
+    );
+    const detail = await api<DataResponse<CompanyDetail>>(daemon, '/v1/companies/acme');
+    expect(detail.body.data.repo.head).toBe(git(dir, 'rev-parse', 'HEAD'));
   });
 });
 

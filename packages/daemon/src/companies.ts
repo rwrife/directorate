@@ -26,6 +26,7 @@ import {
 } from '@directorate/shared';
 import { SqliteEventStore } from '@directorate/storage-sqlite';
 import { ApiError } from './errors.js';
+import { BOARD_IDENTITY, type GitIdentity, type GitVersioning } from './git.js';
 import type { Logger } from './logger.js';
 import type { Office } from './office.js';
 import { companyPaths } from './paths.js';
@@ -42,6 +43,8 @@ export interface HostedCompany {
   readonly runner: ProjectionRunner<CompanyState>;
   readonly unfollow: () => void;
   definition: CompanyDefinition;
+  /** The company repo's current commit; null if it is not versioned or has no commits. */
+  head: string | null;
 }
 
 export interface CompanyServiceOptions {
@@ -50,6 +53,8 @@ export interface CompanyServiceOptions {
   clock: Clock;
   templates: TemplateLibrary;
   logger: Logger;
+  /** Versions company repos with git (ADR-0006). Without it, files are written but not committed. */
+  git?: GitVersioning | undefined;
 }
 
 const STATE_DIRS = new Set(['.directorate', '.git']);
@@ -147,6 +152,11 @@ export class CompanyService {
           autonomy: instance.value.company.config.autonomy,
         });
         const company = await this.#host(slug, paths.dir, store, founded, instance.value.company);
+        await this.#commit(
+          company,
+          `Create ${request.name} from the ${instance.value.template.id} template`,
+          founded.genesis.id,
+        );
         this.#options.logger.info('Company created', {
           slug,
           company: company.id,
@@ -184,7 +194,36 @@ export class CompanyService {
       ...company.definition,
       config: { ...company.definition.config, autonomy },
     };
+    await this.#commit(company, `Set autonomy to ${autonomy}`, events[0]?.id);
     return { company, events };
+  }
+
+  /** Commits the company repo's pending changes, if it is versioned. Failures are logged, not thrown. */
+  async #commit(
+    company: HostedCompany,
+    message: string,
+    event?: string,
+    author: GitIdentity = BOARD_IDENTITY,
+  ): Promise<void> {
+    const git = this.#options.git;
+    if (!git) return;
+    try {
+      if (!(await git.isRepo(company.dir))) await git.init(company.dir);
+      const head = await git.commitAll(company.dir, {
+        message,
+        author,
+        trailers: {
+          ...(event ? { 'Directorate-Event': event } : {}),
+          'Directorate-Office': this.#options.office.keys.officeId,
+        },
+      });
+      if (head) company.head = head;
+    } catch (error) {
+      this.#options.logger.error('Could not commit the company repo', {
+        slug: company.slug,
+        error: (error as Error).message,
+      });
+    }
   }
 
   async close(): Promise<void> {
@@ -206,17 +245,29 @@ export class CompanyService {
       throw new Error(`Its files are invalid: ${first?.path}: ${first?.message}`);
     }
     const store = SqliteEventStore.open(paths.database);
+    let company: HostedCompany;
     try {
       const opened = await openCompany({
         keys: this.#options.office.keys,
         store,
         clock: this.#options.clock,
       });
-      return await this.#host(slug, paths.dir, store, opened, definition.value);
+      company = await this.#host(slug, paths.dir, store, opened, definition.value);
     } catch (error) {
       await store.close();
       throw error;
     }
+    const git = this.#options.git;
+    if (git) {
+      // Adopt companies created before versioning, and record edits made while the daemon was down.
+      await this.#commit(
+        company,
+        (await git.isRepo(paths.dir))
+          ? 'Record edits made outside Directorate'
+          : 'Start versioning company files',
+      );
+    }
+    return company;
   }
 
   async #host(
@@ -244,6 +295,7 @@ export class CompanyService {
       runner,
       unfollow,
       definition,
+      head: (await this.#options.git?.head(dir)) ?? null,
     };
     this.#companies.set(slug, company);
     return company;
@@ -294,6 +346,7 @@ export function describe(company: HostedCompany): CompanyDetail {
       model: modelFor(config, a),
     })),
     rejected: state.rejected.length,
+    repo: { path: company.dir, head: company.head },
   };
 }
 

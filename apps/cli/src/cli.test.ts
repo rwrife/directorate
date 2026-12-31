@@ -23,7 +23,13 @@ afterEach(async () => {
 });
 
 async function startInProcess(): Promise<RunningDaemon> {
-  daemon = await startDaemon({ home, port: 0, logger: silentLogger, officeName: 'Test Office' });
+  daemon = await startDaemon({
+    home,
+    port: 0,
+    logger: silentLogger,
+    officeName: 'Test Office',
+    git: false,
+  });
   return daemon;
 }
 

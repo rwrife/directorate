@@ -17,6 +17,7 @@ export {
   startDaemon,
 } from './daemon.js';
 export { ApiError } from './errors.js';
+export { BOARD_IDENTITY, type CommitOptions, type GitIdentity, GitVersioning } from './git.js';
 export { type ApiContext, createApiHandler, MAX_BODY_BYTES } from './http.js';
 export { createLogger, type Logger, type LogLevel, silentLogger } from './logger.js';
 export { loadOrCreateOffice, type Office, officeInfo } from './office.js';
