@@ -107,6 +107,16 @@ Deferred from Phase 5:
 
 **CLI only.** A user sets a Goal; the CEO decomposes it; department heads and ICs execute with a review gate; the shared wiki and agent Q&A work. Runs end to end on the **mock LLM** and **one real provider**, with the starter template.
 
+Design: [ADR-0028](adr/0028-v0-1-release-real-providers-scenario-and-packaging.md). Model calls retry and pace themselves and failed wakes are retried, providers and models are set from the CLI, a scenario drives the starter company through the API on any model and measures knowledge reuse, and the CLI ships as one installable package.
+
+1. Design: ADR-0028.
+2. Resilient model calls: adapter retries, `requests_per_minute` pacing, and retried failed wakes.
+3. First-run commands: `provider add|list|remove|test` with config reload, and `company model`.
+4. The scenario: `apps/scenario`, its report and reuse measures, and its CI run on the demo model.
+5. The real-provider run: `scenario.yml` on GitHub Models, and the fixes it shows are needed.
+6. Packaging and release: the bundled `directorate` package, the template lookup and the release workflow.
+7. v0.1.0: `CHANGELOG.md`, README install and quickstart, the version bump and the tag.
+
 **Definition of done for v0.1:**
 
 - A scripted simulation of the `software-studio` company completes a goal offline in CI. ✅ (#76, on the demo model)
