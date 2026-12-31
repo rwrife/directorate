@@ -14,6 +14,8 @@ import {
   MESSAGES_PAGE_MAX,
   postMessageRequestSchema,
   type Schema,
+  SEARCH_RESULTS_DEFAULT,
+  SEARCH_RESULTS_MAX,
   type ShutdownResponse,
   setGoalRequestSchema,
   signOffGoalRequestSchema,
@@ -29,6 +31,7 @@ import {
   summarize,
 } from './companies.js';
 import { ApiError } from './errors.js';
+import { searchKnowledge } from './knowledge.js';
 import type { Logger } from './logger.js';
 import { agentInbox, channelMessages, listChannels, postBoardMessage } from './messages.js';
 import { type Office, officeInfo } from './office.js';
@@ -268,6 +271,19 @@ export function createApiHandler(
         const company = companies.require(request.params.slug as string);
         const { result, events } = await cancelWork(company, request.params.item as string, input);
         return ok({ data: result, events });
+      },
+    }),
+    route('/companies/:slug/knowledge/search', {
+      GET: async ({ params, query }) => {
+        const company = companies.require(params.slug as string);
+        const limit = integerParam(query, 'limit', SEARCH_RESULTS_DEFAULT, 1, SEARCH_RESULTS_MAX);
+        await company.runner.idle();
+        const results = searchKnowledge(company, {
+          query: query.get('q') ?? '',
+          limit,
+          as: query.get('as') ?? undefined,
+        });
+        return ok({ data: results });
       },
     }),
     route('/companies/:slug/events', {

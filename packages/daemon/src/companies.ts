@@ -9,6 +9,7 @@ import {
   foundCompany,
   instantiateTemplate,
   type KeyDirectory,
+  KnowledgeSearch,
   type Ledger,
   loadCompany,
   type ModelProvider,
@@ -33,7 +34,7 @@ import {
   SLUG_REGEX,
   slugify,
 } from '@directorate/shared';
-import { SqliteEventStore } from '@directorate/storage-sqlite';
+import { SqliteEventStore, SqliteTextIndex } from '@directorate/storage-sqlite';
 import { ApiError } from './errors.js';
 import { BOARD_IDENTITY, type GitIdentity, type GitVersioning } from './git.js';
 import type { Logger } from './logger.js';
@@ -53,6 +54,8 @@ export interface HostedCompany {
   readonly unfollow: () => void;
   /** Wakes this office's agents (ADR-0023). */
   readonly scheduler: Scheduler;
+  /** Searches the company's knowledge (ADR-0026); derived, in memory, rebuilt on open. */
+  readonly search: KnowledgeSearch;
   definition: CompanyDefinition;
   /** The company repo's current commit; null if it is not versioned or has no commits. */
   head: string | null;
@@ -191,6 +194,7 @@ export class CompanyService {
         if (hosted) {
           await hosted.scheduler.stop();
           hosted.unfollow();
+          hosted.search.close();
           this.#companies.delete(slug);
         }
         await store?.close();
@@ -260,6 +264,7 @@ export class CompanyService {
       await company.scheduler.stop();
       company.unfollow();
       await company.runner.idle();
+      company.search.close();
       await company.store.close();
     }
     this.#companies.clear();
@@ -290,6 +295,7 @@ export class CompanyService {
         await company.scheduler.stop();
         company.unfollow();
         await company.runner.idle();
+        company.search.close();
         this.#companies.delete(slug);
       }
       await store.close();
@@ -386,6 +392,7 @@ export class CompanyService {
       runner,
       unfollow,
       scheduler,
+      search: new KnowledgeSearch(new SqliteTextIndex(), { now: () => clock.now() }),
       definition,
       head: (await this.#options.git?.head(dir)) ?? null,
     };

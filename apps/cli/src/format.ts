@@ -13,6 +13,7 @@ import type {
   InitiativeTree,
   MessageInfo,
   OrgProblemInfo,
+  SearchResults,
   TaskDetail,
   TaskSummary,
   WakeSummary,
@@ -193,6 +194,19 @@ export function messageLines(
       return [`${head}  ${first}`, ...rest.map((line) => `${pad}${line}`)].join('\n').trimEnd();
     })
     .join('\n');
+}
+
+/** Search results, best first: title, then source, ref and score, then the snippet. */
+export function searchLines(results: SearchResults): string {
+  return results.hits
+    .map((hit) =>
+      [
+        hit.title,
+        `  ${hit.source}${hit.stale ? ' (stale)' : ''} · ${hit.ref} · score ${hit.score}`,
+        ...(hit.snippet ? [`  ${hit.snippet}`] : []),
+      ].join('\n'),
+    )
+    .join('\n\n');
 }
 
 /** Enough of a message id to reply to it. */

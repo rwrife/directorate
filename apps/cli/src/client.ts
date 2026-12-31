@@ -21,6 +21,7 @@ import {
   type MutationResponse,
   type OfficeInfo,
   type PostMessageRequest,
+  type SearchResults,
   type SetGoalRequest,
   type ShutdownResponse,
   type SignOffGoalRequest,
@@ -260,6 +261,23 @@ export class DaemonClient {
       await this.#request<DataResponse<TaskDetail>>(
         'GET',
         `/companies/${enc(slug)}/tasks/${enc(ref)}`,
+      )
+    ).data;
+  }
+
+  /** Searches a company's knowledge as the Board, or as an agent with `as`. */
+  async search(
+    slug: string,
+    query: string,
+    options: { limit?: number; as?: string } = {},
+  ): Promise<SearchResults> {
+    const params = new URLSearchParams({ q: query });
+    if (options.limit !== undefined) params.set('limit', String(options.limit));
+    if (options.as) params.set('as', options.as);
+    return (
+      await this.#request<DataResponse<SearchResults>>(
+        'GET',
+        `/companies/${enc(slug)}/knowledge/search?${params}`,
       )
     ).data;
   }

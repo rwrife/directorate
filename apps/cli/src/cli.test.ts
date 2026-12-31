@@ -548,6 +548,41 @@ describe('work commands', () => {
   });
 });
 
+describe('search', () => {
+  beforeEach(async () => {
+    await startInProcess();
+    await cli(['company', 'create', 'Acme']);
+  });
+
+  it('searches as the Board or as an agent, and reports bad requests', async () => {
+    await cli(['message', 'post', 'acme', '#company', 'Releases happen on Fridays.']);
+    await cli(['message', 'post', 'acme', '#qa', 'Release testing starts Thursday.']);
+
+    const found = await cli(['search', 'acme', 'release']);
+    expect(found.code).toBe(0);
+    const blocks = found.stdout.trimEnd().split('\n\n');
+    expect(blocks).toHaveLength(2);
+    expect(blocks[0]).toMatch(
+      /^the Board in #\w+\n {2}message · [0-9a-f]{64} · score [\d.]+\n {2}Release/,
+    );
+
+    const engineer = await cli(['search', 'acme', 'release', '--as', 'software-engineer']);
+    expect(engineer.stdout).toContain('Releases happen on Fridays.');
+    expect(engineer.stdout).not.toContain('Thursday');
+    expect(
+      (await cli(['search', 'acme', 'release', '--as', 'software-engineer', '--json'])).stdout,
+    ).toContain('"name": "@software-engineer"');
+    expect((await cli(['search', 'acme', 'payroll', '--as', 'cfo'])).stdout).toBe(
+      'Nothing found for "payroll" that @cfo may see\n',
+    );
+    expect((await cli(['search', 'acme', 'payroll'])).stdout).toBe('Nothing found for "payroll"\n');
+
+    expect((await cli(['search', 'acme', 'release', '--limit', 'x'])).code).toBe(2);
+    expect((await cli(['search', 'acme', 'release', '--as', 'ghost'])).code).toBe(1);
+    expect((await cli(['search', 'acme'])).code).toBe(2);
+  });
+});
+
 describe('events', () => {
   beforeEach(async () => {
     await startInProcess();

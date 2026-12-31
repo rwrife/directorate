@@ -5,6 +5,8 @@ import {
   AUTONOMY_LEVELS,
   type Autonomy,
   type EventRecord,
+  SEARCH_RESULTS_DEFAULT,
+  SEARCH_RESULTS_MAX,
   WORK_PRIORITIES,
   type WorkPriority,
 } from '@directorate/shared';
@@ -30,6 +32,7 @@ import {
   MESSAGE_ID_PREFIX,
   messageLines,
   orgProblems,
+  searchLines,
   table,
   taskCard,
   taskRows,
@@ -530,6 +533,34 @@ const COMMANDS: readonly Command[] = [
           `Cancelled ${data.kind} ${data.item}${others > 0 ? ` and ${others} open item${others === 1 ? '' : 's'} under it` : ''}`,
         );
       }
+      return 0;
+    },
+  },
+  {
+    name: ['search'],
+    args: ['<slug>', '<query>'],
+    summary: "Search a company's wiki, answered questions, work and recent messages",
+    options: { limit: { type: 'string' }, as: { type: 'string' } },
+    optionHelp: [
+      [
+        '--limit <n>',
+        `Results to show, 1-${SEARCH_RESULTS_MAX} (default ${SEARCH_RESULTS_DEFAULT})`,
+      ],
+      ['--as <agent>', 'Search only what this agent may see'],
+    ],
+    run: async (ctx) => {
+      const [slug, query] = ctx.args as [string, string];
+      const limit = integerOption(ctx.values.limit, 'limit', undefined);
+      const as = ctx.values.as as string | undefined;
+      const { client } = await discover(ctx.home);
+      const results = await client.search(slug, query, {
+        ...(limit === undefined ? {} : { limit }),
+        ...(as ? { as } : {}),
+      });
+      const viewer = results.viewer.id === 'board' ? '' : ` that ${results.viewer.name} may see`;
+      if (ctx.json) ctx.print(results);
+      else if (results.hits.length === 0) ctx.out(`Nothing found for "${results.query}"${viewer}`);
+      else ctx.out(searchLines(results));
       return 0;
     },
   },

@@ -24,6 +24,7 @@ import {
   type MessagesPage,
   type MutationResponse,
   newId,
+  type SearchResults,
   type StreamMessage,
   type TaskDetail,
   type TaskSummary,
@@ -954,6 +955,62 @@ describe('work', () => {
     expect((await api(daemon, '/v1/companies/acme/tasks?status=bogus')).status).toBe(400);
     expect((await api(daemon, '/v1/companies/acme/goals/gol_missing1')).status).toBe(404);
     expect((await api(daemon, '/v1/companies/acme/initiatives/ini_')).status).toBe(404);
+  });
+});
+
+describe('knowledge', () => {
+  it('searches messages and work, ranked, as the Board or as an agent sees them', async () => {
+    const daemon = await start();
+    await createCompany(daemon, { name: 'Acme' });
+    const post = async (to: string, body: string) =>
+      (
+        await api<MutationResponse<MessageInfo>>(daemon, '/v1/companies/acme/messages', {
+          method: 'POST',
+          body: { to, body },
+        })
+      ).body.data.id;
+    const everyone = await post('#company', 'Hotfixes need a ticket before they ship.');
+    const qa = await post('#qa', 'Hotfix test plans live in the QA folder.');
+    const dm = await post('@ceo', 'Keep the hotfix budget between us.');
+    const goal = await api<MutationResponse<GoalDetail>>(daemon, '/v1/companies/acme/goals', {
+      method: 'POST',
+      body: { title: 'Faster hotfixes', outcome: 'A hotfix ships in a day.', dod: ['One day'] },
+    });
+    type Search = DataResponse<SearchResults>;
+    const search = (query: string) =>
+      api<Search & ApiErrorBody>(daemon, `/v1/companies/acme/knowledge/search?${query}`);
+
+    const board = await search('q=hotfixes');
+    expect(board.status).toBe(200);
+    expect(board.body.data).toMatchObject({ query: 'hotfixes', viewer: { id: 'board' } });
+    expect(board.body.data.hits.map((h) => h.ref).sort()).toEqual(
+      [everyone, qa, dm, goal.body.data.id].sort(),
+    );
+    // Work counts more than a message, so the goal (which says hotfix twice) leads.
+    expect(board.body.data.hits[0]).toMatchObject({
+      ref: goal.body.data.id,
+      source: 'work',
+      title: 'Faster hotfixes',
+      stale: false,
+    });
+    expect(board.body.data.hits.find((h) => h.ref === everyone)).toMatchObject({
+      source: 'message',
+      title: 'the Board in #company',
+      snippet: 'Hotfixes need a ticket before they ship.',
+    });
+
+    const engineer = await search('q=hotfix&as=software-engineer&limit=5');
+    expect(engineer.body.data.viewer).toMatchObject({ name: '@software-engineer' });
+    expect(engineer.body.data.hits.map((h) => h.ref).sort()).toEqual(
+      [everyone, goal.body.data.id].sort(),
+    );
+    expect((await search('q=hotfix&limit=1')).body.data.hits).toHaveLength(1);
+    expect((await search('q=nothing+like+it')).body.data.hits).toEqual([]);
+
+    expect((await search('q=%20')).body.error.message).toContain('Give something to search for');
+    expect((await search(`q=${'x'.repeat(501)}`)).status).toBe(400);
+    expect((await search('q=hotfix&limit=51')).status).toBe(400);
+    expect((await search('q=hotfix&as=ghost')).status).toBe(404);
   });
 });
 
