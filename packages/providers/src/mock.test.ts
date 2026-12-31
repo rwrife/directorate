@@ -1,7 +1,7 @@
-import type { ModelRequest, ToolSpec } from '@directorate/core';
+import { cosineSimilarity, type ModelRequest, type ToolSpec } from '@directorate/core';
 import { describeModelProviderContract } from '@directorate/core/testing';
 import { describe, expect, it } from 'vitest';
-import { MockProvider } from './mock.js';
+import { hashEmbedding, MockProvider } from './mock.js';
 
 const ask = (content: string, extra: Partial<ModelRequest> = {}): ModelRequest => ({
   model: 'mock/scripted',
@@ -150,5 +150,36 @@ describe('MockProvider', () => {
   it('validates its script', () => {
     expect(() => new MockProvider({ rules: [{ reply: [] }] })).toThrow('at least one reply');
     expect(() => new MockProvider({ rules: [{ reply: 'x', times: 0 }] })).toThrow('times');
+  });
+});
+
+describe('mock embeddings', () => {
+  const similarity = (a: string, b: string) =>
+    cosineSimilarity(Float32Array.from(hashEmbedding(a)), Float32Array.from(hashEmbedding(b)));
+
+  it('are deterministic and point related texts the same way', async () => {
+    expect(hashEmbedding('Deploy checklist')).toEqual(hashEmbedding('deploy  CHECKLIST'));
+    expect(hashEmbedding('anything')).toHaveLength(64);
+    expect(similarity('deployment checklist', 'deploying the checklist')).toBeGreaterThan(
+      similarity('deployment checklist', 'button colour tokens'),
+    );
+
+    const provider = new MockProvider();
+    const response = await provider.embed({ model: 'mock/hash', input: ['a b', 'c'] });
+    expect(response.vectors.map((v) => [...v])).toEqual([hashEmbedding('a b'), hashEmbedding('c')]);
+    expect(provider.embeddings).toEqual([{ model: 'mock/hash', input: ['a b', 'c'] }]);
+  });
+
+  it('can be replaced or turned off', async () => {
+    const custom = new MockProvider({ embedding: (text, model) => [text.length, model.length] });
+    const response = await custom.embed({ model: 'mock/abc', input: ['hello'] });
+    expect([...(response.vectors[0] ?? [])]).toEqual([5, 3]);
+
+    await expect(
+      new MockProvider({ embedding: false }).embed({ model: 'mock/x', input: ['a'] }),
+    ).rejects.toMatchObject({
+      kind: 'invalid_request',
+      message: 'Provider "mock" cannot embed text',
+    });
   });
 });

@@ -55,6 +55,28 @@ describe('ModelRouter', () => {
     });
     expect(() => router.register(fake('mock'))).toThrow('already registered');
   });
+
+  it('dispatches embeddings, failing clearly for providers that cannot embed', async () => {
+    const embedder: ModelProvider = {
+      ...fake('local'),
+      embed: async (request) => ({
+        model: request.model,
+        vectors: request.input.map((text) => Float32Array.of(text.length)),
+        usage: { inputTokens: 1 },
+        latencyMs: 0,
+      }),
+    };
+    const router = new ModelRouter([fake('mock'), embedder]);
+    const response = await router.embed({ model: 'local/nomic', input: ['ab', 'abc'] });
+    expect(response.vectors.map((v) => [...v])).toEqual([[2], [3]]);
+    await expect(router.embed({ model: 'mock/x', input: ['a'] })).rejects.toMatchObject({
+      kind: 'invalid_request',
+      message: 'Provider "mock" cannot embed text',
+    });
+    await expect(router.embed({ model: 'openai/x', input: ['a'] })).rejects.toMatchObject({
+      kind: 'unknown_model',
+    });
+  });
 });
 
 describe('token estimates', () => {

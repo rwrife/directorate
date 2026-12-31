@@ -1,5 +1,7 @@
 import {
   type ChatMessage,
+  type EmbeddingRequest,
+  type EmbeddingResponse,
   estimateRequestTokens,
   estimateTokens,
   type ModelProvider,
@@ -16,6 +18,7 @@ import type { JsonValue } from '@directorate/shared';
  * Talks to any server with the OpenAI chat completions API (ADR-0024): OpenAI itself, and local or
  * self-hosted servers such as Ollama, LM Studio, llama.cpp and vLLM. Servers differ, so parsing is
  * tolerant: missing usage is estimated, and a server without tool support simply answers in text.
+ * The embeddings API serves semantic search (ADR-0026).
  */
 
 export interface OpenAICompatibleOptions {
@@ -33,26 +36,19 @@ const FUNCTION_NAME_MAX = 64;
 
 export class OpenAICompatibleProvider implements ModelProvider {
   readonly id: string;
-  readonly #endpoint: string;
+  readonly #baseUrl: string;
   readonly #apiKey: string | undefined;
   readonly #fetch: typeof fetch;
 
   constructor(options: OpenAICompatibleOptions) {
     this.id = options.id;
-    this.#endpoint = `${options.baseUrl.replace(/\/+$/, '')}/chat/completions`;
+    this.#baseUrl = options.baseUrl.replace(/\/+$/, '');
     this.#apiKey = options.apiKey;
     this.#fetch = options.fetch ?? fetch;
   }
 
   async complete(request: ModelRequest): Promise<ModelResponse> {
-    if (request.signal?.aborted) throw new ModelProviderError('aborted', 'The request was aborted');
-    const { provider, model } = parseModelRef(request.model);
-    if (provider !== this.id) {
-      throw new ModelProviderError(
-        'unknown_model',
-        `Provider "${this.id}" cannot serve "${request.model}"`,
-      );
-    }
+    const model = this.#model(request);
     const names = functionNames(request);
     const body = {
       model,
@@ -73,47 +69,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
       ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
     };
 
-    const started = performance.now();
-    let response: Response;
-    try {
-      response = await this.#fetch(this.#endpoint, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          accept: 'application/json',
-          ...(this.#apiKey ? { authorization: `Bearer ${this.#apiKey}` } : {}),
-        },
-        body: JSON.stringify(body),
-        ...(request.signal ? { signal: request.signal } : {}),
-      });
-    } catch (error) {
-      if (request.signal?.aborted)
-        throw new ModelProviderError('aborted', 'The request was aborted');
-      throw new ModelProviderError(
-        'unavailable',
-        `Could not reach ${this.#endpoint}: ${networkReason(error)}`,
-      );
-    }
-    let text: string;
-    try {
-      text = await response.text();
-    } catch (error) {
-      if (request.signal?.aborted)
-        throw new ModelProviderError('aborted', 'The request was aborted');
-      throw new ModelProviderError(
-        'unavailable',
-        `The answer was cut off: ${(error as Error).message}`,
-      );
-    }
-    const latencyMs = performance.now() - started;
-    if (!response.ok) throw httpError(response.status, text, request.model);
-
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      throw new ModelProviderError('unavailable', 'The server answered with something not JSON');
-    }
+    const { parsed, latencyMs } = await this.#post('chat/completions', body, request);
     const choice = (parsed as { choices?: unknown[] }).choices?.[0] as WireChoice | undefined;
     const message = choice?.message;
     if (!message || typeof message !== 'object') {
@@ -142,6 +98,124 @@ export class OpenAICompatibleProvider implements ModelProvider {
       latencyMs,
     };
   }
+
+  async embed(request: EmbeddingRequest): Promise<EmbeddingResponse> {
+    const model = this.#model(request);
+    if (request.input.length === 0) {
+      return { model: request.model, vectors: [], usage: { inputTokens: 0 }, latencyMs: 0 };
+    }
+    const { parsed, latencyMs } = await this.#post(
+      'embeddings',
+      { model, input: request.input },
+      request,
+    );
+    const data = (parsed as { data?: unknown }).data;
+    if (!Array.isArray(data) || data.length !== request.input.length) {
+      throw new ModelProviderError(
+        'unavailable',
+        `The server answered with ${Array.isArray(data) ? data.length : 'no'} embeddings for ${request.input.length} texts`,
+      );
+    }
+    const vectors: Float32Array[] = new Array(request.input.length);
+    for (const [position, item] of (data as WireEmbedding[]).entries()) {
+      const index = typeof item?.index === 'number' ? item.index : position;
+      const embedding = item?.embedding;
+      if (
+        !Array.isArray(embedding) ||
+        embedding.length === 0 ||
+        !embedding.every((x) => typeof x === 'number' && Number.isFinite(x)) ||
+        !(index >= 0 && index < vectors.length) ||
+        vectors[index]
+      ) {
+        throw new ModelProviderError('unavailable', 'The server answered with a bad embedding');
+      }
+      vectors[index] = Float32Array.from(embedding as number[]);
+    }
+    const length = vectors[0]?.length;
+    if (vectors.some((v) => v.length !== length)) {
+      throw new ModelProviderError(
+        'unavailable',
+        'The server answered with embeddings of different lengths',
+      );
+    }
+    const usage = (parsed as { usage?: WireUsage }).usage;
+    return {
+      model: request.model,
+      vectors,
+      usage: {
+        inputTokens:
+          count(usage?.prompt_tokens) ??
+          request.input.reduce((sum, text) => sum + estimateTokens(text), 0),
+      },
+      latencyMs,
+    };
+  }
+
+  /** The model name after the provider id, checking the reference names this provider. */
+  #model(request: { readonly model: string; readonly signal?: AbortSignal }): string {
+    if (request.signal?.aborted) throw new ModelProviderError('aborted', 'The request was aborted');
+    const { provider, model } = parseModelRef(request.model);
+    if (provider !== this.id) {
+      throw new ModelProviderError(
+        'unknown_model',
+        `Provider "${this.id}" cannot serve "${request.model}"`,
+      );
+    }
+    return model;
+  }
+
+  /** Posts JSON to an endpoint under the base URL and parses the JSON answer. */
+  async #post(
+    path: string,
+    body: unknown,
+    request: { readonly model: string; readonly signal?: AbortSignal },
+  ): Promise<{ parsed: unknown; latencyMs: number }> {
+    const endpoint = `${this.#baseUrl}/${path}`;
+    const started = performance.now();
+    let response: Response;
+    try {
+      response = await this.#fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json',
+          ...(this.#apiKey ? { authorization: `Bearer ${this.#apiKey}` } : {}),
+        },
+        body: JSON.stringify(body),
+        ...(request.signal ? { signal: request.signal } : {}),
+      });
+    } catch (error) {
+      if (request.signal?.aborted)
+        throw new ModelProviderError('aborted', 'The request was aborted');
+      throw new ModelProviderError(
+        'unavailable',
+        `Could not reach ${endpoint}: ${networkReason(error)}`,
+      );
+    }
+    let text: string;
+    try {
+      text = await response.text();
+    } catch (error) {
+      if (request.signal?.aborted)
+        throw new ModelProviderError('aborted', 'The request was aborted');
+      throw new ModelProviderError(
+        'unavailable',
+        `The answer was cut off: ${(error as Error).message}`,
+      );
+    }
+    const latencyMs = performance.now() - started;
+    if (!response.ok) throw httpError(response.status, text, request.model);
+    try {
+      return { parsed: JSON.parse(text), latencyMs };
+    } catch {
+      throw new ModelProviderError('unavailable', 'The server answered with something not JSON');
+    }
+  }
+}
+
+interface WireEmbedding {
+  index?: unknown;
+  embedding?: unknown;
 }
 
 interface WireToolCall {

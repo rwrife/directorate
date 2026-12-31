@@ -1,5 +1,7 @@
 import {
   type ChatMessage,
+  type EmbeddingRequest,
+  type EmbeddingResponse,
   estimateRequestTokens,
   estimateTokens,
   type ModelProvider,
@@ -64,6 +66,11 @@ export interface MockProviderOptions {
   readonly fallback?: 'error' | 'echo' | MockReply;
   /** Reported latency. Default 0. */
   readonly latencyMs?: number;
+  /**
+   * How text is embedded: by default {@link hashEmbedding}, or a function of your own, or `false`
+   * for a provider that cannot embed.
+   */
+  readonly embedding?: false | ((text: string, model: string) => readonly number[]);
 }
 
 export interface MockCall {
@@ -91,11 +98,14 @@ export class MockProvider implements ModelProvider {
   readonly #latencyMs: number;
   readonly #rules: RuleState[] = [];
   readonly #calls: MockCall[] = [];
+  readonly #embedding: false | ((text: string, model: string) => readonly number[]);
+  readonly #embeddings: EmbeddingRequest[] = [];
 
   constructor(options: MockProviderOptions = {}) {
     this.id = options.id ?? 'mock';
     this.#fallback = options.fallback ?? 'error';
     this.#latencyMs = options.latencyMs ?? 0;
+    this.#embedding = options.embedding ?? ((text) => hashEmbedding(text));
     for (const rule of options.rules ?? []) this.script(rule);
   }
 
@@ -112,6 +122,11 @@ export class MockProvider implements ModelProvider {
 
   get calls(): readonly MockCall[] {
     return this.#calls;
+  }
+
+  /** Every embedding request served, in order. */
+  get embeddings(): readonly EmbeddingRequest[] {
+    return this.#embeddings;
   }
 
   /** Scripted replies not used yet, counting only rules with a finite number of uses. */
@@ -166,6 +181,28 @@ export class MockProvider implements ModelProvider {
     return response;
   }
 
+  async embed(request: EmbeddingRequest): Promise<EmbeddingResponse> {
+    if (request.signal?.aborted) throw new ModelProviderError('aborted', 'The request was aborted');
+    const { provider, model } = parseModelRef(request.model);
+    if (provider !== this.id) {
+      throw new ModelProviderError(
+        'unknown_model',
+        `Provider "${this.id}" cannot serve "${request.model}"`,
+      );
+    }
+    const embed = this.#embedding;
+    if (!embed) {
+      throw new ModelProviderError('invalid_request', `Provider "${this.id}" cannot embed text`);
+    }
+    this.#embeddings.push(request);
+    return {
+      model: request.model,
+      vectors: request.input.map((text) => Float32Array.from(embed(text, model))),
+      usage: { inputTokens: request.input.reduce((sum, text) => sum + estimateTokens(text), 0) },
+      latencyMs: this.#latencyMs,
+    };
+  }
+
   #respond(request: ModelRequest, spec: MockReplySpec, call: number): ModelResponse {
     const reply = typeof spec === 'string' ? { content: spec } : spec;
     const offered = new Set((request.tools ?? []).map((t) => t.name));
@@ -200,6 +237,34 @@ export class MockProvider implements ModelProvider {
       latencyMs: this.#latencyMs,
     };
   }
+}
+
+/**
+ * A deterministic stand-in for a real embedding: the character trigrams of each word, hashed into
+ * a fixed number of dimensions. Texts sharing words or word stems point the same way, so it serves
+ * tests and the offline demo, though it knows nothing of meaning.
+ */
+export function hashEmbedding(text: string, dimensions = 64): number[] {
+  const vector = new Array<number>(dimensions).fill(0);
+  for (const word of text.toLowerCase().split(/[^\p{L}\p{N}]+/u)) {
+    if (!word) continue;
+    const padded = `^${word}$`;
+    for (let i = 0; i + 3 <= padded.length; i++) {
+      const hash = fnv1a(padded.slice(i, i + 3));
+      vector[hash % dimensions] =
+        (vector[hash % dimensions] as number) + (hash & 0x80000000 ? -1 : 1);
+    }
+  }
+  return vector;
+}
+
+function fnv1a(text: string): number {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash;
 }
 
 function isReplyList(reply: MockRule['reply']): reply is readonly MockReply[] {

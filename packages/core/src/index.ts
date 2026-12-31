@@ -19,5 +19,6 @@ export * from './projection.js';
 export * from './questions.js';
 export * from './search.js';
 export * from './text-index.js';
+export * from './vectors.js';
 export * from './wakes.js';
 export * from './work.js';

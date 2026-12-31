@@ -63,10 +63,29 @@ export interface ModelResponse {
   readonly latencyMs: number;
 }
 
+/** Text to embed as vectors for semantic search (ADR-0026). */
+export interface EmbeddingRequest {
+  /** As `<provider>/<model>`. */
+  readonly model: string;
+  readonly input: readonly string[];
+  readonly signal?: AbortSignal;
+}
+
+export interface EmbeddingResponse {
+  /** The model that embedded the text, as `<provider>/<model>`. */
+  readonly model: string;
+  /** One vector per input, in order, all of the same length. */
+  readonly vectors: readonly Float32Array[];
+  readonly usage: { readonly inputTokens: number };
+  readonly latencyMs: number;
+}
+
 export interface ModelProvider {
   /** Provider id: the part of a model reference before the slash. */
   readonly id: string;
   complete(request: ModelRequest): Promise<ModelResponse>;
+  /** Embeds text as vectors, for providers that can. */
+  embed?(request: EmbeddingRequest): Promise<EmbeddingResponse>;
 }
 
 export type ModelProviderErrorKind =
@@ -133,6 +152,25 @@ export class ModelRouter implements ModelProvider {
       );
     }
     return target.complete(request);
+  }
+
+  embed(request: EmbeddingRequest): Promise<EmbeddingResponse> {
+    const { provider } = parseModelRef(request.model);
+    const target = this.#providers.get(provider);
+    if (!target) {
+      return Promise.reject(
+        new ModelProviderError(
+          'unknown_model',
+          `No provider "${provider}" for model "${request.model}"`,
+        ),
+      );
+    }
+    if (!target.embed) {
+      return Promise.reject(
+        new ModelProviderError('invalid_request', `Provider "${provider}" cannot embed text`),
+      );
+    }
+    return target.embed(request);
   }
 }
 
