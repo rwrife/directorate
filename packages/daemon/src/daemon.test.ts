@@ -1808,6 +1808,59 @@ describe('agents at work', () => {
     expect(cto.body.data.activity.wakes).toBe(0);
   });
 
+  it('reuses what the company knows, offline: cites pages, asks, and finds the answer later', async () => {
+    const first = await start();
+    await createCompany(first, { name: 'Acme' });
+    await stop(first);
+    const file = join(home, 'companies', 'acme', 'company.yaml');
+    await writeFile(file, `${await readFile(file, 'utf8')}\nknowledge:\n  review_batch: 1\n`);
+    const daemon = await start({ agents: true });
+    const company = daemon.companies.require('acme');
+    const page = (
+      await api<MutationResponse<PageDetail>>(daemon, '/v1/companies/acme/wiki', {
+        method: 'POST',
+        body: { title: 'Release schedule', kind: 'faq', body: 'We release on Fridays.' },
+      })
+    ).body.data;
+    const lastReply = async (channel: string) => (await messages(daemon, channel)).at(-1)?.body;
+
+    // The wiki answers the first question.
+    await post(daemon, { to: '@eng-head', body: 'When do we release the beta?' });
+    await company.scheduler.idle();
+    expect(await lastReply('@eng-head')).toContain(
+      `The knowledge base has "Release schedule" (${page.id}) on this: We release on Fridays.`,
+    );
+
+    // Nothing answers the second, so the head of engineering asks the experts, who answer.
+    await post(daemon, { to: '@eng-head', body: 'Who owns the billing service?' });
+    await company.scheduler.idle();
+    const asked = /so I asked (\S+) \((qst_\w+)\)/.exec((await lastReply('@eng-head')) ?? '');
+    const question = asked?.[2] as string;
+    const detail = await api<DataResponse<QuestionDetail>>(
+      daemon,
+      `/v1/companies/acme/questions/${question}`,
+    );
+    expect(detail.body.data).toMatchObject({
+      status: 'answered',
+      asker: { name: '@eng-head' },
+      answer: { by: { name: `@${asked?.[1]}` } },
+    });
+
+    // The curator rejects the placeholder answer, so it never reaches the wiki.
+    await company.scheduler.checkWork();
+    await company.scheduler.idle();
+    const rejected = await api<DataResponse<CandidateInfo[]>>(
+      daemon,
+      '/v1/companies/acme/knowledge/candidates?status=rejected',
+    );
+    expect(rejected.body.data.map((c) => c.id)).toEqual([question]);
+
+    // Asked the same, someone else finds the answer in the knowledge base.
+    await post(daemon, { to: '@qa-head', body: 'Who owns the billing service?' });
+    await company.scheduler.idle();
+    expect(await lastReply('@qa-head')).toContain(`(${question}) on this: Who owns the billing`);
+  });
+
   it('takes a goal from the Board to closed offline, every step on the demo model', async () => {
     const daemon = await start({ agents: true });
     await createCompany(daemon, { name: 'Acme' });

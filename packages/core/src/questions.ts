@@ -1,7 +1,7 @@
 import { EVENT_TYPES, type EventDraft, type QuestionTarget } from '@directorate/shared';
 import type { CompanyModel } from './company-model.js';
 import { curatorOf, type QuestionRecord } from './knowledge.js';
-import { bm25Scores, MemoryTextIndex, words } from './text-index.js';
+import { bm25Scores, keywordsOf, MemoryTextIndex } from './text-index.js';
 
 /**
  * Routing questions (ADR-0026). The expert directory profiles each agent from what everyone may
@@ -21,16 +21,6 @@ export interface ExpertProfile {
   readonly agent: string;
   readonly text: string;
 }
-
-/** Words too common in questions to say anything about who can answer them. */
-const STOP_WORDS = new Set(
-  (
-    'a about all an and any anyone are as at be been but by can could did do does for from get ' +
-    'had has have how i if in into is it its know let me my need of on or our out should so some ' +
-    'than that the their them then there these they this those to up us use was we were what ' +
-    'when where which who why will with would you your'
-  ).split(' '),
-);
 
 /**
  * The expert directory's profiles of agents that are not archived: handle, name, role, department
@@ -92,10 +82,7 @@ export function bestExpert(
     index.put(
       profiles.filter((p) => pool.has(p.agent)).map((p) => ({ id: p.agent, text: p.text })),
     );
-    const query = words(question)
-      .filter((w) => !STOP_WORDS.has(w))
-      .join(' ');
-    const scores = bm25Scores(index, index.terms(query), pool);
+    const scores = bm25Scores(index, index.terms(keywordsOf(question)), pool);
     let best: [string, number] | null = null;
     for (const [agent, score] of [...scores].sort(([a], [b]) => (a < b ? -1 : 1))) {
       if (!best || score > best[1]) best = [agent, score];

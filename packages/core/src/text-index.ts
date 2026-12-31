@@ -122,6 +122,23 @@ export function bm25Scores(
   return scores;
 }
 
+/** Words too common in questions and searches to say anything about what is asked for. */
+export const COMMON_WORDS: ReadonlySet<string> = new Set(
+  (
+    'a about all an and any anyone are as at be been but by can could did do does for from get ' +
+    'had has have how i if in into is it its know let me my need of on or our out should so some ' +
+    'than that the their them then there these they this those to up us use was we were what ' +
+    'when where which who why will with would you your'
+  ).split(' '),
+);
+
+/** The words of a query that say what it is about, without the common ones. */
+export function keywordsOf(text: string): string {
+  return words(text)
+    .filter((w) => !COMMON_WORDS.has(w))
+    .join(' ');
+}
+
 /** Splits text into case-folded words without diacritics. */
 export function words(text: string): string[] {
   return text

@@ -74,7 +74,7 @@ Design: [ADR-0026](adr/0026-knowledge-wiki-search-questions-and-curation.md). Pu
 5. Questions: the `knowledge.ask` and `knowledge.answer` tools, the expert directory, the `knowledge` trigger, escalation of unanswered questions, the Board's question queue and commands, and the template's tool lists for them. ✅ (#84, #85)
 6. Curation: the `knowledge.reject` and `wiki.review` tools, batched review requests, stale pages, goal summaries, and the curation tools for the CKO and the CEO as its fallback. ✅ (#86, #87)
 7. Semantic search: optional embeddings through the provider, the exact-scan vector store and hybrid ranking. ✅ (#88, #89)
-8. An offline simulation: the demo model searches, asks, answers and curates, and a daemon test shows knowledge being reused.
+8. An offline simulation: the demo model searches, asks, answers and curates, and a daemon test shows knowledge being reused. ✅ (#90)
 
 ### Phase 5: Governance
 

@@ -12,7 +12,7 @@ import {
 } from './knowledge.js';
 import type { EmbeddingRequest, EmbeddingResponse } from './llm.js';
 import type { OrgState } from './org.js';
-import { bm25Scores, type TextIndex, words } from './text-index.js';
+import { bm25Scores, keywordsOf, type TextIndex, words } from './text-index.js';
 import { cosineSimilarity, type VectorStore } from './vectors.js';
 import { type AuditRecord, actorName, type Cancellation } from './work.js';
 
@@ -314,8 +314,8 @@ export interface SearchRequest {
 
 /**
  * A company's search (ADR-0026): keeps a text index in step with the company model, and ranks
- * matches with BM25 over the documents the viewer may see, weighted by source. Hidden documents
- * do not even shift the order of visible ones.
+ * matches with BM25 over the documents the viewer may see, weighted by source, ignoring common
+ * words such as "the" and "who". Hidden documents do not even shift the order of visible ones.
  *
  * With semantic search, documents are also embedded in the background (`embedPending`) and a
  * query embedded ahead of searching (`prepare`) is matched by cosine over the visible embedded
@@ -478,7 +478,8 @@ export class KnowledgeSearch {
   search(model: CompanyModel, request: SearchRequest): SearchHit[] {
     this.refresh(model);
     const limit = request.limit ?? SEARCH_LIMIT_DEFAULT;
-    const terms = this.#index.terms(request.query);
+    // Common words match nearly everything, unless they are all there is.
+    const terms = this.#index.terms(keywordsOf(request.query) || request.query);
     const query = this.#semantic ? this.#queries.get(request.query.trim()) : undefined;
     if ((terms.length === 0 && !query) || limit <= 0) return [];
 

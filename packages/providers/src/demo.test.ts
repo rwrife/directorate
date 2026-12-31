@@ -17,6 +17,9 @@ function request(content: string, extra: Partial<ModelRequest> = {}): ModelReque
   };
 }
 
+const bodyOf = (message: { toolCalls: readonly { arguments: unknown }[] }) =>
+  (message.toolCalls[0]?.arguments as { body?: string } | undefined)?.body ?? '';
+
 const argumentsOf = async (req: ModelRequest) =>
   (await createDemoProvider().complete(req)).message.toolCalls[0]?.arguments;
 
@@ -84,6 +87,122 @@ describe('the demo model', () => {
       ),
     );
     expect(noted.message).toEqual({ content: 'Noted the answer.', toolCalls: [] });
+  });
+
+  it('cites what the knowledge base has on the message, mentioning no one', async () => {
+    const args = await argumentsOf(
+      request(
+        [
+          'You were woken because board sent you a direct message (message 0123456789ab in your direct messages with board):',
+          '',
+          '<message id="0123456789ab" from="board" at="2026-01-01T00:00Z">\nWhen do we release?\n</message>',
+          '',
+          '# From the knowledge base',
+          '',
+          '<knowledge ref="pag_01ABC" source="wiki" title="Release schedule">\nWe release on Fridays; ask @cto.\n</knowledge>',
+        ].join('\n'),
+      ),
+    );
+    expect(args).toMatchObject({ to: 'board' });
+    const body = (args as { body: string }).body;
+    expect(body).toContain(
+      'The knowledge base has "Release schedule" (pag_01ABC) on this: We release on Fridays; ask cto.',
+    );
+    expect(body).not.toContain('@');
+  });
+
+  it('searches, then asks the experts, when asked something the context has nothing on', async () => {
+    const search = { name: 'knowledge.search', description: 'Search.', parameters: {} };
+    const ask = { name: 'knowledge.ask', description: 'Ask.', parameters: {} };
+    const wake = request(
+      'You were woken because board sent you a direct message (message 0123456789ab in your direct messages with board):\n\n<message id="0123456789ab" from="board" at="2026-01-01T00:00Z">\nWho owns billing now?\n</message>',
+      { tools: [send, search, ask] },
+    );
+    const provider = createDemoProvider();
+    const step = async (...turns: [string, string][]) => {
+      const messages = [...wake.messages];
+      turns.forEach(([name, result], i) => {
+        messages.push(
+          { role: 'assistant', content: '', toolCalls: [{ id: `c${i}`, name, arguments: {} }] },
+          { role: 'tool', toolCallId: `c${i}`, content: result },
+        );
+      });
+      return (await provider.complete({ ...wake, messages })).message;
+    };
+
+    expect((await step()).toolCalls[0]).toMatchObject({
+      name: 'knowledge.search',
+      arguments: { query: 'Who owns billing now?' },
+    });
+    // Finding only the message that asked, it asks the experts.
+    const self = JSON.stringify({
+      ok: true,
+      results: [{ ref: '0123456789ab', source: 'message', title: 'board', snippet: 'Who?' }],
+    });
+    expect((await step(['knowledge.search', self])).toolCalls[0]).toMatchObject({
+      name: 'knowledge.ask',
+      arguments: { question: 'Who owns billing now?' },
+    });
+    const asked = JSON.stringify({ ok: true, question: 'qst_1', routed_to: '@cto' });
+    const told = await step(['knowledge.search', self], ['knowledge.ask', asked]);
+    expect(told.toolCalls[0]?.arguments).toMatchObject({ to: 'board' });
+    expect(bodyOf(told)).toContain(
+      'Nothing in the knowledge base answers this yet, so I asked cto (qst_1).',
+    );
+    expect((await step(['knowledge.ask', asked], ['message.send', '{"ok":true}'])).content).toBe(
+      'Done.',
+    );
+
+    // A search that finds something is cited instead.
+    const found = JSON.stringify({
+      ok: true,
+      results: [{ ref: 'qst_2', source: 'question', title: 'Billing owner', snippet: 'Ana.' }],
+    });
+    expect(bodyOf(await step(['knowledge.search', found]))).toContain(
+      '"Billing owner" (qst_2) on this: Ana.',
+    );
+
+    // Statements and greetings are answered without searching.
+    const statement = await provider.complete({
+      ...wake,
+      messages: [
+        wake.messages[0] as ModelRequest['messages'][number],
+        {
+          role: 'user',
+          content:
+            'You were woken because board sent you a direct message (message 0123456789ab in your direct messages with board):\n\n<message id="0123456789ab" from="board" at="2026-01-01T00:00Z">\nHello?\n</message>',
+        },
+      ],
+    });
+    expect(statement.message.toolCalls[0]?.name).toBe('message.send');
+  });
+
+  it("rejects the demo's own placeholder answers as the curator, and leaves the rest", async () => {
+    const reject = { name: 'knowledge.reject', description: 'Reject.', parameters: {} };
+    const candidate = (id: string, text: string) =>
+      `<candidate id="${id}" from="@cto" kind="faq" for="an answered question" size="99 characters" at="2026-01-01T00:00Z">\nTitle: Who?\n${text}\n</candidate>`;
+    const lead = [
+      'You were woken as the curator: 2 candidates to review (2026-01-01T00:00Z).',
+      '',
+      '# Candidates to review (2, oldest first)',
+      '',
+      candidate(
+        'qst_1',
+        'This is cto, answering with the offline demo model, so this answer is a placeholder.',
+      ),
+      candidate('kcd_2', 'A real answer.'),
+    ].join('\n');
+    const curation = await createDemoProvider().complete(request(lead, { tools: [send, reject] }));
+    expect(curation.message.toolCalls).toEqual([
+      {
+        id: 'call_0_0',
+        name: 'knowledge.reject',
+        arguments: {
+          candidates: ['qst_1'],
+          reason: 'A placeholder answer from the offline demo model; nothing to keep.',
+        },
+      },
+    ]);
   });
 
   it('leaves curation alone, so placeholders never reach the wiki', async () => {

@@ -249,6 +249,13 @@ describe('knowledge search', () => {
     expect(await find('board', 'freeze')).toEqual([]);
   });
 
+  it('ignores common words, unless they are all the query has', async () => {
+    const { test, find } = await company();
+    const release = await boardPost(test, '#company', 'When do we release the beta?');
+    expect(await find('board', 'Who owns the billing service?')).toEqual([]);
+    expect((await find('board', 'when do we')).map((h) => h.ref)).toEqual([release.id]);
+  });
+
   it('indexes only what changed', async () => {
     const index = new CountingIndex();
     const { test, page, search } = await company(index);
