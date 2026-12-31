@@ -178,7 +178,7 @@ Builds the [mesh](MESH.md) on the Phase 1 foundations, in parts, each with its o
 
 1. Design: ADR-0033.
 2. ✅ Spending apart: spend by office, weights, `allowances.apart_minutes`, the allowance in `core`, and the scheduler using it (#147).
-3. Views: `budget show` and the API.
+3. ✅ Views: `budget show` and the API (#148).
 4. Tests across offices: offices spending apart in the simulator, and a desk and a laptop on a small budget across daemons in CI.
 
 Later parts: repair (settled history, checkpoints, contributions, and placing tasks with execution leases once they run in workspaces); reach and views (the git relay and rotating the company key, LAN discovery, the mesh views).

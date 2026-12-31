@@ -781,11 +781,14 @@ function indent(text: string, prefix = '  '): string {
     .join('\n');
 }
 
-/** A company's caps and spend: one row per scope. */
+/**
+ * A company's caps and spend: one row per scope, then what each office spent of the capped scopes
+ * more than one spent in, and this office's share of those it spends apart (ADR-0033).
+ */
 export function budgetRows(budget: BudgetView): string {
   const percent = (share: number) => `${Math.round(share * 100)}%`;
   const count = (n: number) => n.toLocaleString('en-US');
-  return [
+  const lines = [
     `Budget for ${budget.period}: warn at ${percent(budget.warnAt)} of a cap, pause at ${percent(budget.pauseAt)}`,
     '',
     table(
@@ -799,7 +802,35 @@ export function budgetRows(budget: BudgetView): string {
         s.status ?? '-',
       ]),
     ),
-  ].join('\n');
+  ];
+  const shared = budget.scopes.filter((s) => s.cap !== null && s.byOffice.length > 1);
+  if (shared.length > 0) {
+    lines.push('', 'Spent by office:');
+    for (const s of shared) {
+      lines.push(`  ${s.name}: ${s.byOffice.map((o) => `${o.name} ${count(o.spent)}`).join(', ')}`);
+    }
+  }
+  const apart = budget.scopes.filter((s) => s.apart !== null);
+  if (apart.length > 0) {
+    lines.push(
+      '',
+      'Offices apart from this one may also spend in these, so this office and those in touch with it spend only their share:',
+      table(
+        ['scope', 'apart from', 'share', 'spent', 'left'],
+        apart.map((s) => {
+          const share = s.apart as NonNullable<typeof s.apart>;
+          return [
+            s.name,
+            share.from.join(', '),
+            count(share.share),
+            count(share.spent),
+            count(share.left),
+          ];
+        }),
+      ),
+    );
+  }
+  return lines.join('\n');
 }
 
 /** The offices that can act for the Board (ADR-0030). */

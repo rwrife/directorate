@@ -325,7 +325,7 @@ export function createApiHandler(
       GET: async ({ params }) => {
         const company = companies.require(params.slug as string);
         await company.runner.idle();
-        return ok({ data: budgetView(company, companies.clock.now()) });
+        return ok({ data: await budgetView(company, companies.clock.now()) });
       },
       POST: async (request) => {
         const input = request.body(setBudgetRequestSchema);

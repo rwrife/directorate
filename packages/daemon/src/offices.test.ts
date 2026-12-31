@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { type BoxKeys, conflictNoticesFor, draftHire, openMeshMessage } from '@directorate/core';
 import {
   type Actor,
+  type BudgetView,
   type CompanyDetail,
   type ConflictDetail,
   type ConflictsView,
@@ -1202,5 +1203,82 @@ describe('conflicts between offices', () => {
       expect(await pageBody(office, page.id)).toBe('We deploy on Tuesdays and Fridays.');
       expect(company(office).runner.state.rejected).toEqual([]);
     }
+  });
+});
+
+describe('budgets between offices', () => {
+  const budget = async (office: Office) =>
+    (await api<DataResponse<BudgetView>>(office, '/companies/acme/budget')).data;
+  const wake = (office: Office, handle: string) =>
+    api(office, `/companies/acme/agents/${handle}/wake`, {});
+
+  /** The tokens each office's model calls spent, from its entries. */
+  async function spentBy(office: Office): Promise<Record<string, number>> {
+    await company(office).runner.idle();
+    const spent: Record<string, number> = {};
+    for (const { event } of await company(office).store.readSince(0, 100_000)) {
+      if (event.type !== EVENT_TYPES.modelCalled) continue;
+      const { inputTokens, outputTokens } = event.payload as Record<string, number>;
+      spent[event.office] = (spent[event.office] ?? 0) + (inputTokens ?? 0) + (outputTokens ?? 0);
+    }
+    return spent;
+  }
+
+  it("show what each office spent, and this office's share while another is apart", {
+    timeout: 90_000,
+  }, async () => {
+    const desk = await open('Desk');
+    const laptop = await open('Laptop');
+    await api(desk, '/companies', { name: 'Acme' });
+    await pair(desk, laptop);
+    await api(desk, '/companies/acme/agents/cto/move', { office: 'Laptop' });
+    await converge([desk, laptop]);
+    await wake(desk, 'ceo');
+    await wake(laptop, 'cto');
+    await api(desk, '/companies/acme/budget', { scope: 'company', tokens: 1_000_000 });
+    await converge([desk, laptop]);
+
+    const deskId = desk.daemon.office.keys.officeId;
+    const laptopId = laptop.daemon.office.keys.officeId;
+    const spent = await spentBy(desk);
+    const [atDesk, atLaptop] = [spent[deskId] ?? 0, spent[laptopId] ?? 0];
+    expect(atDesk).toBeGreaterThan(0);
+    expect(atLaptop).toBeGreaterThan(0);
+    const together = (await budget(desk)).scopes[0];
+    expect(together?.byOffice.map((o) => [o.name, o.spent]).sort()).toEqual([
+      ['Desk', atDesk],
+      ['Laptop', atLaptop],
+    ]);
+    expect(together?.apart).toBeNull();
+
+    // Ten minutes without hearing from each other, each spends only its share: the laptop hosts
+    // one of the company's agents.
+    ahead += 10 * 60_000;
+    const agents = Object.values(company(desk).runner.state.org.agents);
+    const all = agents.filter((a) => a.status === 'active').length;
+    expect(agents.filter((a) => a.homeOffice === laptopId).map((a) => a.handle)).toEqual(['cto']);
+    const share = (weight: number, others: number) =>
+      Math.floor((weight * (1_000_000 - others)) / all);
+    expect((await budget(desk)).scopes[0]?.apart).toEqual({
+      from: ['Laptop'],
+      group: ['Desk'],
+      share: share(all - 1, atLaptop),
+      spent: atDesk,
+      left: share(all - 1, atLaptop) - atDesk,
+    });
+    expect((await budget(laptop)).scopes[0]?.apart).toEqual({
+      from: ['Desk'],
+      group: ['Laptop'],
+      share: share(1, atDesk),
+      spent: atLaptop,
+      left: share(1, atDesk) - atLaptop,
+    });
+    // Scopes without a cap have no share.
+    expect((await budget(desk)).scopes.filter((s) => s.apart !== null).map((s) => s.name)).toEqual([
+      'Acme',
+    ]);
+
+    await sync(desk);
+    expect((await budget(desk)).scopes[0]?.apart).toBeNull();
   });
 });

@@ -19,7 +19,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { type CliIo, run } from './cli.js';
 import { DaemonClient } from './client.js';
-import { adoptionLines, agentCard, meshLines } from './format.js';
+import { adoptionLines, agentCard, budgetRows, meshLines } from './format.js';
 import type { SpawnDaemon } from './spawn.js';
 
 let home: string;
@@ -431,6 +431,60 @@ describe('company commands', () => {
     const refused = await cli(['budget', 'set', 'acme', '#engineering', '1', '--warn-at', '0.5']);
     expect(refused).toMatchObject({ code: 1 });
     expect(refused.stderr).toContain("set on the company's budget");
+  });
+
+  it("shows what each office spent, and this office's share while others are apart", () => {
+    const row = {
+      period: '2026-01',
+      status: 'ok' as const,
+      byOffice: [] as { office: string; name: string; spent: number }[],
+      apart: null,
+    };
+    const lines = budgetRows({
+      period: '2026-01',
+      warnAt: 0.8,
+      pauseAt: 1,
+      scopes: [
+        {
+          ...row,
+          scope: 'company',
+          name: 'Acme',
+          cap: 10_000,
+          spent: 4000,
+          byOffice: [
+            { office: 'ofc_a', name: 'Desk', spent: 3000 },
+            { office: 'ofc_b', name: 'Laptop', spent: 1000 },
+          ],
+          apart: { from: ['Laptop'], group: ['Desk'], share: 6000, spent: 3000, left: 3000 },
+        },
+        {
+          ...row,
+          scope: 'department:eng',
+          name: '#eng',
+          cap: null,
+          spent: 1500,
+          byOffice: [
+            { office: 'ofc_a', name: 'Desk', spent: 1000 },
+            { office: 'ofc_b', name: 'Laptop', spent: 500 },
+          ],
+        },
+        { ...row, scope: 'agent:agt_1', name: '@dev', cap: 2000, spent: 300 },
+      ],
+    });
+    expect(lines).toContain('Spent by office:\n  Acme: Desk 3,000, Laptop 1,000\n');
+    expect(lines).not.toMatch(/#eng: /);
+    expect(lines).toMatch(/^SCOPE\s+APART FROM\s+SHARE\s+SPENT\s+LEFT$/m);
+    expect(lines).toMatch(/^Acme\s+Laptop\s+6,000\s+3,000\s+3,000$/m);
+    expect(lines).not.toMatch(/^@dev\s+Laptop/m);
+
+    const together = budgetRows({
+      period: '2026-01',
+      warnAt: 0.8,
+      pauseAt: 1,
+      scopes: [{ ...row, scope: 'company', name: 'Acme', cap: 10_000, spent: 0 }],
+    });
+    expect(together).not.toContain('Spent by office');
+    expect(together).not.toContain('APART FROM');
   });
 
   it('lists templates and the office', async () => {
