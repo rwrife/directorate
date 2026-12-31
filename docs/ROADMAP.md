@@ -139,7 +139,7 @@ Builds the [mesh](MESH.md) on the Phase 1 foundations, in parts, each with its o
 **Part 1** ([ADR-0029](adr/0029-roaming-part-1-sync-pairing-company-files-and-home-offices.md)): one company on two or more machines, synced directly, with each agent working at its home office.
 
 1. Design: ADR-0029.
-2. The sync engine: `MeshPeer` and anti-entropy in `core`, the simulator syncing through it with duplicated and interrupted delivery, and the first invariant checks.
+2. The sync engine: `MeshPeer` and anti-entropy in `core`, the simulator syncing through it with duplicated and interrupted delivery, and the first invariant checks. ✅ (#114)
 3. Company files in the ledger: `file.written` and `file.removed`, path rules, the three-way merge, values owned by domain events, recording against a baseline, applying remote changes and reloading.
 4. Home offices: `agent.rehomed`, `agent move`, the office fence on wakes and work, and the scheduler following moves.
 5. Direct sync: the company key, the mesh listener with sealed and signed messages, `office.advertised`, peers, the sync loop and `office list`.

@@ -9,9 +9,19 @@ import {
 } from '../company.js';
 import type { KeyDirectory } from '../key-directory.js';
 import type { OfficeKeys } from '../keys.js';
-import type { IngestReport, Ledger } from '../ledger.js';
+import type { Ledger } from '../ledger.js';
 import { MemoryEventStore } from '../memory-event-store.js';
 import { ProjectionRunner } from '../projection.js';
+import {
+  type Frontier,
+  ledgerPeer,
+  type MeshPeer,
+  type SyncCursor,
+  type SyncPage,
+  type SyncReport,
+  syncWith,
+  type WriteResult,
+} from '../sync.js';
 import { TEST_EPOCH_MS, testOfficeKeys } from './fixtures.js';
 
 /** Small, fast, seedable PRNG (mulberry32) so simulations are reproducible. */
@@ -45,22 +55,40 @@ export interface NetworkOptions {
   skewMs?: readonly number[];
 }
 
-export interface DeliveryOptions {
-  /** Deliver entries in random order. Default true. */
+/** What goes wrong on a link between two offices. Every fault is drawn from the network's seed. */
+export interface LinkFaults {
+  /** Deliver each page's entries in random order. Default true. */
   shuffle?: boolean;
   /** Probability of losing each entry in transit. Default 0. */
   dropRate?: number;
+  /** Probability of delivering each entry twice. Default 0. */
+  duplicateRate?: number;
+  /** Probability that a call fails, losing its request or its reply. Default 0. */
+  interruptRate?: number;
+  /** Entries per page. Default 500. */
+  pageSize?: number;
+}
+
+/** A call on a simulated link failed, as when a connection drops mid-sync. */
+export class LinkInterruptedError extends Error {
+  constructor() {
+    super('The link dropped');
+    this.name = 'LinkInterruptedError';
+  }
 }
 
 /**
  * An in-memory mesh of offices for convergence tests (docs/MESH.md section 16). Each office has
- * its own store, ledger, clock and company projection; entries move only when a test delivers
- * them, so delivery order, loss, partitions and clock skew are all under the test's control.
+ * its own store, ledger, clock and company projection. Entries move only when a test syncs two
+ * offices, through the real sync engine over a link that can reorder, drop, duplicate and
+ * interrupt, so delivery order, loss, partitions and clock skew are all under the test's control.
  */
 export class SimulatedNetwork {
   readonly company: string;
   readonly offices: readonly SimulatedOffice[];
   readonly random: () => number;
+  /** Syncs a dropped link cut short. */
+  interruptions = 0;
   #groups: number[] | null = null;
 
   private constructor(company: string, offices: SimulatedOffice[], random: () => number) {
@@ -170,48 +198,89 @@ export class SimulatedNetwork {
     return this.#groups === null || this.#groups[from] === this.#groups[to];
   }
 
-  /** Sends `to` the entries `from` has that `to` lacks. Returns null if they cannot reach each other. */
-  async deliver(
-    from: number,
-    to: number,
-    options: DeliveryOptions = {},
-  ): Promise<IngestReport | null> {
-    if (from === to || !this.canReach(from, to)) return null;
-    const source = this.office(from);
-    const target = this.office(to);
-    const known = target.ledger.frontier();
-    let entries: SignedEvent[] = [];
-    for (const [office, head] of source.ledger.frontier()) {
-      const after = known.get(office)?.officeSeq ?? 0;
-      if (head.officeSeq > after) {
-        entries.push(...(await source.store.readOffice(office, after, head.officeSeq - after)));
+  /** The link `to` uses to reach `from`'s ledger. */
+  link(from: number, faults: LinkFaults = {}): MeshPeer {
+    const inner = ledgerPeer(this.office(from).ledger);
+    // Half the interruptions lose the request, half lose the reply after the peer acted on it.
+    const call = async <T>(run: () => Promise<T>): Promise<T> => {
+      const roll = this.random();
+      const rate = faults.interruptRate ?? 0;
+      if (roll < rate / 2) throw new LinkInterruptedError();
+      const result = await run();
+      if (roll < rate) throw new LinkInterruptedError();
+      return result;
+    };
+    const mangle = <T>(entries: readonly T[]): T[] => {
+      const out: T[] = [];
+      for (const entry of entries) {
+        if (this.random() < (faults.dropRate ?? 0)) continue;
+        out.push(entry);
+        if (this.random() < (faults.duplicateRate ?? 0)) out.push(entry);
       }
-    }
-    const dropRate = options.dropRate ?? 0;
-    if (dropRate > 0) entries = entries.filter(() => this.random() >= dropRate);
-    if (options.shuffle ?? true) this.#shuffle(entries);
-    const report = await target.ledger.ingest(entries);
-    await target.runner.idle();
-    return report;
+      if (faults.shuffle ?? true) this.#shuffle(out);
+      return out;
+    };
+    return {
+      frontier: (): Promise<Frontier> => call(() => inner.frontier()),
+      read: (cursor: SyncCursor, limit: number): Promise<SyncPage> =>
+        call(async () => {
+          const page = await inner.read(cursor, limit);
+          return { entries: mangle(page.entries), more: page.more };
+        }),
+      write: (entries: readonly SignedEvent[]): Promise<WriteResult> =>
+        call(() => inner.write(mangle(entries))),
+    };
   }
 
-  /** One delivery between a random pair of offices. */
-  async gossip(options: DeliveryOptions = {}): Promise<IngestReport | null> {
+  /**
+   * One sync between two offices, `to` taking what `from` has and, unless `oneWay`, giving back
+   * what `from` lacks. Returns null if they cannot reach each other or the link dropped.
+   */
+  async sync(
+    to: number,
+    from: number,
+    faults: LinkFaults & { oneWay?: boolean } = {},
+  ): Promise<SyncReport | null> {
+    if (from === to || !this.canReach(from, to)) return null;
+    try {
+      return await syncWith(this.office(to).ledger, this.link(from, faults), {
+        ...(faults.pageSize === undefined ? {} : { pageSize: faults.pageSize }),
+        push: !faults.oneWay,
+      });
+    } catch (error) {
+      if (error instanceof LinkInterruptedError) {
+        this.interruptions++;
+        return null;
+      }
+      throw error;
+    } finally {
+      await Promise.all([this.office(to).runner.idle(), this.office(from).runner.idle()]);
+    }
+  }
+
+  /** Sends `to` the entries `from` has that `to` lacks. Returns null if they cannot reach each other. */
+  deliver(from: number, to: number, faults: LinkFaults = {}): Promise<SyncReport | null> {
+    return this.sync(to, from, { ...faults, oneWay: true });
+  }
+
+  /** One sync between a random pair of offices. */
+  async gossip(faults: LinkFaults = {}): Promise<SyncReport | null> {
     if (this.offices.length < 2) return null;
     const from = Math.floor(this.random() * this.offices.length);
     const to =
       (from + 1 + Math.floor(this.random() * (this.offices.length - 1))) % this.offices.length;
-    return this.deliver(from, to, options);
+    return this.sync(to, from, faults);
   }
 
-  /** Delivers between every reachable pair until nothing new is accepted. */
-  async syncAll(options: Omit<DeliveryOptions, 'dropRate'> = {}): Promise<void> {
+  /** Syncs every reachable pair, without faults, until nothing new is accepted. */
+  async syncAll(faults: Pick<LinkFaults, 'shuffle' | 'pageSize'> = {}): Promise<void> {
     for (let round = 0; round < 100; round++) {
       let accepted = 0;
-      for (const from of this.offices) {
-        for (const to of this.offices) {
-          const report = await this.deliver(from.index, to.index, options);
-          accepted += report?.accepted.length ?? 0;
+      for (const to of this.offices) {
+        for (const from of this.offices) {
+          const report = await this.sync(to.index, from.index, faults);
+          if (report?.stopped) throw new Error(`Sync stopped: ${report.stopped}`);
+          accepted += (report?.pulled.accepted ?? 0) + (report?.pushed.accepted ?? 0);
         }
       }
       if (accepted === 0) return;
