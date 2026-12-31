@@ -80,6 +80,7 @@ describe('foundCompany', () => {
       genesis: genesis.id,
       boardSince: null,
       adoption: null,
+      floor: null,
     });
     expect(current.boards).toEqual({});
     expect(current.offices).toEqual({

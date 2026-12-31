@@ -118,7 +118,7 @@ Terms used across the Directorate docs. If you introduce a new term, add it here
 
 **Projection.** State derived by replaying events (for example current task status). Can be rebuilt from the event log.
 
-**Protocol floor.** The minimum protocol version the mesh requires, recorded in the ledger. An office below it is read-only until upgraded.
+**Protocol floor.** The minimum protocol version the mesh requires, recorded in the ledger with `protocol.raised` when a company is founded and when the Board raises it (`directorate board floor`). An office below it is read-only until upgraded.
 
 **Provider adapter.** Implementation of the LLM provider port for a specific model vendor or local runtime, including the deterministic mock provider.
 

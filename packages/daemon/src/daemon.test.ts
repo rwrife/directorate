@@ -49,6 +49,7 @@ import {
   type InviteResponse,
   type JoinResponse,
   type JsonValue,
+  MESH_PROTOCOL,
   type MeshConfig,
   type MeshView,
   type MessageInfo,
@@ -62,6 +63,7 @@ import {
   type ProviderTestResult,
   type QuestionDetail,
   type QuestionSummary,
+  type RaiseFloorResponse,
   type RevokeOfficeResponse,
   type SearchResults,
   type SetModelResponse,
@@ -95,8 +97,11 @@ let home: string;
 const daemons: RunningDaemon[] = [];
 /** The software-studio template's files, each recorded when a company is created (ADR-0029). */
 const COMPANY_FILES = 26;
-/** company.created, 6 departments, 12 hires, the budget and the company's files. */
-const FOUNDING_EVENTS = 20 + COMPANY_FILES;
+/**
+ * company.created, this office's advertisement and the protocol floor (ADR-0030), 6 departments,
+ * 12 hires, the budget and the company's files.
+ */
+const FOUNDING_EVENTS = 22 + COMPANY_FILES;
 
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), 'directorate-daemon-'));
@@ -630,8 +635,15 @@ describe('the mesh', () => {
     );
     const invite = decodePairingCode(code);
     if (!invite.ok) throw new Error(invite.reason);
-    const refusal = (keys: ReturnType<typeof testOfficeKeys>, made = invite.value) =>
-      requestToJoin(made, buildJoinRequest(made, keys, { name: 'Server', addresses: [] })).then(
+    const refusal = (
+      keys: ReturnType<typeof testOfficeKeys>,
+      made = invite.value,
+      protocol = MESH_PROTOCOL,
+    ) =>
+      requestToJoin(
+        made,
+        buildJoinRequest(made, keys, { name: 'Server', addresses: [], protocol }),
+      ).then(
         () => null,
         (error: MeshRequestError) => [error.status, error.message],
       );
@@ -647,6 +659,20 @@ describe('the mesh', () => {
     expect(await refusal(testOfficeKeys(3), unknown)).toEqual([
       404,
       'The invite is unknown or has expired; make a new one',
+    ]);
+    // The company was founded with this protocol as its floor, so an older office cannot join.
+    const fresh = decodePairingCode(
+      (
+        await api<DataResponse<InviteResponse>>(desk, '/v1/companies/acme/invites', {
+          method: 'POST',
+          body: {},
+        })
+      ).body.data.code,
+    );
+    if (!fresh.ok) throw new Error(fresh.reason);
+    expect(await refusal(testOfficeKeys(3), fresh.value, MESH_PROTOCOL - 1)).toEqual([
+      403,
+      `This company needs Directorate protocol ${MESH_PROTOCOL}; upgrade this office`,
     ]);
   });
 
@@ -776,6 +802,7 @@ describe('the mesh', () => {
     const request = buildJoinRequest(code.value, laptop.office.keys, {
       name: 'Laptop',
       addresses: [],
+      protocol: MESH_PROTOCOL,
     });
     await expect(requestToJoin(code.value, request)).rejects.toMatchObject({
       status: 403,
@@ -795,11 +822,115 @@ describe('the mesh', () => {
     expect(await advertisements(daemon)).toHaveLength(2);
     const self = daemon.companies.require('acme').runner.state.offices[daemon.office.keys.officeId];
     expect(self?.addresses).toEqual(['https://desk.example']);
-    // Without a mesh, nothing is advertised.
+    // Without a mesh, it keeps the addresses it advertised.
     await stop(daemon);
     daemon = await start();
     expect(daemon.meshUrl).toBeNull();
     expect(await advertisements(daemon)).toHaveLength(2);
+  });
+
+  it('founds a company on its protocol, raises the floor once every office speaks it, and reads only below it', async () => {
+    // A company made before the protocol floor.
+    const paths = homePaths(home);
+    const office = await loadOrCreateOffice(paths, { name: 'Test Office', clock: systemClock });
+    const instance = instantiateTemplate(
+      await readTree(join(DEFAULT_TEMPLATES_DIR, 'software-studio')),
+      { name: 'Old Co', slug: 'old-co' },
+    );
+    if (!instance.ok) throw new Error('template invalid');
+    const dirs = companyPaths(paths.companiesDir, 'old-co');
+    await writeCompanyRepo(dirs.dir, instance.value.files);
+    await mkdir(dirs.stateDir, { recursive: true });
+    const store = SqliteEventStore.open(dirs.database);
+    await foundCompany({
+      keys: office.keys,
+      store,
+      clock: systemClock,
+      name: 'Old Co',
+      slug: 'old-co',
+      officeName: office.name,
+      template: 'software-studio',
+    });
+    await store.close();
+
+    let daemon = await start();
+    await createCompany(daemon, { name: 'Acme' });
+    const mesh = async (slug: string) =>
+      (await api<DataResponse<MeshView>>(daemon, `/v1/companies/${slug}/mesh`)).body.data;
+    const raise = (slug: string, floor: number) =>
+      api<MutationResponse<RaiseFloorResponse>>(daemon, `/v1/companies/${slug}/board/floor`, {
+        method: 'POST',
+        body: { floor },
+      });
+    const refused = async (path: string, init: { method: string; body?: unknown }) => {
+      const response = await api<ApiErrorBody>(daemon, path, init);
+      return [response.status, response.body.error.message];
+    };
+
+    // A new company needs the protocol it was founded with.
+    expect(await mesh('acme')).toMatchObject({
+      protocol: MESH_PROTOCOL,
+      floor: MESH_PROTOCOL,
+      readOnly: null,
+      offices: [{ self: true, protocol: MESH_PROTOCOL, behind: false }],
+    });
+    const floor = (n: number) => ({ method: 'POST', body: { floor: n } });
+    expect(await refused('/v1/companies/acme/board/floor', floor(MESH_PROTOCOL))).toEqual([
+      409,
+      `The company already needs protocol ${MESH_PROTOCOL}`,
+    ]);
+    expect(await refused('/v1/companies/acme/board/floor', floor(MESH_PROTOCOL + 1))).toEqual([
+      409,
+      `Not every office speaks protocol ${MESH_PROTOCOL + 1} yet: Test Office (speaks ${MESH_PROTOCOL}). Upgrade them and let them sync, or revoke or retire the ones that are gone`,
+    ]);
+
+    // One made before the floor has none until the Board raises it.
+    expect((await mesh('old-co')).floor).toBeNull();
+    const raised = await raise('old-co', MESH_PROTOCOL);
+    expect(raised.status).toBe(200);
+    expect(raised.body.data).toEqual({ floor: MESH_PROTOCOL });
+    expect(raised.body.events.map((e) => e.type)).toEqual(['protocol.raised']);
+    expect((await mesh('old-co')).floor).toBe(MESH_PROTOCOL);
+
+    // A floor above this office's protocol, as a newer office would raise, makes it read-only.
+    const company = daemon.companies.require('acme');
+    await company.ledger.append({
+      type: EVENT_TYPES.protocolRaised,
+      actor: 'board',
+      payload: { floor: MESH_PROTOCOL + 1 },
+    });
+    await company.runner.idle();
+    const needs = `This company needs Directorate protocol ${MESH_PROTOCOL + 1}; upgrade this office`;
+    const readOnly = async () => {
+      expect(await mesh('acme')).toMatchObject({
+        floor: MESH_PROTOCOL + 1,
+        readOnly: needs,
+        offices: [{ self: true, behind: true }],
+      });
+      const message = { method: 'POST', body: { to: '#company', body: 'Hello' } };
+      expect(await refused('/v1/companies/acme/messages', message)).toEqual([403, needs]);
+      const autonomy = { method: 'PATCH', body: { autonomy: 'supervised' } };
+      expect(await refused('/v1/companies/acme', autonomy)).toEqual([403, needs]);
+      expect(await refused('/v1/companies/acme/agents/ceo/wake', { method: 'POST' })).toEqual([
+        409,
+        needs,
+      ]);
+      const board = await api<DataResponse<BoardView>>(daemon, '/v1/companies/acme/board');
+      expect(board.body.data.refusal).toBe(needs);
+      // Nor does Directorate write anything of its own but what this office speaks.
+      const hosted = daemon.companies.require('acme');
+      await expect(
+        hosted.ledger.append({ type: EVENT_TYPES.agentWoke, actor: 'system', payload: {} }),
+      ).rejects.toThrow(needs);
+      expect(hosted.runner.state.rejected).toEqual([]);
+    };
+    await readOnly();
+    // It stays so when it starts again, and writes nothing on the way.
+    const count = await company.store.count();
+    await stop(daemon);
+    daemon = await start();
+    await readOnly();
+    expect(await daemon.companies.require('acme').store.count()).toBe(count);
   });
 });
 
@@ -969,6 +1100,8 @@ describe('HTTP API', () => {
     ]);
     expect(created.body.events.map((e) => e.type)).toEqual([
       'company.created',
+      'office.advertised',
+      'protocol.raised',
       ...Array(6).fill('department.config_loaded'),
       ...Array(12).fill('agent.hired'),
       'budget.set',
@@ -1189,9 +1322,10 @@ describe('org', () => {
 
     const daemon = await start();
     const detail = await api<DataResponse<CompanyDetail>>(daemon, '/v1/companies/old-co');
-    // Only its founder was ever in it, so it adopts Board keys too (ADR-0030).
+    // Only its founder was ever in it, so it adopts Board keys too (ADR-0030), and it records no
+    // protocol floor, which the Board raises.
     expect(detail.body.data).toMatchObject({
-      events: FOUNDING_EVENTS + 1,
+      events: FOUNDING_EVENTS,
       rejected: 0,
       orgProblems: [],
       boardRefusal: null,
@@ -1206,7 +1340,7 @@ describe('org', () => {
 
     const again = await start();
     const reopened = await api<DataResponse<CompanyDetail>>(again, '/v1/companies/old-co');
-    expect(reopened.body.data.events).toBe(FOUNDING_EVENTS + 1);
+    expect(reopened.body.data.events).toBe(FOUNDING_EVENTS);
   });
 
   it('adopts Board keys for a company made before them, without the decisions the Board excludes', async () => {

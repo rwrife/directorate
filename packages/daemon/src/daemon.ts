@@ -136,7 +136,47 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     syncSeconds: mesh?.sync_seconds,
     peers: new MeshPeers(mesh?.peers ?? [], { clock }),
   });
-  await companies.openAll();
+  // The mesh listener comes first, so each company is advertised once, where it can be reached.
+  let meshServer: Server | undefined;
+  let meshUrl: string | null = null;
+  let meshAddresses: string[] = [];
+  try {
+    if (mesh?.listen) {
+      meshServer = createServer(
+        createMeshHandler({
+          keys: office.keys,
+          box: office.boxKeys,
+          clock,
+          logger,
+          company: (id) => companies.meshCompany(id),
+          pair: (request) => companies.acceptJoin(request),
+        }),
+      );
+      meshServer.requestTimeout = 60_000;
+      meshServer.headersTimeout = 15_000;
+      const { host: meshHost, port: meshPort } = splitHostPort(mesh.listen);
+      await listen(meshServer, meshPort, meshHost);
+      const port = (meshServer.address() as AddressInfo).port;
+      meshUrl = `http://${hostForUrl(meshHost)}:${port}`;
+      const wildcard = ['0.0.0.0', '::', '[::]'].includes(meshHost);
+      meshAddresses = mesh.advertise ?? [
+        `http://${wildcard ? hostname().toLowerCase() : hostForUrl(meshHost)}:${port}`,
+      ];
+      meshAddresses = meshAddresses.filter((address) => {
+        const valid = meshAddressSchema.safeParse(address).success;
+        if (!valid) logger.warn('Not advertising an address other offices cannot use', { address });
+        return valid;
+      });
+      await companies.setMeshListener({ url: meshUrl, addresses: meshAddresses });
+      logger.info('Mesh listening', { url: meshUrl, advertised: meshAddresses });
+    }
+    await companies.openAll();
+  } catch (error) {
+    meshServer?.close();
+    providers?.close();
+    await companies.close();
+    throw error;
+  }
   providers?.watch(options.configCheckMs);
 
   const token = randomBytes(32).toString('base64url');
@@ -173,50 +213,15 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     allowedOrigins: () => origins,
   });
   stream.attach(server);
-  let meshServer: Server | undefined;
 
   try {
     await listen(server, options.port ?? DEFAULT_DAEMON_PORT, host);
-    if (mesh?.listen) {
-      meshServer = createServer(
-        createMeshHandler({
-          keys: office.keys,
-          box: office.boxKeys,
-          clock,
-          logger,
-          company: (id) => companies.meshCompany(id),
-          pair: (request) => companies.acceptJoin(request),
-        }),
-      );
-      meshServer.requestTimeout = 60_000;
-      meshServer.headersTimeout = 15_000;
-      const { host: meshHost, port: meshPort } = splitHostPort(mesh.listen);
-      await listen(meshServer, meshPort, meshHost);
-    }
   } catch (error) {
     meshServer?.close();
     server.close();
     providers?.close();
     await companies.close();
     throw error;
-  }
-  let meshUrl: string | null = null;
-  let meshAddresses: string[] = [];
-  if (meshServer && mesh?.listen) {
-    const { host: meshHost } = splitHostPort(mesh.listen);
-    const meshPort = (meshServer.address() as AddressInfo).port;
-    meshUrl = `http://${hostForUrl(meshHost)}:${meshPort}`;
-    const wildcard = ['0.0.0.0', '::', '[::]'].includes(meshHost);
-    meshAddresses = mesh.advertise ?? [
-      `http://${wildcard ? hostname().toLowerCase() : hostForUrl(meshHost)}:${meshPort}`,
-    ];
-    meshAddresses = meshAddresses.filter((address) => {
-      const valid = meshAddressSchema.safeParse(address).success;
-      if (!valid) logger.warn('Not advertising an address other offices cannot use', { address });
-      return valid;
-    });
-    await companies.setMeshListener({ url: meshUrl, addresses: meshAddresses });
-    logger.info('Mesh listening', { url: meshUrl, advertised: meshAddresses });
   }
   const port = (server.address() as AddressInfo).port;
   hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`]);

@@ -50,6 +50,8 @@ export const joinRequestSchema = z.strictObject({
   addresses: z.array(meshAddressSchema).max(MESH_ADDRESSES_MAX),
   /** The new office's Board key, which an invite made with `--board` enrolls (ADR-0030). */
   boardKey: publicKey.optional(),
+  /** The protocol the new office speaks; a company whose floor is above it refuses it (ADR-0030). */
+  protocol: z.number().int().positive(),
   nonce: base64url(32),
   /** HMAC of the transcript under the pairing key. */
   mac: base64url(32),

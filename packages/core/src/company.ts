@@ -13,6 +13,7 @@ import {
   officeEnrolledPayloadSchema,
   officeRemovedPayloadSchema,
   parsePayload,
+  protocolRaisedPayloadSchema,
   type SignedEvent,
   systemIdSource,
 } from '@directorate/shared';
@@ -59,6 +60,11 @@ export interface CompanyProfile {
   readonly boardSince: string | null;
   /** The decisions the Board excluded when it adopted Board keys; null unless it did. */
   readonly adoption: { readonly entry: string; readonly excluded: readonly string[] } | null;
+  /**
+   * The lowest protocol the company's offices need: the highest floor the Board raised
+   * (ADR-0030). Null in a company made before the floor until the Board raises one.
+   */
+  readonly floor: number | null;
 }
 
 /** A Board device: an office's Board key, which lets it act for the Board (ADR-0030). */
@@ -152,6 +158,7 @@ function applyCompanyEvent(state: CompanyState, event: SignedEvent): CompanyStat
         genesis: event.id,
         boardSince: boardKey ? event.id : null,
         adoption: null,
+        floor: null,
       },
       boards: boardKey
         ? {
@@ -277,6 +284,15 @@ function applyCompanyEvent(state: CompanyState, event: SignedEvent): CompanyStat
           [key]: { key, office, name, status: 'enrolled', enrolledBy: event.id, removedBy: null },
         },
       };
+    }
+
+    case EVENT_TYPES.protocolRaised: {
+      const parsed = parsePayload(protocolRaisedPayloadSchema, event.payload);
+      if (!parsed.ok) return reject(parsed.reason);
+      if (event.actor !== 'board') return reject('Only the Board can raise the protocol floor');
+      // A floor no higher than one before it changes nothing.
+      const floor = Math.max(state.company.floor ?? 0, parsed.value.floor);
+      return { ...state, company: { ...state.company, floor } };
     }
 
     case EVENT_TYPES.boardRevoked: {

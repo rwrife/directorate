@@ -369,6 +369,26 @@ const COMMANDS: readonly Command[] = [
     },
   },
   {
+    name: ['board', 'floor'],
+    args: ['<slug>', '<protocol>'],
+    summary:
+      'Raise the Directorate protocol every office of a company needs, once all of them speak it',
+    run: async (ctx) => {
+      const [slug, protocol] = ctx.args as [string, string];
+      if (!/^[1-9]\d*$/.test(protocol)) {
+        throw new UsageError('<protocol> must be a whole number, such as 3');
+      }
+      const { client } = await discover(ctx.home);
+      const raised = await client.raiseFloor(slug, Number(protocol));
+      if (ctx.json) ctx.print(raised);
+      else
+        ctx.out(
+          `${slug} needs Directorate protocol ${raised.floor} now. An office that has not said it speaks it only reads the company until it is upgraded.`,
+        );
+      return 0;
+    },
+  },
+  {
     name: ['templates', 'list'],
     args: [],
     summary: 'List company templates',

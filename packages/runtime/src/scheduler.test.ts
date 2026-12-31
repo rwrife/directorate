@@ -116,6 +116,7 @@ async function setup(
     files?: Map<string, string>;
     failedWakeRetry?: { firstMs: number; maxMs: number };
     onRetry?: (agent: string, delayMs: number) => void;
+    halted?: () => string | null;
   } = {},
 ) {
   const files = withTools(options.files ?? miniTemplateFiles(), options.tools ?? ['message.send']);
@@ -152,6 +153,7 @@ async function setup(
     ...(options.automatic === false ? { automatic: false } : {}),
     ...(options.failedWakeRetry ? { failedWakeRetry: options.failedWakeRetry } : {}),
     ...(options.onRetry ? { onRetry: options.onRetry } : {}),
+    ...(options.halted ? { halted: options.halted } : {}),
   });
   running.push(scheduler);
   return { test, ids, provider, scheduler };
@@ -189,6 +191,21 @@ describe('the scheduler', () => {
     expect(reply).toMatchObject({ channel: dm.channel, body: 'On it.', hops: 1 });
     expect(provider.requests).toHaveLength(2);
     expect(scheduler.status()).toEqual({ running: [], queued: [], retrying: [] });
+  });
+
+  it('wakes nobody and records nothing while the office may not write', async () => {
+    const reason = 'This company needs Directorate protocol 3; upgrade this office';
+    const { test, ids, provider, scheduler } = await setup({ halted: () => reason });
+    await scheduler.start();
+    await boardPost(test, '@dev', 'Can you fix the login bug?');
+    await scheduler.idle();
+    const written = await test.store.count();
+
+    expect(await scheduler.wake(ids.dev)).toEqual({ status: 'skipped', reason });
+    expect(await scheduler.checkWork()).toEqual([]);
+    expect(await wokeFor(test, ids.dev)).toEqual([]);
+    expect(await test.store.count()).toBe(written);
+    expect(provider.requests).toHaveLength(0);
   });
 
   it('wakes the agents a message mentions, but not its author', async () => {

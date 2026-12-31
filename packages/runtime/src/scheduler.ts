@@ -121,6 +121,11 @@ export interface SchedulerOptions {
    * failure in a row up to the most. Default 30 seconds, up to 15 minutes (ADR-0028).
    */
   readonly failedWakeRetry?: { readonly firstMs: number; readonly maxMs: number };
+  /**
+   * Why this office may not write to the company now, as when it is below the company's protocol
+   * floor (ADR-0030); null when it may. Meanwhile no agent wakes and nothing due is recorded.
+   */
+  readonly halted?: (model: CompanyModel) => string | null;
   /** Called after every wake, for logging. */
   readonly onWake?: (agent: string, result: WakeResult) => void;
   /** Called when a failed wake is to be retried, for logging. */
@@ -160,6 +165,9 @@ interface Retry {
 }
 
 const DEFAULT_FAILED_WAKE_RETRY = { firstMs: 30_000, maxMs: 15 * 60_000 };
+
+/** Skips a wake while the office may not write; not a failure of scheduling. */
+class HaltedError extends Error {}
 
 export class Scheduler {
   readonly #options: SchedulerOptions;
@@ -219,6 +227,7 @@ export class Scheduler {
   async #recordDueWork(): Promise<SignedEvent[]> {
     if (this.#stopped) return [];
     const model = await this.#options.state();
+    if (this.#halted(model)) return [];
     const { office, clock } = this.#options;
     const now = clock.now();
     const heartbeatMs = this.#options.limits().heartbeatMinutes * 60_000;
@@ -243,6 +252,7 @@ export class Scheduler {
   /** Runs the approved actions due at this office, one at a time. */
   async #runApproved(): Promise<void> {
     const model = await this.#options.state();
+    if (this.#halted(model)) return;
     for (const id of approvalsToRun(model, this.#options.office)) {
       if (this.#stopped) return;
       await runApproval(
@@ -263,6 +273,7 @@ export class Scheduler {
   /** Records the budget thresholds crossed and not yet recorded. */
   async #recordCrossings(): Promise<void> {
     const model = await this.#options.state();
+    if (this.#halted(model)) return;
     const drafts = dueCrossings(model.governance.budget, this.#options.clock.now());
     if (drafts.length > 0) this.#reportCrossings(await this.#options.ledger.append(drafts));
   }
@@ -374,6 +385,7 @@ export class Scheduler {
 
   async #recoverInterrupted(): Promise<void> {
     const model = await this.#options.state();
+    if (this.#halted(model)) return;
     const drafts: EventDraft[] = [];
     for (const [agent, wake] of Object.entries(model.wakes.active)) {
       if (wake.office !== this.#options.office) continue;
@@ -516,7 +528,15 @@ export class Scheduler {
 
   #wakeable(model: CompanyModel, agent: string): boolean {
     const record = model.org.agents[agent];
-    return record?.status === 'active' && record.homeOffice === this.#options.office;
+    return (
+      record?.status === 'active' &&
+      record.homeOffice === this.#options.office &&
+      !this.#halted(model)
+    );
+  }
+
+  #halted(model: CompanyModel): boolean {
+    return (this.#options.halted?.(model) ?? null) !== null;
   }
 
   /**
@@ -637,7 +657,11 @@ export class Scheduler {
       // Checked again now that the wake is about to run: other wakes may have reserved or spent
       // what was left. A manual wake that joined this one makes it manual.
       const model = await this.#options.state();
-      const tokens = this.#budgetLimit(model, agent, pending.trigger, pending.waiters.length > 0);
+      const halted = this.#options.halted?.(model) ?? null;
+      const tokens =
+        halted === null
+          ? this.#budgetLimit(model, agent, pending.trigger, pending.waiters.length > 0)
+          : 0;
       if (tokens === null) {
         slot.running = null;
         if (!slot.queued) this.#slots.delete(agent);
@@ -645,6 +669,7 @@ export class Scheduler {
         this.#pump();
         return;
       }
+      if (halted !== null) throw new HaltedError(halted);
       slot.reserved = { scopes: budgetScopes(model, agent, pending.trigger), tokens };
       slot.abort = new AbortController();
       result = await runWake({
@@ -662,7 +687,7 @@ export class Scheduler {
         ...(this.#options.search ? { search: this.#options.search } : {}),
       });
     } catch (error) {
-      this.#options.onError?.(error);
+      if (!(error instanceof HaltedError)) this.#options.onError?.(error);
       result = {
         status: 'skipped',
         reason: error instanceof Error ? error.message : String(error),

@@ -49,6 +49,7 @@ import {
   type ProviderTestResult,
   type QuestionDetail,
   type QuestionSummary,
+  type RaiseFloorResponse,
   type RejectCandidatesRequest,
   type ReviewPageRequest,
   type RevisePageRequest,
@@ -251,6 +252,17 @@ export class DaemonClient {
         'POST',
         `/companies/${enc(slug)}/board/adopt`,
         { exclude },
+      )
+    ).data;
+  }
+
+  /** The Board raises the protocol every office of the company needs (ADR-0030). */
+  async raiseFloor(slug: string, floor: number): Promise<RaiseFloorResponse> {
+    return (
+      await this.#request<DataResponse<RaiseFloorResponse>>(
+        'POST',
+        `/companies/${enc(slug)}/board/floor`,
+        { floor },
       )
     ).data;
   }

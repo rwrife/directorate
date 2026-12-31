@@ -1,11 +1,19 @@
-import { EVENT_TYPES, needsBoardSignature, type SignedEvent } from '@directorate/shared';
+import {
+  EVENT_TYPES,
+  needsBoardSignature,
+  officeAdvertisedPayloadSchema,
+  type SignedEvent,
+} from '@directorate/shared';
 import { inCausalPast, newestInPast } from './causal.js';
 import { type CompanyState, companyProjection } from './company.js';
 import type { EventStore, OrderCursor } from './event-store.js';
 import { compareEventOrder, verifyBoardSignature } from './events.js';
 import type { Judge } from './projection.js';
 
-/** The entries that enroll and remove offices and Board keys: the trust facts of ADR-0030. */
+/**
+ * The entries that enroll and remove offices and Board keys, and raise the protocol floor: the
+ * trust facts of ADR-0030.
+ */
 const TRUST_FACTS: ReadonlySet<string> = new Set([
   EVENT_TYPES.companyCreated,
   EVENT_TYPES.officeEnrolled,
@@ -13,6 +21,7 @@ const TRUST_FACTS: ReadonlySet<string> = new Set([
   EVENT_TYPES.officeRetired,
   EVENT_TYPES.boardEnrolled,
   EVENT_TYPES.boardRevoked,
+  EVENT_TYPES.protocolRaised,
 ]);
 
 const NOT_SIGNED = 'Not signed by a Board key';
@@ -46,6 +55,30 @@ export interface BoardRange {
 
 const PAGE = 1000;
 
+/** A protocol floor the Board raised, and which of each office's entries it holds back. */
+interface FloorRange {
+  readonly id: string;
+  readonly floor: number;
+  /**
+   * Each office's first entry with the floor in its causal past, if it is one of the office's
+   * entries below the floor or comes before one; Infinity if none of those has it in its past.
+   */
+  readonly firsts: ReadonlyMap<string, number>;
+}
+
+/** A floor raise that pass 1 accepted. */
+interface Raised {
+  readonly event: SignedEvent;
+  readonly floor: number;
+}
+
+/** An office's advertisement of the protocol it speaks. */
+interface Advertised {
+  readonly id: string;
+  readonly seq: number;
+  readonly protocol: number;
+}
+
 /** The adoption of Board keys by a company made before them, and what it counts unsigned. */
 interface Adoption {
   readonly id: string;
@@ -59,8 +92,9 @@ interface Adoption {
  * order they arrived in.
  *
  * 1. Trust facts, in fold order. A fact is void if its author's enrollment is not in its causal
- *    past; otherwise the company projection judges it against the facts accepted before it. A
- *    removal that sorts later voids none of the facts before it.
+ *    past, or if it is below the protocol floor; otherwise the company projection judges it
+ *    against the facts accepted before it. A removal that sorts later voids none of the facts
+ *    before it.
  * 2. Every other entry, against the accepted facts wherever they sort. An office's entries count
  *    from its first one with its enrollment in its past through the last one its remover had seen
  *    (the removal's frontier is its causal past), however their timestamps sort.
@@ -71,6 +105,11 @@ interface Adoption {
  * In a company founded with a Board key, the Board's entries count only with a valid signature by
  * a Board key of their author, trusted at the entry in the same way: trust facts by the keys
  * accepted before them, every other entry by its office's range for the key.
+ *
+ * An entry is below the protocol floor if its causal past holds a floor raise above the protocol
+ * its author last advertised before it, in its own log. An office that had not heard of a raise
+ * loses nothing, and `office.advertised` is never below the floor, so an office can say it was
+ * upgraded.
  *
  * A company made before Board keys counts unsigned Board entries until its founding office adopts
  * Board keys, enrolling its own (`board.enrolled` with `adoption`). From then on, unsigned Board
@@ -89,6 +128,10 @@ export class TrustJudge implements Judge {
   #boards: ReadonlyMap<string, BoardRange> = new Map();
   #boardSince: string | null = null;
   #adoption: Adoption | null = null;
+  /** Floors accepted, highest first. */
+  #floors: readonly FloorRange[] = [];
+  /** Each office's advertisements, by sequence number. */
+  readonly #advertised = new Map<string, Advertised[]>();
   readonly #boardSigned = new Map<string, boolean>();
   readonly #inPast = new Map<string, boolean>();
   readonly #frontiers = new Map<string, number>();
@@ -137,12 +180,20 @@ export class TrustJudge implements Judge {
       [...this.#boards.values()].filter((b) => b.from === Infinity).map((b) => b.office),
     );
     const waiting = stored.some(
-      (event) => this.#ranges.get(event.office)?.from === Infinity || unplaced.has(event.office),
+      (event) =>
+        this.#ranges.get(event.office)?.from === Infinity ||
+        unplaced.has(event.office) ||
+        this.#belowUnplaced(event),
     );
     if (!factsChanged && !forksChanged && !waiting) return null;
     if (factsChanged) this.#ordered = [...this.#facts.values()].sort(compareEventOrder);
 
-    const before = { voids: this.#voids, ranges: this.#ranges, boards: this.#boards };
+    const before = {
+      voids: this.#voids,
+      ranges: this.#ranges,
+      boards: this.#boards,
+      floors: this.#floors,
+    };
     const boardSince = this.#boardSince;
     const adoption = this.#adoption?.id ?? null;
     await this.#decide();
@@ -159,8 +210,58 @@ export class TrustJudge implements Judge {
     if (event.officeSeq < range.from) return `Written by ${range.name} before it was enrolled`;
     if (event.officeSeq > range.through)
       return `Written by ${range.name} after it was ${range.removal}`;
+    const floor = this.#belowFloor(event);
+    if (floor !== null) return `Written by ${range.name} below the protocol floor of ${floor}`;
     if (this.#boardSince && needsBoardSignature(event)) return this.#boardVerdict(event);
     return null;
+  }
+
+  /** The highest floor in the entry's past above the protocol its author last advertised. */
+  #belowFloor(event: SignedEvent): number | null {
+    if (this.#floors.length === 0 || event.type === EVENT_TYPES.officeAdvertised) return null;
+    const protocol = this.#protocolOf(event.office, event.officeSeq);
+    for (const floor of this.#floors) {
+      if (floor.floor <= protocol) return null;
+      if (event.officeSeq >= (floor.firsts.get(event.office) ?? Infinity)) return floor.floor;
+    }
+    return null;
+  }
+
+  /**
+   * Whether an entry that may count is below a floor not yet found in the past of any of its
+   * office's entries, so the floor's reach must be looked for again.
+   */
+  #belowUnplaced(event: SignedEvent): boolean {
+    if (this.#floors.length === 0 || event.type === EVENT_TYPES.officeAdvertised) return false;
+    const range = this.#ranges.get(event.office);
+    if (!range || range.through !== Infinity || event.officeSeq >= range.forkedAt) return false;
+    const protocol = this.#protocolOf(event.office, event.officeSeq);
+    return this.#floors.some(
+      (floor) => floor.floor > protocol && floor.firsts.get(event.office) === Infinity,
+    );
+  }
+
+  /** The protocol an office last advertised before its entry at `seq`; 0 if it had not. */
+  #protocolOf(office: string, seq: number): number {
+    let protocol = 0;
+    for (const ad of this.#advertised.get(office) ?? []) {
+      if (ad.seq >= seq) break;
+      protocol = ad.protocol;
+    }
+    return protocol;
+  }
+
+  /** The highest of an office's sequence numbers up to `head` at which it is below `floor`; 0 if none. */
+  #belowThrough(office: string, floor: number, head: number): number {
+    const advertised = this.#advertised.get(office) ?? [];
+    let upper = head;
+    for (let i = advertised.length - 1; i >= -1; i--) {
+      const ad = advertised[i];
+      const after = ad?.seq ?? 0;
+      if (upper > after && (ad?.protocol ?? 0) < floor) return upper;
+      upper = Math.min(upper, after);
+    }
+    return 0;
   }
 
   #boardVerdict(event: SignedEvent): string | null {
@@ -231,9 +332,32 @@ export class TrustJudge implements Judge {
   }
 
   #learn(event: SignedEvent): boolean {
+    if (event.type === EVENT_TYPES.officeAdvertised) this.#learnAdvertisement(event);
     if (!isTrustFact(event) || this.#facts.has(event.id)) return false;
     this.#facts.set(event.id, event);
     return true;
+  }
+
+  /** Records the protocol an office advertised, as the company projection would apply it. */
+  #learnAdvertisement(event: SignedEvent): void {
+    const parsed = officeAdvertisedPayloadSchema.safeParse(event.payload);
+    if (!parsed.success || parsed.data.office !== event.office || event.actor !== 'system') return;
+    const advertised = this.#advertised.get(event.office) ?? [];
+    if (advertised.some((ad) => ad.id === event.id)) return;
+    advertised.push({ id: event.id, seq: event.officeSeq, protocol: parsed.data.protocol });
+    advertised.sort((a, b) => a.seq - b.seq);
+    this.#advertised.set(event.office, advertised);
+  }
+
+  /** The highest floor accepted before a trust fact, in its past and above its author's protocol. */
+  async #factBelow(fact: SignedEvent, floors: readonly Raised[]): Promise<number | null> {
+    const protocol = this.#protocolOf(fact.office, fact.officeSeq);
+    let highest: number | null = null;
+    for (const raised of floors) {
+      if (raised.floor <= protocol || (highest !== null && raised.floor <= highest)) continue;
+      if (await this.#past(raised.event, fact)) highest = raised.floor;
+    }
+    return highest;
   }
 
   async #decide(): Promise<void> {
@@ -249,7 +373,7 @@ export class TrustJudge implements Judge {
         break;
       }
     }
-    const { state, voids } = decided ?? (await this.#fold(null));
+    const { state, voids, floors: raised } = decided ?? (await this.#fold(null));
 
     const ranges = new Map<string, OfficeRange>();
     for (const office of Object.values(state.offices)) {
@@ -276,9 +400,20 @@ export class TrustJudge implements Judge {
         through: removal ? await this.#frontier(removal, board.office, enrollment) : Infinity,
       });
     }
+    const heads = await this.#store.frontier();
+    const floors: FloorRange[] = [];
+    for (const { event, floor } of raised) {
+      const firsts = new Map<string, number>();
+      for (const office of ranges.keys()) {
+        const below = this.#belowThrough(office, floor, heads.get(office)?.officeSeq ?? 0);
+        firsts.set(office, below === 0 ? Infinity : await this.#first(office, event, below));
+      }
+      floors.push({ id: event.id, floor, firsts });
+    }
     this.#voids = voids;
     this.#ranges = ranges;
     this.#boards = boards;
+    this.#floors = floors.sort((a, b) => b.floor - a.floor);
     this.#boardSince = state.company?.boardSince ?? null;
     this.#adoption =
       adoption === null
@@ -297,6 +432,7 @@ export class TrustJudge implements Judge {
     let state: CompanyState = companyProjection.initial();
     const voids = new Map<string, string>();
     const tried = adoption ? { adoption, excluded: excludedBy(adoption) } : null;
+    const floors: Raised[] = [];
     for (const fact of this.#ordered) {
       const author = state.offices[fact.office];
       if (fact.officeSeq >= (this.#forkedAt.get(fact.office) ?? Infinity)) {
@@ -308,14 +444,23 @@ export class TrustJudge implements Judge {
         voids.set(fact.id, `Written by ${author.name} before it was enrolled`);
         continue;
       }
+      const below = author ? await this.#factBelow(fact, floors) : null;
+      if (author && below !== null) {
+        voids.set(fact.id, `Written by ${author.name} below the protocol floor of ${below}`);
+        continue;
+      }
       const unsigned = await this.#factVerdict(state, fact, tried);
       if (unsigned) {
         voids.set(fact.id, unsigned);
         continue;
       }
-      state = companyProjection.apply(state, fact);
+      const next = companyProjection.apply(state, fact);
+      if (fact.type === EVENT_TYPES.protocolRaised && next.rejected === state.rejected) {
+        floors.push({ event: fact, floor: (fact.payload as { floor: number }).floor });
+      }
+      state = next;
     }
-    return { state, voids };
+    return { state, voids, floors };
   }
 
   /** Each office's newest entry in `from`'s causal past, `from` included, in one walk. */
@@ -342,13 +487,16 @@ export class TrustJudge implements Judge {
     return through;
   }
 
-  /** The first sequence number of `office` with `enrollment` in its past, or Infinity. */
-  async #first(office: string, enrollment: SignedEvent): Promise<number> {
+  /**
+   * The first sequence number of `office` with `enrollment` in its past, or Infinity; with `upTo`,
+   * Infinity unless its entry at `upTo` has it.
+   */
+  async #first(office: string, enrollment: SignedEvent, upTo?: number): Promise<number> {
     const key = `${enrollment.id}:${office}`;
     const known = this.#firsts.get(key);
     if (known !== undefined) return known;
     if (enrollment.office === office) return enrollment.officeSeq;
-    const head = (await this.#store.frontier()).get(office)?.officeSeq ?? 0;
+    const head = upTo ?? (await this.#store.frontier()).get(office)?.officeSeq ?? 0;
     const has = async (seq: number): Promise<boolean> => {
       const [entry] = await this.#store.readOffice(office, seq - 1, 1);
       return entry !== undefined && (await this.#past(enrollment, entry));
@@ -389,6 +537,7 @@ export class TrustJudge implements Judge {
       voids: ReadonlyMap<string, string>;
       ranges: ReadonlyMap<string, OfficeRange>;
       boards: ReadonlyMap<string, BoardRange>;
+      floors: readonly FloorRange[];
     },
     boardSince: string | null,
   ): Promise<OrderCursor | null> {
@@ -411,6 +560,13 @@ export class TrustJudge implements Judge {
     }
     if (boardSince !== this.#boardSince) {
       for (const id of [boardSince, this.#boardSince]) if (id) consider(this.#facts.get(id));
+    }
+    const [was, is] = [floorReach(before.floors), floorReach(this.#floors)];
+    for (const key of new Set([...was.keys(), ...is.keys()])) {
+      const [a, b] = [was.get(key), is.get(key)];
+      const office = (a ?? b)?.office;
+      if (a?.seq === b?.seq || !office) continue;
+      consider(await this.#earliestAt(office, Math.min(a?.seq ?? Infinity, b?.seq ?? Infinity)));
     }
     return earliest;
   }
@@ -440,6 +596,19 @@ type Range = Pick<OfficeRange, 'from' | 'through'> & Partial<OfficeRange>;
 interface Folded {
   readonly state: CompanyState;
   readonly voids: Map<string, string>;
+  /** The floor raises accepted, in fold order. */
+  readonly floors: readonly Raised[];
+}
+
+/** Where each floor's reach starts in each office, by floor and office. */
+function floorReach(floors: readonly FloorRange[]): Map<string, { office: string; seq: number }> {
+  const reach = new Map<string, { office: string; seq: number }>();
+  for (const floor of floors) {
+    for (const [office, seq] of floor.firsts) {
+      if (seq !== Infinity) reach.set(`${floor.id}:${office}`, { office, seq });
+    }
+  }
+  return reach;
 }
 
 /** Whether a trust fact adopts Board keys in a company made before them. */

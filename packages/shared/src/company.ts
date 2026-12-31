@@ -18,6 +18,7 @@ export const EVENT_TYPES = {
   officeAdvertised: 'office.advertised',
   boardEnrolled: 'board.enrolled',
   boardRevoked: 'board.revoked',
+  protocolRaised: 'protocol.raised',
   departmentConfigLoaded: 'department.config_loaded',
   agentHired: 'agent.hired',
   agentPaused: 'agent.paused',
@@ -66,7 +67,7 @@ export const EVENT_TYPES = {
 
 /**
  * Event types only the Board records, whatever actor they name (ADR-0030): trust facts, the
- * company's settings and files, and its departments. Directorate's own writes of company files
+ * protocol floor, the company's settings and files, and its departments. Directorate's own writes of company files
  * record hand edits, so they are the Board's too.
  */
 export const BOARD_EVENT_TYPES: ReadonlySet<string> = new Set([
@@ -77,6 +78,7 @@ export const BOARD_EVENT_TYPES: ReadonlySet<string> = new Set([
   EVENT_TYPES.officeRetired,
   EVENT_TYPES.boardEnrolled,
   EVENT_TYPES.boardRevoked,
+  EVENT_TYPES.protocolRaised,
   EVENT_TYPES.departmentConfigLoaded,
   EVENT_TYPES.fileWritten,
   EVENT_TYPES.fileRemoved,
@@ -171,6 +173,15 @@ export const officeAdvertisedPayloadSchema = z.strictObject({
   boardKey: publicKey.optional(),
 });
 export type OfficeAdvertisedPayload = z.infer<typeof officeAdvertisedPayloadSchema>;
+
+/**
+ * The lowest protocol the company's offices need (ADR-0030). An entry is void if a floor in its
+ * causal past is above the protocol its author last advertised there.
+ */
+export const protocolRaisedPayloadSchema = z.strictObject({
+  floor: z.number().int().positive(),
+});
+export type ProtocolRaisedPayload = z.infer<typeof protocolRaisedPayloadSchema>;
 
 export type PayloadResult<T> = { ok: true; value: T } | { ok: false; reason: string };
 

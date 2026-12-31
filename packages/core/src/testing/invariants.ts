@@ -1,4 +1,4 @@
-import { needsBoardSignature, type SignedEvent } from '@directorate/shared';
+import { EVENT_TYPES, needsBoardSignature, type SignedEvent } from '@directorate/shared';
 import { inCausalPast, newestInPast } from '../causal.js';
 import { compareEventOrder, verifyBoardSignature, verifyEventSignature } from '../events.js';
 import { isTrustFact } from '../trust.js';
@@ -18,6 +18,8 @@ import type { SimulatedNetwork } from './network.js';
  *    a Board key the company enrolled for their office, and never beyond the frontier of that
  *    key's removal; trust facts never after it in fold order. In a company that adopted Board keys
  *    an unsigned one may, if it is in the adoption's causal past and not excluded (ADR-0030).
+ * 9. No entry takes effect with a floor raise in its causal past above the protocol its author
+ *    last advertised before it; `office.advertised` is exempt (ADR-0030).
  *
  * The others join as the features they guard land (ADR-0029, ADR-0030).
  */
@@ -61,6 +63,34 @@ export async function meshViolations(network: SimulatedNetwork): Promise<string[
         if (event.office !== record.id || rejected.has(event.id) || isTrustFact(event)) continue;
         if (event.officeSeq > frontier) {
           violations.push(`${where(event)} took effect after its office was revoked`);
+        }
+      }
+    }
+
+    const floors = events.filter(
+      (e) => e.type === EVENT_TYPES.protocolRaised && !rejected.has(e.id),
+    );
+    for (const event of floors.length > 0 ? events : []) {
+      if (rejected.has(event.id) || event.type === EVENT_TYPES.officeAdvertised) continue;
+      let protocol = 0;
+      for (const ad of events) {
+        const payload = ad.payload as { office?: unknown; protocol?: unknown } | null;
+        if (
+          ad.type === EVENT_TYPES.officeAdvertised &&
+          ad.office === event.office &&
+          ad.officeSeq < event.officeSeq &&
+          payload?.office === ad.office &&
+          typeof payload.protocol === 'number'
+        ) {
+          protocol = payload.protocol;
+        }
+      }
+      for (const raised of floors) {
+        const floor = (raised.payload as { floor: number }).floor;
+        if (raised.id === event.id || floor <= protocol) continue;
+        if (await inCausalPast(office.store, raised, event)) {
+          violations.push(`${where(event)} took effect below the protocol floor of ${floor}`);
+          break;
         }
       }
     }

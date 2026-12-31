@@ -21,6 +21,7 @@ import {
   EVENT_TYPES,
   EVENTS_PAGE_MAX,
   type EventsPage,
+  MESH_PROTOCOL,
   type SignedEvent,
 } from '@directorate/shared';
 import { SqliteEventStore } from '@directorate/storage-sqlite';
@@ -134,6 +135,14 @@ async function laptop(daemon: RunningDaemon) {
       });
     },
   };
+  await office.sync();
+  // Like a joining office, it says what it speaks before it writes anything else (ADR-0030).
+  await ledger.append({
+    type: EVENT_TYPES.officeAdvertised,
+    actor: 'system',
+    subject: keys.officeId,
+    payload: { office: keys.officeId, addresses: [], protocol: MESH_PROTOCOL },
+  });
   await office.sync();
   return office;
 }
