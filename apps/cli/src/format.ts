@@ -76,6 +76,14 @@ export function companyCard(company: CompanyDetail): string {
       ...(company.approvalsWaiting > 0
         ? ([['approvals', `${company.approvalsWaiting} waiting for you`]] as const)
         : []),
+      ...(company.definitionProblem
+        ? ([
+            ['files', `invalid, running on the last valid ones: ${company.definitionProblem}`],
+          ] as const)
+        : []),
+      ...(company.fileConflicts > 0
+        ? ([['conflicts', `${company.fileConflicts} file changes`]] as const)
+        : []),
     ]),
     '',
     'Departments',

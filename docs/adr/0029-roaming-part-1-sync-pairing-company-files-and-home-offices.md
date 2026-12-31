@@ -127,10 +127,11 @@ Every value outside the wiki therefore has one source of truth across the mesh.
 **Recording and applying**
 
 - **Serialized per company.** The daemon scans, ingests and writes a company's files one at a time.
-- **A persisted baseline.** It keeps, in its state database, the hash of what it last wrote or recorded for each path. A scan compares the disk with that baseline, not with the projection, so a crash between ingesting and writing never turns stale files into new edits. This is how the wiki mirror already tells its own writes from edits.
+- **A persisted baseline.** It keeps, in its state folder (`.directorate/file-exports.json`), the hash of what it last wrote or recorded for each path, and the ledger content that corresponds to, which is the base of its next change there. A scan compares the disk with that baseline, not with the projection, so a crash between ingesting and writing never turns stale files into new edits. This is how the wiki mirror already tells its own writes from edits.
 - **When it scans.** The daemon records a file event after each of its own commits, when it opens a company, and before each sync. An edit made by hand on any office therefore reaches the others within one sync. A company created before this change records every covered file as new the first time it opens.
 - **Applying changes from other offices.** The daemon first records any unrecorded local edit, so that edit is merged rather than overwritten. It then writes the projected files, commits them to its own git repository with the event in a trailer, updates the baseline and reloads the company definition. Git stays each office's local history of its files. Commit ids differ between offices, and nothing depends on them.
-- **Invalid definitions.** If the merged files do not load, for example because the YAML is invalid or a field is out of range, the company keeps running on its last valid definition. The error is shown in `office list` and the company's status until a change fixes it.
+- **Invalid definitions.** If the merged files do not load, for example because the YAML is invalid or a field is out of range, the company keeps running on its last valid definition, which is kept in the state folder so it survives a restart. The error is shown in `office list` and the company's status until a change fixes it.
+- **Lost changes stay at hand.** When this office's change loses a conflict, its text is also saved to `.directorate/file-conflicts/`.
 
 ### Home offices
 

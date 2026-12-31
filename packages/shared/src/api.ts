@@ -210,6 +210,10 @@ export interface CompanyDetail extends CompanySummary {
   repo: { path: string; head: string | null };
   /** Pending approvals whose next reviewer is the Board (ADR-0027). */
   approvalsWaiting: number;
+  /** Why the company's files do not load, while they do not; it runs on its last valid definition. */
+  definitionProblem: string | null;
+  /** Changes to company files that lost to another change and are not settled yet (ADR-0029). */
+  fileConflicts: number;
 }
 
 export interface AgentSummary {
