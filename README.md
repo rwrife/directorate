@@ -5,7 +5,7 @@
 ![Status: early development](https://img.shields.io/badge/status-early%20development-orange)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 
-**Status: early development.** Phases 1 and 2 are done: a local daemon and CLI create a company from the starter template, record its org and history in a signed, per-office ledger, and **agents wake to answer direct messages and mentions**, using the offline demo model or any OpenAI-compatible server you configure, local ones included. Next is Phase 3, the work engine: goals, tasks and review gates. Most of this README describes what Directorate *will* be; [Try it](#try-it) shows what works today, and the [roadmap](docs/ROADMAP.md) shows what comes next.
+**Status: early development.** Phases 1 to 3 are done: a local daemon and CLI create a company from the starter template and record its org and history in a signed, per-office ledger. **Agents wake to answer messages and to do the work**: the CEO plans the goals you set, department heads assign tasks, and work passes review gates and director audits, escalating when it stalls. Agents run on the offline demo model or any OpenAI-compatible server you configure, local ones included. Next is Phase 4, knowledge: the shared wiki and agents asking each other questions. Most of this README describes what Directorate *will* be; [Try it](#try-it) shows what works today, and the [roadmap](docs/ROADMAP.md) shows what comes next.
 
 ## What is Directorate?
 

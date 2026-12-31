@@ -1,6 +1,6 @@
 # Roadmap
 
-Directorate is in **early development**: the design is written down, Phase 1 (the walking skeleton) is built, and so is Phase 2: agents wake for direct messages and mentions and answer them, on the offline demo model or any OpenAI-compatible server. This roadmap is a plan, not a promise; phases may be reordered as the design firms up.
+Directorate is in **early development**: the design is written down, Phase 1 (the walking skeleton) is built, Phase 2 has agents waking to answer direct messages and mentions on the offline demo model or any OpenAI-compatible server, and Phase 3 puts them to work: the CEO plans the goals the Board sets, heads assign tasks, and work passes review gates and director audits, escalating when it stalls. This roadmap is a plan, not a promise; phases may be reordered as the design firms up.
 
 ## Phases
 
@@ -38,24 +38,30 @@ Design: [ADR-0023](adr/0023-native-agent-loop-org-records-and-messaging.md) and 
 
 Deferred from Phase 2 to the phase that needs them:
 
-- Threads attached to work items, and every tool beyond `message.send`: Phase 3 onward, with the work they serve.
+- Every tool beyond `message.send`: Phase 3 onward, with the work they serve. The work tools came in Phase 3 (#73, #74).
+- Threads attached to work items: deferred again in Phase 3, see below.
 - Checking the budget before a wake (today only per-wake limits apply): Phase 5, with budgets.
 - Hiring, pausing and firing agents after founding (today the template's org is recorded once): Phase 5, with the hiring flow.
 - Fenced wake leases across offices: Phase 7. Today each office wakes only the agents homed on it.
 - API keys in the OS keychain (today environment variables): Phase 7, with key management.
 
-### Phase 3: Work engine (in progress)
+### Phase 3: Work engine ✅
 
-Design: [ADR-0025](adr/0025-work-engine-goals-tasks-review-gates-and-stalls.md). Pull requests, in order:
+Design: [ADR-0025](adr/0025-work-engine-goals-tasks-review-gates-and-stalls.md) (#69). Work lives in the ledger: the Board sets goals, the CEO plans them into initiatives for department heads, heads assign tasks, tasks pass their review gates, directors audit, stalls and thrash escalate, and the Board signs off. On the demo model a goal runs end to end offline.
 
-1. ✅ Work records: goals, initiatives and tasks in the ledger, with their state machines, review rounds, audits and permissions, in the company model.
-2. ✅ The Board's view: set goals, read the work tree and tasks, sign off goals and cancel items, in the API and CLI.
-3. ✅ Planning and doing, in two pull requests: first work notices, work triggers and a **Your work** section in the agent's context; then the `goal.plan`, `task.assign` (with gate resolution from department files) and `task.update` tools, a blocker escalating to the task's creator.
-4. ✅ Reviews and audits: the `review.request`, `review.submit` and `work.audit` tools, and the template's tool lists to match.
-5. ✅ Heartbeats, stall detection and escalation, and the thrash escalation: recorded by the assignee's home office, which watches its agents' tasks (`runtime.heartbeat_minutes`, default 60).
-6. ✅ An offline simulation in CI: the `software-studio` company completes a goal end to end on the demo model, which now takes each step of the work with labelled placeholder results.
+1. Work records: goals, initiatives and tasks in the ledger, with their state machines, review rounds, audits and permissions, in the company model. ✅ (#70)
+2. The Board's view: set goals, read the work tree and tasks, sign off goals and cancel items, in the API and CLI. ✅ (#71)
+3. Planning and doing, in two pull requests: first work notices, work triggers and a **Your work** section in the agent's context; then the `goal.plan`, `task.assign` (with gate resolution from department files) and `task.update` tools, a blocker escalating to the task's creator. ✅ (#72, #73)
+4. Reviews and audits: the `review.request`, `review.submit` and `work.audit` tools, and the template's tool lists to match. ✅ (#74)
+5. Heartbeats, stall detection and escalation, and the thrash escalation: recorded by the assignee's home office, which watches its agents' tasks (`runtime.heartbeat_minutes`, default 60). ✅ (#75)
+6. An offline simulation in CI: the `software-studio` company completes a goal end to end on the demo model, which takes each step of the work with labelled placeholder results. ✅ (#76)
 
-Text results stand in for deliverables until workspaces exist.
+Deferred from Phase 3 to the phase that needs them:
+
+- Workspaces and real deliverables: a task's result is text (at most 20,000 characters) until they exist. They need their own design first ([next design step 6](#next-design-steps), [open question 15](#open-design-questions)).
+- Threads attached to work items: notes, findings and audit notes are recorded on the item itself, and agents discuss work in channels and direct messages. Not yet scheduled.
+- Business hours and pacing for heartbeats ([open question 19](#open-design-questions)): heartbeats count wall-clock time.
+- Checking the budget before a wake, and hiring after founding: still Phase 5.
 
 ### Phase 4: Knowledge
 
@@ -76,7 +82,7 @@ Text results stand in for deliverables until workspaces exist.
 
 **Definition of done for v0.1:**
 
-- A scripted simulation of the `software-studio` company completes a goal offline in CI.
+- A scripted simulation of the `software-studio` company completes a goal offline in CI. ✅ (#76, on the demo model)
 - The same scenario runs against one real provider.
 - Budgets pause work at 100%, approvals gate the listed actions, stalled tasks escalate.
 - Agents measurably reuse wiki knowledge instead of re-asking.
@@ -127,7 +133,7 @@ These are open on purpose. Raise answers or alternatives in issues and discussio
 **Runtime and agents**
 
 1. Which **real LLM provider** ships first in v0.1? *An OpenAI-compatible adapter, which also covers local servers ([ADR-0024](adr/0024-openai-compatible-provider-and-install-config.md)); shipped in #67.*
-2. What does an agent see on a wake, and how do we budget its context across standards, tasks, inbox and retrieved memory? *First cut in [ADR-0023](adr/0023-native-agent-loop-org-records-and-messaging.md); tasks and retrieved memory join it in Phases 3 and 4.*
+2. What does an agent see on a wake, and how do we budget its context across standards, tasks, inbox and retrieved memory? *First cut in [ADR-0023](adr/0023-native-agent-loop-org-records-and-messaging.md); work joined it in Phase 3 ([ADR-0025](adr/0025-work-engine-goals-tasks-review-gates-and-stalls.md)), and retrieved memory joins it in Phase 4.*
 3. How are **runaway loops and thrash** (work bouncing between agents) detected beyond turn and token caps? *Messages carry a hop count and agents have a wake rate limit ([ADR-0023](adr/0023-native-agent-loop-org-records-and-messaging.md), built in #66); a task that keeps failing review escalates after three rounds ([ADR-0025](adr/0025-work-engine-goals-tasks-review-gates-and-stalls.md)).*
 4. How do **external workers** receive scoped workspaces and report structured results?
 5. What is the **sandbox** per OS (Docker vs. OS-level)? What is the Windows story?
