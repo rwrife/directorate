@@ -1,4 +1,11 @@
-import type { CompanyDetail, CompanySummary, EventRecord } from '@directorate/shared';
+import type {
+  AgentDetail,
+  AgentSummary,
+  CompanyDetail,
+  CompanySummary,
+  EventRecord,
+  OrgProblemInfo,
+} from '@directorate/shared';
 
 /** Left-aligned columns separated by two spaces, with an upper-case header row. */
 export function table(headers: readonly string[], rows: readonly (readonly string[])[]): string {
@@ -62,22 +69,58 @@ export function companyCard(company: CompanyDetail): string {
     ),
     '',
     'Agents',
-    indent(
-      table(
-        ['handle', 'name', 'tier', 'department', 'reports to', 'model'],
-        company.agents.map((a) => [
-          a.handle,
-          a.name,
-          String(a.tier),
-          a.department ?? '-',
-          a.reportsTo,
-          a.model,
-        ]),
-      ),
-    ),
+    indent(agentRows(company.agents)),
   ];
+  if (company.orgProblems.length > 0) lines.push('', orgProblems(company.orgProblems));
   return lines.join('\n');
 }
+
+export function agentRows(agents: readonly AgentSummary[]): string {
+  return table(
+    ['handle', 'name', 'tier', 'department', 'reports to', 'status', 'model'],
+    agents.map((a) => [
+      a.handle,
+      a.name,
+      String(a.tier),
+      a.department ?? '-',
+      a.reportsTo,
+      a.status,
+      a.model,
+    ]),
+  );
+}
+
+export function orgProblems(problems: readonly OrgProblemInfo[]): string {
+  return ['Problems', ...problems.map((p) => `  ${p.message}`)].join('\n');
+}
+
+export function agentCard(agent: AgentDetail): string {
+  const lines = [
+    `${agent.name} (@${agent.handle})`,
+    fields([
+      ['id', agent.id],
+      ['role', agent.role],
+      ['tier', `${agent.tier} (${TIERS[agent.tier]})`],
+      ['department', agent.department ?? '-'],
+      ['reports to', agent.reportsTo],
+      ['status', agent.status],
+      ['home office', agent.homeOffice],
+      ['model', agent.model],
+      ['tools', agent.tools.length > 0 ? agent.tools.join(', ') : '(none)'],
+      ['skills', agent.skills.length > 0 ? agent.skills.join(', ') : '(none)'],
+      ['file', agent.definitionPath ?? '(missing)'],
+      [
+        'hired',
+        `${agent.source === 'template' ? 'from the template' : 'by the Board'} (${agent.hiredBy.slice(0, 12)})`,
+      ],
+    ]),
+  ];
+  const persona = agent.persona.trim();
+  if (persona) lines.push('', indent(persona));
+  return lines.join('\n');
+}
+
+const TIERS = { 1: 'director', 2: 'department head', 3: 'individual contributor' } as const;
 
 const PAYLOAD_PREVIEW = 100;
 
@@ -88,7 +131,7 @@ export function eventLine(record: EventRecord): string {
   return [
     String(record.seq).padStart(5),
     new Date(event.ts).toISOString(),
-    event.type.padEnd(18),
+    event.type.padEnd(24),
     event.actor.padEnd(6),
     payload,
   ].join('  ');

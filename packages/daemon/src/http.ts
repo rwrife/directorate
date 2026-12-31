@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
+  type AgentsPage,
   API_PREFIX,
   type ApiErrorBody,
   createCompanyRequestSchema,
@@ -12,7 +13,15 @@ import {
   type ShutdownResponse,
   updateCompanyRequestSchema,
 } from '@directorate/shared';
-import { type CompanyService, describe, summarize } from './companies.js';
+import {
+  agentDetail,
+  agentSummary,
+  type CompanyService,
+  describe,
+  findAgent,
+  orgIndex,
+  summarize,
+} from './companies.js';
 import { ApiError } from './errors.js';
 import type { Logger } from './logger.js';
 import { type Office, officeInfo } from './office.js';
@@ -124,6 +133,25 @@ export function createApiHandler(
           input.autonomy,
         );
         return ok({ data: describe(company), events });
+      },
+    }),
+    route('/companies/:slug/agents', {
+      GET: async ({ params }) => {
+        const company = companies.require(params.slug as string);
+        await company.runner.idle();
+        const index = orgIndex(company);
+        const page: AgentsPage = {
+          data: index.agents.map(agentSummary),
+          problems: [...index.problems],
+        };
+        return ok(page);
+      },
+    }),
+    route('/companies/:slug/agents/:ref', {
+      GET: async ({ params }) => {
+        const company = companies.require(params.slug as string);
+        await company.runner.idle();
+        return ok({ data: agentDetail(findAgent(company, params.ref as string)) });
       },
     }),
     route('/companies/:slug/events', {

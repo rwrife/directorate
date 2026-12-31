@@ -3,7 +3,10 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { foundCompany, instantiateTemplate, systemClock } from '@directorate/core';
 import type {
+  AgentDetail,
+  AgentsPage,
   ApiErrorBody,
   CompanyDetail,
   CompanySummary,
@@ -12,8 +15,10 @@ import type {
   MutationResponse,
   StreamMessage,
 } from '@directorate/shared';
+import { SqliteEventStore } from '@directorate/storage-sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
+import { writeCompanyRepo } from './companies.js';
 import {
   DaemonAlreadyRunningError,
   type RunningDaemon,
@@ -22,10 +27,13 @@ import {
 } from './daemon.js';
 import { silentLogger } from './logger.js';
 import { loadOrCreateOffice } from './office.js';
-import { homePaths } from './paths.js';
+import { companyPaths, homePaths } from './paths.js';
+import { DEFAULT_TEMPLATES_DIR, readTree } from './templates.js';
 
 let home: string;
 const daemons: RunningDaemon[] = [];
+/** Entries a new software-studio company starts with: genesis, 6 departments and 12 hires. */
+const FOUNDING_EVENTS = 19;
 
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), 'directorate-daemon-'));
@@ -212,7 +220,7 @@ describe('daemon lifecycle', () => {
       expect.objectContaining({
         slug: 'acme-studio',
         autonomy: 'autonomous',
-        events: 2,
+        events: FOUNDING_EVENTS + 1,
         offices: 1,
       }),
     ]);
@@ -293,18 +301,34 @@ describe('HTTP API', () => {
       template: 'software-studio',
       autonomy: 'balanced',
       offices: 1,
-      events: 1,
+      events: FOUNDING_EVENTS,
       foundingOffice: daemon.office.keys.officeId,
       rejected: 0,
+      orgProblems: [],
     });
     expect(company.id).toMatch(/^cmp_/);
     expect(company.departments).toHaveLength(6);
     expect(company.agents).toHaveLength(12);
     expect(company.agents.every((a) => a.id.startsWith('agt_'))).toBe(true);
+    expect(
+      company.agents.every(
+        (a) => a.status === 'active' && a.homeOffice === daemon.office.keys.officeId,
+      ),
+    ).toBe(true);
+    // Directors first, then department heads, then everyone else.
+    expect(company.agents.map((a) => a.tier)).toEqual(
+      [...company.agents.map((a) => a.tier)].sort(),
+    );
     expect(company.officeList).toEqual([
       { id: daemon.office.keys.officeId, name: 'Test Office', status: 'enrolled' },
     ]);
-    expect(created.body.events.map((e) => e.type)).toEqual(['company.created']);
+    expect(created.body.events.map((e) => e.type)).toEqual([
+      'company.created',
+      ...Array(6).fill('department.config_loaded'),
+      ...Array(12).fill('agent.hired'),
+    ]);
+    const genesis = created.body.events[0]?.id;
+    expect(created.body.events.slice(1).every((e) => e.causationId === genesis)).toBe(true);
 
     const dir = join(homePaths(home).companiesDir, 'acme-studio');
     const yaml = await readFile(join(dir, 'company.yaml'), 'utf8');
@@ -413,14 +437,122 @@ describe('HTTP API', () => {
       daemon,
       `/v1/companies/acme/events?after=${first.body.next}`,
     );
-    expect(rest.body.data.map((r) => r.seq)).toEqual([4]);
+    const total = FOUNDING_EVENTS + 3;
+    expect(rest.body.data.map((r) => r.seq)).toEqual(
+      Array.from({ length: total - 3 }, (_, i) => i + 4),
+    );
+    expect(rest.body.data.at(-1)?.event.type).toBe('autonomy.changed');
     const empty = await api<EventsPage>(
       daemon,
       `/v1/companies/acme/events?after=${rest.body.next}`,
     );
-    expect(empty.body).toEqual({ data: [], next: 4 });
+    expect(empty.body).toEqual({ data: [], next: total });
     expect((await api(daemon, '/v1/companies/acme/events?limit=0')).status).toBe(400);
     expect((await api(daemon, '/v1/companies/acme/events?after=-1')).status).toBe(400);
+  });
+});
+
+describe('org', () => {
+  it('lists the hired agents and shows one by handle or id', async () => {
+    const daemon = await start();
+    await createCompany(daemon, { name: 'Acme' });
+    const list = await api<AgentsPage>(daemon, '/v1/companies/acme/agents');
+    expect(list.status).toBe(200);
+    expect(list.body.problems).toEqual([]);
+    expect(list.body.data).toHaveLength(12);
+    const ceo = list.body.data.find((a) => a.handle === 'ceo');
+    expect(ceo).toMatchObject({
+      tier: 1,
+      department: null,
+      reportsTo: 'board',
+      status: 'active',
+      homeOffice: daemon.office.keys.officeId,
+    });
+
+    const byHandle = await api<DataResponse<AgentDetail>>(daemon, '/v1/companies/acme/agents/ceo');
+    expect(byHandle.body.data).toMatchObject({
+      ...ceo,
+      source: 'template',
+      definitionPath: 'agents/ceo.md',
+    });
+    expect(byHandle.body.data.tools).toContain('org.propose_hire');
+    expect(byHandle.body.data.persona.length).toBeGreaterThan(0);
+    expect(byHandle.body.data.hiredBy).toMatch(/^[0-9a-f]{64}$/);
+    const byId = await api<DataResponse<AgentDetail>>(
+      daemon,
+      `/v1/companies/acme/agents/${ceo?.id}`,
+    );
+    expect(byId.body.data).toEqual(byHandle.body.data);
+    const byMention = await api<DataResponse<AgentDetail>>(
+      daemon,
+      '/v1/companies/acme/agents/%40ceo',
+    );
+    expect(byMention.body.data.id).toBe(ceo?.id);
+
+    const missing = await api<ApiErrorBody>(daemon, '/v1/companies/acme/agents/nobody');
+    expect(missing.status).toBe(404);
+    expect(missing.body.error.code).toBe('not_found');
+    expect((await api(daemon, '/v1/companies/nope/agents')).status).toBe(404);
+  });
+
+  it('reports agent files that disagree with the ledger', async () => {
+    const first = await start();
+    await createCompany(first, { name: 'Acme' });
+    await stop(first);
+    const path = join(homePaths(home).companiesDir, 'acme', 'agents', 'software-engineer.md');
+    await writeFile(path, (await readFile(path, 'utf8')).replace(/^role: .*$/m, 'role: engineer'));
+
+    const daemon = await start();
+    const list = await api<AgentsPage>(daemon, '/v1/companies/acme/agents');
+    expect(list.body.problems).toEqual([
+      expect.objectContaining({
+        kind: 'mismatch',
+        handle: 'software-engineer',
+        message: expect.stringContaining('role'),
+      }),
+    ]);
+    // The ledger wins.
+    expect(list.body.data.find((a) => a.handle === 'software-engineer')?.role).toBe(
+      'software-engineer',
+    );
+  });
+
+  it('records the org of a company created before org records, once', async () => {
+    const paths = homePaths(home);
+    const office = await loadOrCreateOffice(paths, { name: 'Test Office', clock: systemClock });
+    const instance = instantiateTemplate(
+      await readTree(join(DEFAULT_TEMPLATES_DIR, 'software-studio')),
+      { name: 'Old Co', slug: 'old-co' },
+    );
+    if (!instance.ok) throw new Error('template invalid');
+    const dirs = companyPaths(paths.companiesDir, 'old-co');
+    await writeCompanyRepo(dirs.dir, instance.value.files);
+    await mkdir(dirs.stateDir, { recursive: true });
+    const store = SqliteEventStore.open(dirs.database);
+    await foundCompany({
+      keys: office.keys,
+      store,
+      clock: systemClock,
+      name: 'Old Co',
+      slug: 'old-co',
+      officeName: office.name,
+      template: 'software-studio',
+    });
+    await store.close();
+
+    const daemon = await start();
+    const detail = await api<DataResponse<CompanyDetail>>(daemon, '/v1/companies/old-co');
+    expect(detail.body.data).toMatchObject({
+      events: FOUNDING_EVENTS,
+      rejected: 0,
+      orgProblems: [],
+    });
+    expect(detail.body.data.agents).toHaveLength(12);
+    await stop(daemon);
+
+    const again = await start();
+    const reopened = await api<DataResponse<CompanyDetail>>(again, '/v1/companies/old-co');
+    expect(reopened.body.data.events).toBe(FOUNDING_EVENTS);
   });
 });
 
@@ -478,19 +610,26 @@ describe('event stream', () => {
     await createCompany(daemon, { name: 'Acme' });
     const client = stream(daemon, 'company=acme&after=0');
     await client.until((m) => m.some((x) => x.type === 'caught_up'));
-    expect(client.messages[0]).toMatchObject({
-      type: 'events',
+    expect(client.messages[0]).toMatchObject({ type: 'events', company: 'acme' });
+    const backlog = client.messages[0] as Extract<StreamMessage, { type: 'events' }>;
+    expect(backlog.events.map((r) => r.seq)).toEqual(
+      Array.from({ length: FOUNDING_EVENTS }, (_, i) => i + 1),
+    );
+    expect(client.messages[1]).toEqual({
+      type: 'caught_up',
       company: 'acme',
-      events: [{ seq: 1 }],
+      seq: FOUNDING_EVENTS,
     });
-    expect(client.messages[1]).toEqual({ type: 'caught_up', company: 'acme', seq: 1 });
 
     await api(daemon, '/v1/companies/acme', { method: 'PATCH', body: { autonomy: 'autonomous' } });
     const all = await client.until((m) => m.length >= 3);
     expect(all[2]).toMatchObject({
       type: 'events',
       events: [
-        { seq: 2, event: { type: 'autonomy.changed', payload: { autonomy: 'autonomous' } } },
+        {
+          seq: FOUNDING_EVENTS + 1,
+          event: { type: 'autonomy.changed', payload: { autonomy: 'autonomous' } },
+        },
       ],
     });
     client.ws.close();
@@ -500,11 +639,12 @@ describe('event stream', () => {
     const daemon = await start();
     await createCompany(daemon, { name: 'Acme' });
     await api(daemon, '/v1/companies/acme', { method: 'PATCH', body: { autonomy: 'autonomous' } });
-    const client = stream(daemon, 'company=acme&after=1');
+    const client = stream(daemon, `company=acme&after=${FOUNDING_EVENTS}`);
     const messages = await client.until((m) => m.some((x) => x.type === 'caught_up'));
+    const last = FOUNDING_EVENTS + 1;
     expect(messages).toEqual([
-      expect.objectContaining({ type: 'events', events: [expect.objectContaining({ seq: 2 })] }),
-      { type: 'caught_up', company: 'acme', seq: 2 },
+      expect.objectContaining({ type: 'events', events: [expect.objectContaining({ seq: last })] }),
+      { type: 'caught_up', company: 'acme', seq: last },
     ]);
     client.ws.close();
   });

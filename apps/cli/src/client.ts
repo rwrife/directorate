@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
+  type AgentDetail,
+  type AgentsPage,
   API_PREFIX,
   type ApiErrorBody,
   type CompanyDetail,
@@ -105,6 +107,20 @@ export class DaemonClient {
     if (options.limit !== undefined) query.set('limit', String(options.limit));
     const suffix = query.size > 0 ? `?${query}` : '';
     return this.#request('GET', `/companies/${enc(slug)}/events${suffix}`);
+  }
+
+  agents(slug: string): Promise<AgentsPage> {
+    return this.#request('GET', `/companies/${enc(slug)}/agents`);
+  }
+
+  /** `ref` is an agent id or handle. */
+  async agent(slug: string, ref: string): Promise<AgentDetail> {
+    return (
+      await this.#request<DataResponse<AgentDetail>>(
+        'GET',
+        `/companies/${enc(slug)}/agents/${enc(ref)}`,
+      )
+    ).data;
   }
 
   async shutdown(): Promise<ShutdownResponse> {

@@ -1,6 +1,7 @@
 import { type Document, isMap, parseDocument } from 'yaml';
 import { z } from 'zod';
 import { AUTONOMY_LEVELS, SLUG_REGEX } from './company.js';
+import { AGENT_ID_REGEX } from './ids.js';
 
 /**
  * Schemas for the files of a company repo and of a company template (docs/ARCHITECTURE.md
@@ -10,7 +11,6 @@ import { AUTONOMY_LEVELS, SLUG_REGEX } from './company.js';
 export const HANDLE_REGEX = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 export const MODEL_REF_REGEX = /^[a-z0-9][a-z0-9-]*\/.+$/;
 export const TOOL_NAME_REGEX = /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*$/;
-const AGENT_ID_REGEX = /^agt_[0-9A-HJKMNP-TV-Z]{26}$/;
 
 const handle = z
   .string()

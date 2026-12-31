@@ -370,7 +370,7 @@ Sandboxed execution, egress allowlists, secrets in the OS keychain (encrypted-fi
 - **Auth:** bound to localhost by default with a local bearer token stored in the OS keychain (or encrypted file). Remote auth is deferred to server mode.
 - **Mesh resources (proposed):** offices, leases, placements, conflicts, checkpoints and sync status. Clients talk to their own office's API and see its replica; every response can include sync status. Office-to-office sync is a separate, signed and encrypted protocol, not this client API ([MESH](MESH.md#13-sync-and-transports)).
 
-**Implemented in Phase 1** (contract in `packages/shared/src/api.ts`):
+**Implemented so far** (contract in `packages/shared/src/api.ts`):
 
 | Method and path | Purpose |
 |---|---|
@@ -378,7 +378,9 @@ Sandboxed execution, egress allowlists, secrets in the OS keychain (encrypted-fi
 | `GET /v1/office` | This office's id, name and public key. |
 | `GET /v1/templates` | Available company templates. |
 | `GET`, `POST /v1/companies` | List companies; create one from a template. |
-| `GET`, `PATCH /v1/companies/:slug` | Company detail (offices, departments, agents); change the autonomy level. |
+| `GET`, `PATCH /v1/companies/:slug` | Company detail (offices, departments, agents, org problems, repo commit); change the autonomy level. |
+| `GET /v1/companies/:slug/agents` | Hired agents (identity and status from the ledger, model from their files) and any disagreements between the two. |
+| `GET /v1/companies/:slug/agents/:ref` | One agent by id or handle, with tools, skills and persona. |
 | `GET /v1/companies/:slug/events?after&limit` | Page through this office's copy of the ledger by local `seq`. |
 | `POST /v1/daemon/shutdown` | Stop the daemon gracefully. |
 | WS `/v1/events/stream?company&after` | Backlog after the cursor, a `caught_up` marker, then live events. |

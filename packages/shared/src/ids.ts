@@ -67,3 +67,5 @@ export const OFFICE_ID_REGEX = /^ofc_[0-9A-HJKMNP-TV-Z]{26}$/;
 export function isOfficeId(value: unknown): value is string {
   return typeof value === 'string' && OFFICE_ID_REGEX.test(value);
 }
+
+export const AGENT_ID_REGEX = /^agt_[0-9A-HJKMNP-TV-Z]{26}$/;
