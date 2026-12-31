@@ -22,6 +22,8 @@ import type { SimulatedNetwork } from './network.js';
  *    last advertised before it; `office.advertised` is exempt (ADR-0030).
  * 10. Every move by the Overseer takes an agent from the office it worked from at that point in
  *    fold order, and that office was reported away before it, or was revoked or retired (ADR-0031).
+ * 11. A conflict is resolved at most once, and never before the entry that lost, in fold order
+ *    (ADR-0032).
  *
  * The others join as the features they guard land (ADR-0029, ADR-0030).
  */
@@ -123,6 +125,19 @@ export async function meshViolations(network: SimulatedNetwork): Promise<string[
         );
       }
       homes.set(String(payload.agent), payload.office);
+    }
+
+    const position = new Map(events.map((e, i) => [e.id, i]));
+    const resolved = new Set<string>();
+    for (const [i, event] of events.entries()) {
+      if (rejected.has(event.id) || event.type !== EVENT_TYPES.conflictResolved) continue;
+      const conflict = String((event.payload as { conflict?: unknown } | null)?.conflict);
+      if (resolved.has(conflict)) {
+        violations.push(`${where(event)} resolved a conflict that was resolved already`);
+      } else if ((position.get(conflict) ?? i) >= i) {
+        violations.push(`${where(event)} resolved a conflict before the entry that lost`);
+      }
+      resolved.add(conflict);
     }
 
     if (!state.company?.boardSince) continue;

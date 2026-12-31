@@ -2,7 +2,7 @@ import { cp, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { type AddressInfo, connect, createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { type BoxKeys, draftHire, openMeshMessage } from '@directorate/core';
+import { type BoxKeys, conflictNoticesFor, draftHire, openMeshMessage } from '@directorate/core';
 import {
   type Actor,
   type CompanyDetail,
@@ -27,8 +27,8 @@ import { silentLogger } from './logger.js';
 
 /**
  * Several offices of one company, each a whole daemon with its own home, syncing over HTTP
- * (ADR-0029, step 7), the trust between them (ADR-0030, step 7), and what happens when one goes
- * away (ADR-0031, step 6). Each office advertises a link that the test can cut and heal, as a
+ * (ADR-0029, step 7), the trust between them (ADR-0030, step 7), what happens when one goes away
+ * (ADR-0031, step 6), and conflicts between what they changed apart (ADR-0032, step 5). Each office advertises a link that the test can cut and heal, as a
  * network partition would, and that records what passes through it. Rounds run when a test asks
  * for them as well as after every change, and every office runs on one clock a test can move on.
  */
@@ -985,6 +985,221 @@ describe('when an office goes away', () => {
       const seen = await view(office);
       expect(seen.offices.filter((o) => o.away)).toEqual([]);
       expect(seen.stranded).toEqual([]);
+      expect(company(office).runner.state.rejected).toEqual([]);
+    }
+  });
+});
+
+describe('conflicts between offices', () => {
+  const conflicts = async (office: Office, all = false) =>
+    (
+      await api<DataResponse<ConflictsView>>(
+        office,
+        `/companies/acme/conflicts${all ? '?all=true' : ''}`,
+      )
+    ).data.conflicts;
+  const pageBody = async (office: Office, id: string) =>
+    (await api<DataResponse<PageDetail>>(office, `/companies/acme/wiki/${id}`)).data.body;
+  const counts = async (office: Office) =>
+    (await api<DataResponse<CompanyDetail>>(office, '/companies/acme')).data.conflicts;
+
+  /** Cuts the two offices apart, has each make its edits by hand, and brings them back together. */
+  async function apart(desk: Office, laptop: Office, edits: [Office, string, string, string][]) {
+    desk.link.cut();
+    laptop.link.cut();
+    for (const [office, path, from, to] of edits) {
+      const text = await read(office, path);
+      expect(text).toContain(from);
+      await write(office, path, text.replace(from, to));
+      if (path.startsWith('wiki/')) await company(office).wiki.reconcile();
+      else await company(office).files.sync();
+    }
+    desk.link.heal();
+    laptop.link.heal();
+    await converge([desk, laptop]);
+    await Promise.all([desk, laptop].map((office) => company(office).wiki.flush()));
+  }
+
+  it('merge a page edited apart, and have the CKO settle edits to the same lines', {
+    timeout: 90_000,
+  }, async () => {
+    const desk = await open('Desk', { agents: true });
+    const laptop = await open('Laptop');
+    await api(desk, '/companies', { name: 'Acme' });
+    const page = (
+      await api<DataResponse<PageDetail>>(desk, '/companies/acme/wiki', {
+        title: 'Release steps',
+        kind: 'playbook',
+        body: 'Tag the build.\n\nRun the tests.\n\nShip it.',
+      })
+    ).data;
+    await pair(desk, laptop);
+    await converge([desk, laptop]);
+    await company(laptop).wiki.flush();
+
+    // Edits to different paragraphs merge, at both offices alike.
+    await apart(desk, laptop, [
+      [desk, page.path, 'Tag the build.', 'Tag the build in git.'],
+      [laptop, page.path, 'Ship it.', 'Ship it on Fridays.'],
+    ]);
+    const merged = 'Tag the build in git.\n\nRun the tests.\n\nShip it on Fridays.';
+    for (const office of [desk, laptop]) {
+      expect(await pageBody(office, page.id)).toBe(merged);
+      expect(await read(office, page.path)).toContain(`\n${merged}\n`);
+      expect(await conflicts(office, true)).toEqual([]);
+    }
+
+    // Edits to the same paragraph conflict. The page is the CKO's, who works from the desk and,
+    // on the demo model, keeps what is there.
+    await apart(desk, laptop, [
+      [desk, page.path, 'Run the tests.', 'Run every test.'],
+      [laptop, page.path, 'Run the tests.', 'Run the fast tests.'],
+    ]);
+    await vi.waitFor(
+      async () => {
+        await converge([desk, laptop]);
+        for (const office of [desk, laptop]) {
+          expect(await conflicts(office, true)).toEqual([
+            expect.objectContaining({
+              kind: 'page',
+              page: page.id,
+              status: 'resolved',
+              resolution: expect.objectContaining({ by: '@cko', keep: 'current' }),
+            }),
+          ]);
+        }
+      },
+      { timeout: 30_000, interval: 250 },
+    );
+    const kept = await pageBody(desk, page.id);
+    expect([
+      merged.replace('Run the tests.', 'Run every test.'),
+      merged.replace('Run the tests.', 'Run the fast tests.'),
+    ]).toContain(kept);
+    for (const office of [desk, laptop]) {
+      await company(office).wiki.flush();
+      expect(await pageBody(office, page.id)).toBe(kept);
+      expect(await read(office, page.path)).toContain(`\n${kept}\n`);
+      expect(await counts(office)).toEqual({ open: 0, waitingForBoard: 0 });
+      const { state } = company(office).runner;
+      const cko = state.org.handles.cko as string;
+      expect(conflictNoticesFor(state, cko)).toEqual([]);
+      expect(state.rejected).toEqual([]);
+    }
+  });
+
+  it('send each conflict to its owner, settle the Board’s from either office, and leave the rest to wait for the Board', {
+    timeout: 90_000,
+  }, async () => {
+    const desk = await open('Desk');
+    const laptop = await open('Laptop');
+    await api(desk, '/companies', { name: 'Acme' });
+    const page = (
+      await api<DataResponse<PageDetail>>(desk, '/companies/acme/wiki', {
+        title: 'Deploys',
+        kind: 'faq',
+        body: 'We deploy on Mondays.',
+      })
+    ).data;
+    // The CTO hires a writer, so the writer's file is the CTO's.
+    const at = company(desk);
+    const hire = draftHire({
+      model: at.runner.state,
+      definition: at.definition,
+      request: {
+        handle: 'writer',
+        name: 'Wren Writer',
+        department: 'documentation',
+        reason: 'The docs lag behind.',
+        role: 'technical-writer',
+        persona: 'You write the docs.',
+      },
+      actor: at.runner.state.org.handles.cto as Actor,
+      homeOffice: desk.daemon.office.keys.officeId,
+      ids: systemIdSource,
+    });
+    if (!hire.ok) throw new Error(hire.reason);
+    await at.ledger.append(hire.draft);
+    await vi.waitFor(async () => expect(await read(desk, 'agents/writer.md')).toContain('docs'));
+    await pair(desk, laptop);
+    await converge([desk, laptop]);
+    await company(laptop).wiki.flush();
+
+    // Each office edits the same line of the writer's file, of company.yaml and of the page.
+    await apart(desk, laptop, [
+      [desk, 'agents/writer.md', 'You write the docs.', 'You write the docs, briefly.'],
+      [laptop, 'agents/writer.md', 'You write the docs.', 'You write the docs, in full.'],
+      [desk, 'company.yaml', 'max_active_agents: 4', 'max_active_agents: 3'],
+      [laptop, 'company.yaml', 'max_active_agents: 4', 'max_active_agents: 5'],
+      [desk, page.path, 'Mondays', 'Tuesdays'],
+      [laptop, page.path, 'Mondays', 'Fridays'],
+    ]);
+    const byPath = (all: ConflictsView['conflicts']) =>
+      [...all].sort((a, b) => (a.path < b.path ? -1 : 1));
+    const { handles } = company(desk).runner.state.org;
+    for (const office of [desk, laptop]) {
+      expect(byPath(await conflicts(office))).toEqual([
+        expect.objectContaining({
+          path: 'agents/writer.md',
+          owner: { id: handles.cto, handle: 'cto' },
+          waitsForBoard: false,
+        }),
+        expect.objectContaining({ path: 'company.yaml', owner: null, waitsForBoard: true }),
+        expect.objectContaining({
+          path: page.path,
+          owner: { id: handles.cko, handle: 'cko' },
+          waitsForBoard: false,
+        }),
+      ]);
+      expect(await counts(office)).toEqual({ open: 3, waitingForBoard: 1 });
+      const { state } = company(office).runner;
+      expect(conflictNoticesFor(state, handles.cto as string).map((n) => n.kind)).toEqual(['file']);
+      expect(conflictNoticesFor(state, handles.cko as string).map((n) => n.kind)).toEqual(['page']);
+    }
+
+    // The Board, at the laptop, takes the change to company.yaml that lost, and writes the page's
+    // two edits together. The desk writes both as soon as the resolutions reach it.
+    const settle = async (path: string, body: Record<string, string>) => {
+      const id = (await conflicts(laptop)).find((c) => c.path === path)?.id as string;
+      const shown = await api<DataResponse<ConflictDetail>>(
+        laptop,
+        `/companies/acme/conflicts/${id}`,
+      );
+      await api(laptop, `/companies/acme/conflicts/${id}/resolve`, {
+        against: shown.data.present,
+        reason: 'Settled at the laptop',
+        ...body,
+      });
+      return shown.data;
+    };
+    const yaml = await settle('company.yaml', { keep: 'proposed' });
+    expect(yaml.proposedText).toContain('max_active_agents: 5');
+    await settle(page.path, { keep: 'merged', content: 'We deploy on Tuesdays and Fridays.' });
+    await expect
+      .poll(() => read(desk, 'company.yaml'), { timeout: 15_000, interval: 100 })
+      .toContain('max_active_agents: 5');
+    await expect
+      .poll(() => read(desk, page.path), { timeout: 15_000, interval: 100 })
+      .toContain('\nWe deploy on Tuesdays and Fridays.\n');
+
+    // Nobody settles the writer's file: a day on, it waits for the Board too.
+    await converge([desk, laptop]);
+    ahead += 24 * 60 * 60_000;
+    for (const office of [desk, laptop]) {
+      expect(await counts(office)).toEqual({ open: 1, waitingForBoard: 1 });
+      expect(await conflicts(office)).toEqual([
+        expect.objectContaining({ path: 'agents/writer.md', status: 'open', waitsForBoard: true }),
+      ]);
+      expect(
+        byPath(await conflicts(office, true)).map((c) => [c.path, c.resolution?.keep]),
+      ).toEqual([
+        ['agents/writer.md', undefined],
+        ['company.yaml', 'proposed'],
+        [page.path, 'merged'],
+      ]);
+      expect(await read(office, 'company.yaml')).toContain('max_active_agents: 5');
+      expect(company(office).definition.config.concurrency?.max_active_agents).toBe(5);
+      expect(await pageBody(office, page.id)).toBe('We deploy on Tuesdays and Fridays.');
       expect(company(office).runner.state.rejected).toEqual([]);
     }
   });

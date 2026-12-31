@@ -166,13 +166,13 @@ Builds the [mesh](MESH.md) on the Phase 1 foundations, in parts, each with its o
 6. The CEO: woken by `office.away`, the placement context, and `org.place`. ✅ (#139)
 7. Tests across offices: an office going away, the CEO placing its agents, the fallback, and its return across daemons in CI. ✅ (#140)
 
-**Part 4** ([ADR-0032](adr/0032-roaming-part-4-conflicts-and-the-resolution-ladder.md)): conflicts and the resolution ladder. Edits made apart merge, or wait for the agent that owns them to choose, and the Board sees the conflicts that are its own or that nobody settled.
+**Part 4** ([ADR-0032](adr/0032-roaming-part-4-conflicts-and-the-resolution-ladder.md)): conflicts and the resolution ladder. Edits made apart merge, or wait for the agent that owns them to choose, and the Board sees the conflicts that are its own or that nobody settled. ✅
 
-1. Design: ADR-0032.
+1. Design: ADR-0032. ✅ (#141)
 2. Conflict records: conflicts and their owners, `conflict.resolved` and `conflict.escalated` from the Board, protocol 4, and `conflict list|show|resolve`. ✅ (#142)
 3. Pages that merge: `baseHash`, the snapshots, and page revisions merged or kept as conflicts. ✅ (#143)
 4. The owners: the `conflict` notice, the wake, `conflict.resolve` and `conflict.escalate` for agents, and the demo model. ✅ (#144)
-5. Tests across offices: pages merging, owners and the Board resolving, and conflicts waiting for the Board, across daemons in CI.
+5. Tests across offices: pages merging, owners and the Board resolving, and conflicts waiting for the Board, across daemons in CI, with invariant 11 in the simulator. ✅ (#145)
 
 Later parts: repair and money (settled history, checkpoints, contributions, allowances, and placing tasks with execution leases once they run in workspaces); reach and views (the git relay and rotating the company key, LAN discovery, the mesh views).
 
