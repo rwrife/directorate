@@ -55,7 +55,7 @@ pnpm build       # tsc -b: emits each package's dist/
 pnpm check       # lint, typecheck, test and build, as CI does
 pnpm scenario    # after a build: the v0.1 scenario on the demo model (README, "Run the scenario")
 pnpm package     # after a build: bundles the directorate package and packs it into release/
-pnpm smoke release/directorate-<version>.tgz   # installs a packed tarball into a clean prefix and tries it
+pnpm smoke release/directorate-<version>.tgz   # installs a packed tarball into a clean prefix and tries it, on two offices
 ```
 
 Tests import workspace packages from source, so they do not need a build first. To try the daemon and CLI by hand, build and then use a throwaway home (`.directorate-dev/` is git-ignored) so your real `~/.directorate` is untouched:

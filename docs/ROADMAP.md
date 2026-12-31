@@ -136,15 +136,15 @@ Builds the [mesh](MESH.md) on the Phase 1 foundations, in parts, each with its o
 6. **Money and work:** per-office allowances, failover with workspace branches, the content-addressed store.
 7. **Views:** office map, lease holders, conflict queue, partition indicator, per-office cost and placement views.
 
-**Part 1** ([ADR-0029](adr/0029-roaming-part-1-sync-pairing-company-files-and-home-offices.md)): one company on two or more machines, synced directly, with each agent working at its home office.
+**Part 1** ([ADR-0029](adr/0029-roaming-part-1-sync-pairing-company-files-and-home-offices.md)): one company on two or more machines, synced directly, with each agent working at its home office. ✅
 
-1. Design: ADR-0029.
+1. Design: ADR-0029. ✅ (#113)
 2. The sync engine: `MeshPeer` and anti-entropy in `core`, the simulator syncing through it with duplicated and interrupted delivery, and the first invariant checks. ✅ (#114)
 3. Company files in the ledger: `file.written` and `file.removed`, path rules, the three-way merge and the files projection; then values owned by domain events, recording against a baseline, applying remote changes and reloading. ✅ (#115, #116)
 4. Home offices: `agent.rehomed`, `agent move`, the office fence on wakes and work, and the scheduler following moves. ✅ (#118)
 5. Direct sync: the company key, the mesh listener with sealed and signed messages, `office.advertised`, peers, the sync loop and `office list`. ✅ (#119, #120, #121)
 6. Pairing: `office invite`, `office join` and `office revoke`. ✅ (#122, #123)
-7. Two offices in CI: daemons pair, sync both ways, work at their agents' home offices, edit the same files and converge, including after a partition.
+7. Two offices in CI: daemons pair, sync both ways, work at their agents' home offices, edit the same files and converge, including after a partition. ✅ (#124)
 
 Later parts: trust and finality (Board keys, key rotation, revocation frontiers, checkpoints, the protocol floor); the Overseer (capabilities, task leases, failover, placement); repair and money (conflict records, contributions, allowances); reach and views (the git relay, LAN discovery, the mesh views).
 

@@ -150,7 +150,8 @@ Every value outside the wiki therefore has one source of truth across the mesh.
 
 - **Unit tests** cover the engine, the message format, pairing, path rules and the merge. The merge tests run every arrival order of their events, and rewinds.
 - **The simulator** runs its convergence properties through the engine.
-- **Daemon tests** run several daemons in one process, with mesh listeners on `127.0.0.1:0`. They pair, including a join through an office other than the founder by an office that can reach only it. They sync, move agents, and edit the same files on both sides. They also crash between ingesting and writing, and partition and heal.
+- **Daemon tests** run several daemons in one process, with mesh listeners on `127.0.0.1:0`, each advertising a link the test can cut and heal (`offices.test.ts`). They pair, including a join through an office other than the founder while the founder is unreachable. They sync, move agents, and edit the same files on both sides. They also crash between ingesting and writing, and partition and heal.
+- **The package smoke test** installs the packed CLI and pairs two daemon processes with `office invite` and `office join`, then syncs a message between them, on every CI platform.
 - Like every other test, they run offline on the demo model.
 
 ### Phase 7, part 1 plan
