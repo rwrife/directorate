@@ -21,15 +21,16 @@ import type { OrgState } from './org.js';
  * approval is the requesting office's decision, recorded as the request itself.
  */
 
-export type GovernanceNoticeReason = 'approval_review' | 'approval_decided' | 'budget_crossed';
+export type GovernanceNoticeReason =
+  'approval_review' | 'approval_decided' | 'budget_crossed' | 'onboarding';
 
 /**
- * Something an agent must see: a request to review, the outcome of its own request, or (for the
- * CFO) a budget threshold crossed.
+ * Something an agent must see: a request to review, the outcome of its own request, (for the CFO)
+ * a budget threshold crossed, or (for a new hire) its onboarding.
  */
 export interface GovernanceNotice {
   readonly entry: string;
-  /** The approval it concerns, or the `budget.threshold_crossed` entry. */
+  /** The approval it concerns, or the `budget.threshold_crossed` or `agent.hired` entry. */
   readonly item: string;
   readonly reason: GovernanceNoticeReason;
   readonly by: Actor;

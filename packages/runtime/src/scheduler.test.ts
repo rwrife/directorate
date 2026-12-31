@@ -1189,6 +1189,13 @@ describe('the scheduler and hiring', () => {
     const hired = model.org.agents[model.org.handles['dev-2'] as string];
     expect(hired).toMatchObject({ hirer: ids.ceo, reportsTo: 'eng-head', buddy: ids.dev });
     expect(model.governance.approvals[approval?.id as string]?.executed?.ok).toBe(true);
+    // The new agent wakes to be onboarded, and the wake clears its notice.
+    const onboarding = provider.requests.find((r) => r.metadata?.agent === 'dev-2');
+    const trigger = onboarding?.messages[1]?.content ?? '';
+    expect(trigger).toContain('You were woken because you just joined Mini Co as dev in #eng.');
+    expect(trigger).toContain('@ceo hired you: "More work."');
+    expect(trigger).toContain('Your manager is @eng-head, and your buddy is @dev');
+    expect(model.governance.notices[hired?.id as string] ?? []).toEqual([]);
 
     await test.ledger.append({
       type: EVENT_TYPES.autonomyChanged,

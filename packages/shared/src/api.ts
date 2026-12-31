@@ -178,6 +178,12 @@ export interface AgentDetail extends AgentSummary {
   source: HireSource;
   /** The ledger entry that hired the agent. */
   hiredBy: string;
+  /** Who hired it: the Board, or a director. */
+  hirer: ActorRef;
+  /** The colleague who shows a runtime hire around. */
+  buddy: ActorRef | null;
+  /** Why it was hired; empty for founding members. */
+  reason: string;
   tools: string[];
   skills: string[];
   /** The agent's file in the company repo; null if it is missing. */

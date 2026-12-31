@@ -127,7 +127,9 @@ export async function runWake(options: WakeOptions): Promise<WakeResult> {
   if (agent.status !== 'active') return skipped(`@${agent.handle} is ${agent.status}`);
   if (agent.homeOffice !== options.office)
     return skipped(`@${agent.handle} works from another office`);
-  if (!agent.definitionPath) return skipped(`@${agent.handle} has no file in agents/`);
+  // A runtime hire whose file is not written yet works from the definition its hire recorded.
+  if (!agent.definitionPath && !agent.definition)
+    return skipped(`@${agent.handle} has no file in agents/`);
   const triggerMessage = options.trigger.message
     ? model.messaging.messages[options.trigger.message]
     : null;

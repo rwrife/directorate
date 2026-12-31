@@ -368,6 +368,79 @@ describe('agent commands', () => {
     expect((await cli(['agent', 'list', 'nope'])).code).toBe(1);
     expect((await cli(['agent', 'show', 'acme'])).code).toBe(2);
   });
+
+  it('hires an agent like a colleague or for a new role, and reports refused hires', async () => {
+    const hired = await cli([
+      'agent',
+      'hire',
+      'acme',
+      '@engineer-2',
+      '--name',
+      'Second Engineer',
+      '--department',
+      '#engineering',
+      '--reason',
+      'The backlog is growing.',
+      '--like',
+      '@software-engineer',
+    ]);
+    expect(hired.stderr).toBe('');
+    expect(hired.code).toBe(0);
+    expect(hired.stdout).toMatch(/^Hired @engineer-2 into #engineering$/m);
+    expect(hired.stdout).toMatch(/^\s+hired\s+by the Board \([0-9a-f]{12}\)$/m);
+    expect(hired.stdout).toMatch(/^\s+why\s+The backlog is growing\.$/m);
+    expect(hired.stdout).toMatch(/^\s+buddy\s+@software-engineer$/m);
+    expect(hired.stdout).toMatch(/^\s+file\s+agents\/engineer-2\.md$/m);
+
+    const persona = join(home, 'writer.md');
+    await writeFile(persona, 'You write the docs.\n');
+    const writer = JSON.parse(
+      (
+        await cli([
+          'agent',
+          'hire',
+          'acme',
+          'writer',
+          '--name',
+          'Wren Writer',
+          '--department',
+          'documentation',
+          '--reason',
+          'The docs lag behind.',
+          '--role',
+          'technical-writer',
+          '--tool',
+          'message.send',
+          '--tool',
+          'wiki.search',
+          '--file',
+          persona,
+          '--json',
+        ])
+      ).stdout,
+    ) as AgentDetail;
+    expect(writer).toMatchObject({
+      handle: 'writer',
+      role: 'technical-writer',
+      reportsTo: 'docs-head',
+      tools: ['message.send', 'wiki.search'],
+      persona: 'You write the docs.',
+      hirer: { name: 'board' },
+    });
+
+    expect(await cli(['agent', 'hire', 'acme', 'writer-2', '--name', 'W'])).toMatchObject({
+      code: 2,
+      stderr: expect.stringContaining('--department is required'),
+    });
+    const base = ['--name', 'W', '--department', 'documentation', '--reason', 'R.'];
+    expect(
+      await cli(['agent', 'hire', 'acme', 'writer', ...base, '--like', 'software-engineer']),
+    ).toMatchObject({ code: 1, stderr: 'error: The handle @writer is already taken\n' });
+    expect(
+      (await cli(['agent', 'hire', 'acme', 'writer-2', ...base, '--role', 'technical-writer']))
+        .code,
+    ).toBe(1);
+  });
 });
 
 describe('messaging commands', () => {

@@ -3,6 +3,7 @@ import {
   budgetPeriod,
   budgetScopeName,
   type CompanyModel,
+  canSeeRef,
   cfoOf,
   crossingOf,
   type GovernanceNotice,
@@ -14,6 +15,7 @@ import {
   type ToolSpec,
 } from '@directorate/core';
 import {
+  type Actor,
   APPROVAL_PENDING_MAX,
   APPROVAL_REASON_MAX,
   APPROVAL_SUMMARY_MAX,
@@ -254,6 +256,7 @@ export function governanceTrigger(
   now: number,
 ): string {
   if (notice.reason === 'budget_crossed') return budgetTrigger(model, agent, notice, now);
+  if (notice.reason === 'onboarding') return onboardingTrigger(model, agent);
   const approval = model.governance.approvals[notice.item];
   if (!approval) return `You were woken about approval ${notice.item}, which no longer exists.`;
   const lines: string[] = [];
@@ -325,6 +328,56 @@ function budgetTrigger(
     agent.tools.includes('budget.manage')
       ? "Decide what to do: rebalance department, agent and goal caps with budget.manage, tell the owners with message.send, or raise the company's cap with budget.manage, which the Board must approve. Doing nothing is fine if the spend is expected."
       : 'You cannot change budgets; tell the Board what you recommend with message.send.',
+  );
+  return lines.join('\n');
+}
+
+/** Decision pages a new hire is pointed to. */
+const ONBOARDING_DECISIONS = 5;
+
+/**
+ * A new hire's onboarding packet (ADR-0027): why it was hired, its manager and buddy, and the
+ * decisions it should know. The charter and its department's standards are in the system message.
+ */
+function onboardingTrigger(
+  model: CompanyModel,
+  agent: { readonly id: string; readonly tools: readonly string[] },
+): string {
+  const record = model.org.agents[agent.id];
+  if (!record) return 'You were woken to be onboarded, but you are not in the org.';
+  const company = model.company?.name ?? 'the company';
+  const by = who(model, record.hirer);
+  const lines = [
+    `You were woken because you just joined ${company} as ${record.role} in #${record.department}. ${by === 'the Board' ? 'The Board' : by} hired you${record.reason ? `: "${record.reason}"` : '.'}`,
+    '',
+    `Your manager is @${record.reportsTo}${record.buddy ? `, and your buddy is ${who(model, record.buddy)}, who knows the department and can show you around` : ''}. The company charter and your department's standards are above: follow them.`,
+    '',
+  ];
+  const decisions = Object.values(model.knowledge.pages)
+    .filter(
+      (p) =>
+        p.kind === 'decision' &&
+        p.status !== 'archived' &&
+        canSeeRef(model, agent.id as Actor, p.id),
+    )
+    .sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : 1))
+    .slice(0, ONBOARDING_DECISIONS);
+  if (decisions.length > 0) {
+    lines.push(
+      'Recent decisions to know (read them with wiki.read):',
+      ...decisions.map(
+        (p) => `- ${p.id} "${p.title}" (${new Date(p.updatedAt).toISOString().slice(0, 10)})`,
+      ),
+      '',
+    );
+  } else {
+    lines.push('The wiki has no decision pages yet.', '');
+  }
+  const whom = [`@${record.reportsTo}`, ...(record.buddy ? [who(model, record.buddy)] : [])];
+  lines.push(
+    agent.tools.includes('message.send')
+      ? `Introduce yourself to ${whom.join(' and ')} with message.send: who you are, what you were hired for, and what you should read or pick up first. Then stop until you are given work.`
+      : 'You cannot send messages yet, so note in one line who you are and what you were hired for.',
   );
   return lines.join('\n');
 }

@@ -23,6 +23,7 @@ import {
   type GoalDetail,
   type GoalSummary,
   type HealthResponse,
+  type HireRequestInput,
   type InitiativeDetail,
   type MessageInfo,
   type MessagesPage,
@@ -195,6 +196,11 @@ export class DaemonClient {
         `/companies/${enc(slug)}/agents/${enc(ref)}`,
       )
     ).data;
+  }
+
+  /** The Board hires an individual contributor. */
+  hire(slug: string, request: HireRequestInput): Promise<MutationResponse<AgentDetail>> {
+    return this.#request('POST', `/companies/${enc(slug)}/agents`, request, randomUUID());
   }
 
   /** The Board wakes an agent; resolves once it is asleep again. */
