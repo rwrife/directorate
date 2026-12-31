@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,8 +10,17 @@ import {
   validate,
 } from '@directorate/shared';
 
-/** The repository's `templates/` folder, found relative to this file in `src/` or `dist/`. */
-export const DEFAULT_TEMPLATES_DIR = fileURLToPath(new URL('../../../templates/', import.meta.url));
+/**
+ * The templates shipped with the `directorate` package, in `templates/` beside its `dist/` bundle,
+ * else the repository's `templates/` folder, found relative to this file in `src/` or `dist/`.
+ */
+export const DEFAULT_TEMPLATES_DIR = defaultTemplatesDir();
+
+function defaultTemplatesDir(): string {
+  const packaged = fileURLToPath(new URL('../templates/', import.meta.url));
+  if (existsSync(packaged)) return packaged;
+  return fileURLToPath(new URL('../../../templates/', import.meta.url));
+}
 
 /** Reads every file under a directory as text, keyed by POSIX-style relative path, with LF line endings. */
 export async function readTree(

@@ -1,0 +1,58 @@
+name: Release
+
+# Pushing a version tag (`v0.1.0`) checks the code, runs the scenario on the demo model, packs the
+# `directorate` package, installs it into a clean prefix to smoke-test it, and attaches it to a
+# GitHub Release whose notes are that version's section of CHANGELOG.md (ADR-0028).
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Check that the tag matches the version
+        run: |
+          version="v$(node -p "require('./apps/cli/package.json').version")"
+          if [ "$version" != "$GITHUB_REF_NAME" ]; then
+            echo "The tag is $GITHUB_REF_NAME, but the packages are at $version" >&2
+            exit 1
+          fi
+      - name: Write the release notes
+        run: node scripts/release-notes.mjs "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+      - run: pnpm scenario --model mock/scripted
+      - name: Pack
+        id: pack
+        run: echo "tarball=$(pnpm -s package | tail -n 1)" >> "$GITHUB_OUTPUT"
+      - name: Smoke-test the package
+        env:
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+        run: pnpm smoke "$TARBALL"
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+        run: |
+          flags=()
+          case "$GITHUB_REF_NAME" in *-*) flags+=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" "$TARBALL" --title "$GITHUB_REF_NAME" \
+            --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}"

@@ -53,6 +53,9 @@ pnpm typecheck   # tsc over every package's sources and tests
 pnpm test        # vitest run (pnpm test:watch while developing)
 pnpm build       # tsc -b: emits each package's dist/
 pnpm check       # lint, typecheck, test and build, as CI does
+pnpm scenario    # after a build: the v0.1 scenario on the demo model (README, "Run the scenario")
+pnpm package     # after a build: bundles the directorate package and packs it into release/
+pnpm smoke release/directorate-<version>.tgz   # installs a packed tarball into a clean prefix and tries it
 ```
 
 Tests import workspace packages from source, so they do not need a build first. To try the daemon and CLI by hand, build and then use a throwaway home (`.directorate-dev/` is git-ignored) so your real `~/.directorate` is untouched:
@@ -74,6 +77,8 @@ node apps/cli/dist/main.js company create "Test Co" --home .directorate-dev
 | `packages/runtime` | The native agent loop: context assembly, tools, the bounded wake and the scheduler that decides who wakes. |
 | `packages/daemon` | `directoratd`: the composition root, HTTP and WebSocket API. |
 | `apps/cli` | `directorate`: the command-line client and a typed API client. |
+| `apps/scenario` | The v0.1 scenario: drives a company through the API on any model and reports each step. Not shipped. |
+| `scripts/` | Release tooling: bundling and packing the `directorate` package, its smoke test, and release notes from `CHANGELOG.md`. |
 | `templates/` | Company templates; see [templates/README.md](templates/README.md). |
 | `docs/` | Design documents and [ADRs](docs/adr/README.md). |
 
@@ -83,7 +88,8 @@ node apps/cli/dist/main.js company create "Test Co" --home .directorate-dev
 - **ESM with NodeNext resolution:** relative imports end in `.js`.
 - **Tests sit next to the code** as `*.test.ts`. An adapter proves itself by running the matching contract suite from `@directorate/core/testing` (for example `describeEventStoreContract`).
 - **Deterministic by default:** use `VirtualClock`, `seededRandom`, `SimulatedNetwork` and `MockProvider` rather than real time, randomness, networks or models.
-- **Adding a package:** give it `package.json` exports pointing at `dist/`, a `tsconfig.json` with `composite` and references to the packages it uses, add it to `tsconfig.build.json`, then run `pnpm install`.
+- **Adding a package:** give it `package.json` exports pointing at `dist/`, a `tsconfig.json` with `composite` and references to the packages it uses, add it to `tsconfig.build.json`, then run `pnpm install`. A library package is bundled into the `directorate` package automatically; its third-party dependencies become the package's, so packages must agree on each one's version range.
+- **The lockfile stays registry-neutral:** `pnpm-lock.yaml` must not record `tarball:` URLs, or CI's `pnpm install --frozen-lockfile` fails. If your npm registry is a mirror, run `pnpm install --config.registry=https://registry.npmjs.org/` or commit only the changes that are not tarball URLs.
 
 ## Commit messages
 

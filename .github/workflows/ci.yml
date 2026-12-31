@@ -34,3 +34,25 @@ jobs:
       - run: pnpm test
       - run: pnpm build
       - run: pnpm scenario --model mock/scripted
+
+  package:
+    name: package / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Pack and smoke-test the directorate package
+        run: pnpm smoke "$(pnpm -s package | tail -n 1)"

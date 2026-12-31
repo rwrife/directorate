@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
-import { closeSync, openSync } from 'node:fs';
+import { closeSync, existsSync, openSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export interface DaemonProcess {
   readonly pid: number | undefined;
@@ -18,9 +19,14 @@ export interface SpawnDaemonOptions {
 
 export type SpawnDaemon = (args: readonly string[], options: SpawnDaemonOptions) => DaemonProcess;
 
-/** Path of `directoratd`'s entry point: `DIRECTORATE_DAEMON_BIN`, else the installed daemon package. */
+/**
+ * Path of `directoratd`'s entry point: `DIRECTORATE_DAEMON_BIN`, else the daemon bundled beside the
+ * CLI in the `directorate` package, else the installed daemon package.
+ */
 export function daemonEntryPoint(env: NodeJS.ProcessEnv = process.env): string {
   if (env.DIRECTORATE_DAEMON_BIN) return env.DIRECTORATE_DAEMON_BIN;
+  const bundled = fileURLToPath(new URL('./directoratd.js', import.meta.url));
+  if (existsSync(bundled)) return bundled;
   const manifest = createRequire(import.meta.url).resolve('@directorate/daemon/package.json');
   return join(dirname(manifest), 'dist', 'main.js');
 }
