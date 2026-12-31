@@ -41,3 +41,4 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by ADR-N
 | [0022](0022-sync-transports-workspaces-and-version-skew.md) | Sync, transports, workspaces and version skew | Accepted |
 | [0023](0023-native-agent-loop-org-records-and-messaging.md) | Native agent loop, org records and messaging | Accepted |
 | [0024](0024-openai-compatible-provider-and-install-config.md) | OpenAI-compatible provider and install configuration | Accepted |
+| [0025](0025-work-engine-goals-tasks-review-gates-and-stalls.md) | Work engine: goals, tasks, review gates and stalls | Accepted |

@@ -306,7 +306,7 @@ stateDiagram-v2
 5. **Director audit** before an initiative or goal closes.
 6. **Human sign-off** on goal completion, configurable.
 
-Goals, initiatives and tasks are decomposed by the level above: the CEO decomposes goals, department heads decompose initiatives.
+Goals, initiatives and tasks are decomposed by the level above: the CEO decomposes goals, department heads decompose initiatives. How work is recorded, who may change it, how gates are matched to work and how stalls are detected are set in [ADR-0025](adr/0025-work-engine-goals-tasks-review-gates-and-stalls.md).
 
 ## 10. Communication and rituals
 
