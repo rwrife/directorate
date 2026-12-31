@@ -5,7 +5,7 @@
 ![Status: early development](https://img.shields.io/badge/status-early%20development-orange)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 
-**Status: early development.** Phases 1 to 3 are done: a local daemon and CLI create a company from the starter template and record its org and history in a signed, per-office ledger. **Agents wake to answer messages and to do the work**: the CEO plans the goals you set, department heads assign tasks, and work passes review gates and director audits, escalating when it stalls. Agents run on the offline demo model or any OpenAI-compatible server you configure, local ones included. Next is Phase 4, knowledge: the shared wiki and agents asking each other questions. Most of this README describes what Directorate *will* be; [Try it](#try-it) shows what works today, and the [roadmap](docs/ROADMAP.md) shows what comes next.
+**Status: early development.** Phases 1 to 4 are done: a local daemon and CLI create a company from the starter template and record its org and history in a signed, per-office ledger. **Agents wake to answer messages and to do the work**: the CEO plans the goals you set, department heads assign tasks, and work passes review gates and director audits, escalating when it stalls. **They share what they know**: a wiki kept in the company repo and curated by the CKO, search over everything the company has written (by meaning too, with an embedding model), and questions routed to whoever knows most. Agents run on the offline demo model or any OpenAI-compatible server you configure, local ones included. Next is Phase 5, governance: policies and approvals, budgets, and hiring. Most of this README describes what Directorate *will* be; [Try it](#try-it) shows what works today, and the [roadmap](docs/ROADMAP.md) shows what comes next.
 
 ## What is Directorate?
 
@@ -116,6 +116,8 @@ node apps/cli/dist/main.js goal show acme-studio <goal-id>  # audited, awaiting 
 node apps/cli/dist/main.js task list acme-studio
 node apps/cli/dist/main.js wiki write acme-studio "Release schedule" --kind faq --body "We release on Fridays."
 node apps/cli/dist/main.js wiki list acme-studio
+node apps/cli/dist/main.js message post acme-studio eng-head "When do we release the beta?"
+node apps/cli/dist/main.js messages acme-studio eng-head    # the reply cites the wiki page
 node apps/cli/dist/main.js search acme-studio "sign-up"     # work, messages and answers, ranked
 node apps/cli/dist/main.js question list acme-studio --board  # questions nobody else answered
 node apps/cli/dist/main.js goal sign-off acme-studio <goal-id>
@@ -144,7 +146,7 @@ providers:
     api_key_env: OPENAI_API_KEY
 ```
 
-Then point the company at a model as `<provider>/<model>`: edit `models` in `companies/<slug>/company.yaml` (for example `default: ollama/llama3.1`), or set `model:` in an agent's file, and restart the daemon. The daemon logs the providers it loaded. To search by meaning as well as by keyword, set an embedding model in `company.yaml`, such as `knowledge: { embedding_model: ollama/nomic-embed-text }`; only what everyone in the company may read is sent to it unless you also set `embed_restricted: true`. An agent whose model cannot be reached ends its wake as `failed`, with the reason in the daemon log and in the output of `agent wake`. Only the `message.send` tool works so far, so agents can talk but not yet act.
+Then point the company at a model as `<provider>/<model>`: edit `models` in `companies/<slug>/company.yaml` (for example `default: ollama/llama3.1`), or set `model:` in an agent's file, and restart the daemon. The daemon logs the providers it loaded. To search by meaning as well as by keyword, set an embedding model in `company.yaml`, such as `knowledge: { embedding_model: ollama/nomic-embed-text }`; only what everyone in the company may read is sent to it unless you also set `embed_restricted: true`. An agent whose model cannot be reached ends its wake as `failed`, with the reason in the daemon log and in the output of `agent wake`. Agents use the tools their files grant them: they plan, assign, review and audit work, and search, write and curate the wiki. Results are text for now; workspaces for real deliverables come later.
 
 ## What it might look like
 
