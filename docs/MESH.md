@@ -255,6 +255,8 @@ This is an **available-under-partition** design, not a consensus design. Leases 
 - Contested coordination leases may be doubly held during a partition. The cost is repair after the merge, not corruption.
 - If you need linearizable coordination, that is a different system (a Raft-style leader); the minority side of a partition could not make progress. We rejected that trade-off for a roaming, often-offline fleet ([ADR-0017](adr/0017-overseer-deterministic-control-plane-and-fenced-leases.md)).
 
+**First steps** ([ADR-0031](adr/0031-roaming-part-3-the-overseer-presence-and-placement.md)). The Overseer starts with where agents work. Presence is observed rather than leased: each office keeps when it last heard from the others, and sync carries those times between offices. Until there are actions that must not be repeated, the present office with the lowest id writes the Overseer's entries, instead of a `placement` lease holder. When an office is away with agents homed there, it records `office.away`, which wakes the CEO, and after `placement.fallback_minutes` it moves the agents still stranded.
+
 ## 8. Placement and capabilities
 
 ### Capabilities an office advertises
@@ -317,6 +319,8 @@ flowchart TD
 - Each agent has a **home office** and is woken there by default. A **handoff event** with a handoff note re-homes it.
 - An agent can opt in to **roaming**: any office may wake it under a per-wake contested lease with fencing. Its private memory replicates (encrypted) to the offices allowed to host it.
 - If a task needs capabilities the assignee's home lacks, there are three options: assign it to an agent homed elsewhere, re-home the agent, or **second** the agent to the other office for that task **(proposed)**.
+
+**First steps** ([ADR-0031](adr/0031-roaming-part-3-the-overseer-presence-and-placement.md)). Until tasks run in workspaces, work is placed by where its agents work. Offices advertise their OS and architecture, model providers, tools on `PATH` and labels from `config.yaml` in `office.advertised`. An agent file's `placement` block requires, prefers or pins them, and an office is eligible for an agent only if it also serves the agent's model provider. The Board's `agent move`, the CEO's `org.place` and the Overseer's fallback all choose among eligible offices.
 
 ## 9. Working while apart
 

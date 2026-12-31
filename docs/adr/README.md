@@ -33,8 +33,8 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by ADR-N
 | [0014](0014-tooling-biome-vitest-conventional-commits.md) | Tooling: Biome, Vitest and Conventional Commits | Accepted |
 | [0015](0015-mesh-of-offices-for-roaming.md) | Mesh of offices for roaming | Accepted |
 | [0016](0016-per-office-signed-event-dag-with-checkpoints.md) | Per-office signed event DAG with checkpoints | Accepted (amended by 0029) |
-| [0017](0017-overseer-deterministic-control-plane-and-fenced-leases.md) | Overseer: deterministic control plane and fenced leases | Accepted |
-| [0018](0018-placement-and-capabilities.md) | Placement and capabilities | Accepted |
+| [0017](0017-overseer-deterministic-control-plane-and-fenced-leases.md) | Overseer: deterministic control plane and fenced leases | Accepted (refined by 0031) |
+| [0018](0018-placement-and-capabilities.md) | Placement and capabilities | Accepted (refined by 0031) |
 | [0019](0019-offline-authority-failover-and-budget-allowances.md) | Offline authority, failover and budget allowances | Accepted |
 | [0020](0020-conflict-resolution-ladder.md) | Conflict resolution ladder | Accepted (amended by 0026, 0029) |
 | [0021](0021-office-trust-enrollment-keys-and-revocation.md) | Office trust: enrollment, keys and revocation | Accepted (amended by 0029, 0030) |
@@ -47,3 +47,4 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by ADR-N
 | [0028](0028-v0-1-release-real-providers-scenario-and-packaging.md) | The v0.1 release: real providers, the scenario and packaging | Accepted |
 | [0029](0029-roaming-part-1-sync-pairing-company-files-and-home-offices.md) | Roaming, part 1: sync, pairing, company files and home offices | Accepted |
 | [0030](0030-roaming-part-2-trust-between-offices.md) | Roaming, part 2: trust between offices | Accepted |
+| [0031](0031-roaming-part-3-the-overseer-presence-and-placement.md) | Roaming, part 3: the Overseer, presence and placement | Accepted |

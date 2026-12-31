@@ -1,6 +1,6 @@
 # ADR-0017: Overseer: deterministic control plane and fenced leases
 
-- **Status:** Accepted
+- **Status:** Accepted (refined by [ADR-0031](0031-roaming-part-3-the-overseer-presence-and-placement.md): presence is observed and carried in sync rather than recorded, and until there are actions that must not be repeated, the present office with the lowest id acts instead of a `placement` lease holder)
 - **Date:** 2026-12-30
 - **Deciders:** project maintainers
 
