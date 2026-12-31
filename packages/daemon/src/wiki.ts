@@ -3,6 +3,7 @@ import {
   knowledgeBatchDenial,
   type PageRecord,
   pagePathFor,
+  resolvePageRef,
 } from '@directorate/core';
 import {
   type ActorRef,
@@ -23,9 +24,6 @@ import type { HostedCompany } from './companies.js';
 import { ApiError } from './errors.js';
 
 /** The wiki and knowledge candidates as the Board sees and edits them (ADR-0026). */
-
-/** Shortest page id prefix accepted in place of a whole id. */
-const PAGE_REF_MIN = 8;
 
 type CreatePage = ReturnType<typeof createPageRequestSchema.parse>;
 
@@ -157,25 +155,10 @@ export function listCandidates(
 
 /** Finds a page by id, a unique prefix of its id, or its path. */
 export function findPage(company: HostedCompany, ref: string): PageRecord {
-  const { pages } = company.runner.state.knowledge;
-  const exact = pages[ref];
-  if (exact) return exact;
-  let matches: PageRecord[] = [];
-  if (ref.toLowerCase().startsWith('wiki/')) {
-    const path = ref.toLowerCase();
-    matches = Object.values(pages).filter((p) => p.path === path);
-  } else if (ref.length >= PAGE_REF_MIN) {
-    matches = Object.values(pages).filter((p) => p.id.startsWith(ref));
-  }
-  if (matches.length > 1) {
-    throw new ApiError(
-      'bad_request',
-      `"${ref}" matches ${matches.length} pages; use more of the id`,
-    );
-  }
-  const found = matches[0];
-  if (!found) throw new ApiError('not_found', `No page "${ref}" in ${company.slug}`);
-  return found;
+  const found = resolvePageRef(company.runner.state.knowledge, ref);
+  if (found.ok) return found.page;
+  if (found.ambiguous) throw new ApiError('bad_request', found.reason);
+  throw new ApiError('not_found', `No page "${ref}" in ${company.slug}`);
 }
 
 function pageWritten(payload: WikiPageWrittenPayload): EventDraft {

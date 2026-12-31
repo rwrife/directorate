@@ -68,6 +68,36 @@ export interface PageSection {
 const HEADING = /^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/;
 const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 
+interface ScannedLine {
+  readonly text: string;
+  readonly heading: {
+    readonly level: number;
+    readonly title: string;
+    readonly anchor: string;
+  } | null;
+}
+
+/** A page body's lines, with its headings (outside code fences) and their unique anchors. */
+function scanLines(body: string): ScannedLine[] {
+  const used = new Set<string>();
+  let fence: string | null = null;
+  return body.split(/\r?\n/).map((text) => {
+    const marker = FENCE.exec(text)?.[1];
+    if (marker) {
+      if (fence === null) fence = marker;
+      else if (marker[0] === fence[0] && marker.length >= fence.length) fence = null;
+    }
+    const heading = fence === null && !marker ? HEADING.exec(text) : null;
+    if (!heading) return { text, heading: null };
+    const title = heading[2] as string;
+    const base = slugify(title) || 'section';
+    let anchor = base;
+    for (let n = 2; used.has(anchor); n++) anchor = `${base}-${n}`;
+    used.add(anchor);
+    return { text, heading: { level: (heading[1] as string).length, title, anchor } };
+  });
+}
+
 /**
  * A page body split at its headings, ignoring lines inside code fences. Sections with no text of
  * their own are left out; their headings still title the sections under them.
@@ -76,33 +106,38 @@ export function pageSections(body: string): PageSection[] {
   const sections: { anchor: string | null; headings: string[]; lines: string[] }[] = [
     { anchor: null, headings: [], lines: [] },
   ];
-  const used = new Set<string>();
-  const stack: { level: number; text: string }[] = [];
-  let fence: string | null = null;
-  for (const line of body.split(/\r?\n/)) {
-    const marker = FENCE.exec(line)?.[1];
-    if (marker) {
-      if (fence === null) fence = marker;
-      else if (marker[0] === fence[0] && marker.length >= fence.length) fence = null;
-    }
-    const heading = fence === null && !marker ? HEADING.exec(line) : null;
+  const stack: { level: number; title: string }[] = [];
+  for (const line of scanLines(body)) {
+    const { heading } = line;
     if (heading) {
-      const level = (heading[1] as string).length;
-      const text = heading[2] as string;
-      while ((stack.at(-1)?.level ?? 0) >= level) stack.pop();
-      stack.push({ level, text });
-      const base = slugify(text) || 'section';
-      let anchor = base;
-      for (let n = 2; used.has(anchor); n++) anchor = `${base}-${n}`;
-      used.add(anchor);
-      sections.push({ anchor, headings: stack.map((h) => h.text), lines: [] });
+      while ((stack.at(-1)?.level ?? 0) >= heading.level) stack.pop();
+      stack.push(heading);
+      sections.push({ anchor: heading.anchor, headings: stack.map((h) => h.title), lines: [] });
       continue;
     }
-    sections.at(-1)?.lines.push(line);
+    sections.at(-1)?.lines.push(line.text);
   }
   return sections
     .map((s) => ({ anchor: s.anchor, headings: s.headings, text: s.lines.join('\n').trim() }))
     .filter((s) => s.text.length > 0);
+}
+
+/**
+ * One section of a page in full: its heading and everything under it, subsections included.
+ * Null if no heading has that anchor.
+ */
+export function pageSectionText(body: string, anchor: string): string | null {
+  const lines = scanLines(body);
+  const start = lines.findIndex((l) => l.heading?.anchor === anchor);
+  const level = lines[start]?.heading?.level;
+  if (level === undefined) return null;
+  let end = start + 1;
+  while (end < lines.length && !((lines[end]?.heading?.level ?? 7) <= level)) end++;
+  return lines
+    .slice(start, end)
+    .map((l) => l.text)
+    .join('\n')
+    .trim();
 }
 
 export interface CorpusOptions {

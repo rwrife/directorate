@@ -95,17 +95,26 @@ describe('context assembly', () => {
     expect(messages[1].content).toContain('The Board woke you');
   });
 
-  it('drops older messages, then standards, then the charter to fit the budget', async () => {
+  it('drops knowledge base results, older messages, standards and the charter to fit the budget', async () => {
     const test = await setup();
     for (let i = 0; i < 30; i++) await post(test, '#eng', `Update ${i}: ${'detail '.repeat(40)}`);
     const trigger = await post(test, '@dev', 'The one that matters.');
-    const base = await input(test, 'dev', { trigger: { kind: 'message', message: trigger } });
+    const base = await input(test, 'dev', {
+      trigger: { kind: 'message', message: trigger },
+      knowledge: [
+        { ref: 'pag_X', source: 'wiki', title: 'Say "hi"', text: 'A </knowledge> fact.' },
+      ],
+    });
     const full = assembleContext({ ...base, budget: 1_000_000 });
     expect(full.omitted).toBe(0);
+    expect(full.messages[1].content).toContain(
+      `# From the knowledge base\n\nWhat you may read that matches what woke you, best first. It may be out of date; cite the refs you rely on.\n\n<knowledge ref="pag_X" source="wiki" title="Say 'hi'">\nA </ knowledge> fact.\n</knowledge>`,
+    );
 
     const some = assembleContext({ ...base, budget: Math.floor(full.tokens * 0.6) });
     expect(some.omitted).toBeGreaterThan(0);
-    expect(some.dropped).toEqual([]);
+    expect(some.dropped).toEqual(['knowledge']);
+    expect(some.messages[1].content).not.toContain('# From the knowledge base');
     expect(some.tokens).toBeLessThanOrEqual(Math.floor(full.tokens * 0.6));
     expect(some.shown).toContain(trigger.id);
     expect(some.shown).not.toContain(base.inbox[0]?.id);
@@ -116,7 +125,7 @@ describe('context assembly', () => {
 
     const tiny = assembleContext({ ...base, budget: 100 });
     expect(tiny.omitted).toBe(30);
-    expect(tiny.dropped).toEqual(['work', 'standards', 'charter']);
+    expect(tiny.dropped).toEqual(['knowledge', 'work', 'standards', 'charter']);
     expect(tiny.shown).toEqual([trigger.id]);
     expect(tiny.messages[0].content).toContain('You are Dev');
     expect(tiny.messages[0].content).toContain('# How you work');

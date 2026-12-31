@@ -4,7 +4,12 @@ import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { foundCompany, instantiateTemplate, systemClock } from '@directorate/core';
-import { chatCompletion, functionCall, startFakeChatServer } from '@directorate/providers/testing';
+import {
+  chatCompletion,
+  type FakeChatRequest,
+  functionCall,
+  startFakeChatServer,
+} from '@directorate/providers/testing';
 import {
   type AgentDetail,
   type AgentsPage,
@@ -1279,6 +1284,130 @@ describe('knowledge', () => {
     daemon = await start();
     expect(await entries()).toBe(recorded);
     expect(await read(schedule.path)).toContain('version: 3\n');
+  });
+});
+
+describe('agents and the knowledge base', () => {
+  /** What each tool call in a request's conversation returned, parsed. */
+  const toolResults = (request: FakeChatRequest) =>
+    (request.body.messages as { role: string; content: string }[])
+      .filter((m) => m.role === 'tool')
+      .map((m) => (m.content.startsWith('Error') ? m.content : JSON.parse(m.content)));
+
+  it('lets agents search, read and propose pages, and the curator publish them', async () => {
+    const fake = await startFakeChatServer();
+    try {
+      await writeFile(
+        join(home, 'config.yaml'),
+        `schema: 1\nproviders:\n  local:\n    kind: openai-compatible\n    base_url: ${fake.url}\n`,
+      );
+      const first = await start();
+      await createCompany(first, { name: 'Acme' });
+      await stop(first);
+      const file = join(home, 'companies', 'acme', 'company.yaml');
+      await writeFile(
+        file,
+        (await readFile(file, 'utf8')).replaceAll('mock/scripted', 'local/tiny'),
+      );
+      const daemon = await start();
+      const wiki = '/v1/companies/acme/wiki';
+      const page = (
+        await api<MutationResponse<PageDetail>>(daemon, wiki, {
+          method: 'POST',
+          body: { title: 'Release schedule', kind: 'faq', body: 'We release on Fridays.' },
+        })
+      ).body.data;
+
+      // The head of engineering looks the schedule up and proposes a change to it.
+      fake.reply(
+        {
+          body: chatCompletion({
+            tool_calls: [
+              functionCall('knowledge_search', { query: 'when do we release' }, 'call_1'),
+              functionCall('wiki_read', { ref: page.path }, 'call_2'),
+            ],
+          }),
+        },
+        (request) => {
+          const read = toolResults(request)[1];
+          return {
+            body: chatCompletion({
+              tool_calls: [
+                functionCall('wiki_write', {
+                  page: read.page,
+                  base: read.revision,
+                  body: 'We release on Fridays at noon.',
+                }),
+              ],
+            }),
+          };
+        },
+        { body: chatCompletion({ content: 'Proposed a change.' }) },
+      );
+      await api(daemon, '/v1/companies/acme/agents/eng-head/wake', { method: 'POST' });
+      const offered = JSON.stringify(fake.requests[0]?.body.tools);
+      for (const tool of ['knowledge_search', 'wiki_read', 'wiki_write']) {
+        expect(offered).toContain(`"name":"${tool}"`);
+      }
+      const [search, read] = toolResults(fake.requests[1] as FakeChatRequest);
+      expect(search.results[0]).toMatchObject({ ref: page.id, title: 'Release schedule' });
+      expect(read).toMatchObject({ page: page.id, revision: page.revision });
+      const [, , proposal] = toolResults(fake.requests[2] as FakeChatRequest);
+      expect(proposal).toMatchObject({ ok: true, status: 'proposed', page: page.id });
+      const candidates = await api<DataResponse<CandidateInfo[]>>(
+        daemon,
+        '/v1/companies/acme/knowledge/candidates',
+      );
+      expect(candidates.body.data).toEqual([
+        expect.objectContaining({
+          id: proposal.candidate,
+          proposedBy: expect.objectContaining({ name: '@eng-head' }),
+        }),
+      ]);
+
+      // The CKO, the curator, reads the proposal and publishes it.
+      fake.reply(
+        {
+          body: chatCompletion({
+            tool_calls: [functionCall('wiki_read', { ref: proposal.candidate })],
+          }),
+        },
+        (request) => {
+          const candidate = toolResults(request).at(-1);
+          return {
+            body: chatCompletion({
+              tool_calls: [
+                functionCall('wiki_write', {
+                  page: candidate.page,
+                  base: candidate.current_revision,
+                  body: candidate.body,
+                  resolves: [candidate.candidate],
+                }),
+              ],
+            }),
+          };
+        },
+        { body: chatCompletion({ content: 'Published.' }) },
+      );
+      await api(daemon, '/v1/companies/acme/agents/cko/wake', { method: 'POST' });
+      const published = (await api<DataResponse<PageDetail>>(daemon, `${wiki}/${page.id}`)).body
+        .data;
+      expect(published).toMatchObject({
+        version: 2,
+        body: 'We release on Fridays at noon.',
+        candidates: [proposal.candidate],
+      });
+      expect(published.revisions[1]?.by.name).toBe('@cko');
+      await daemon.companies.require('acme').wiki.flush();
+      const mirrored = await readFile(
+        join(home, 'companies', 'acme', ...page.path.split('/')),
+        'utf8',
+      );
+      expect(mirrored).toContain('version: 2\n');
+      expect(daemon.companies.require('acme').runner.state.rejected).toEqual([]);
+    } finally {
+      await fake.close();
+    }
   });
 });
 

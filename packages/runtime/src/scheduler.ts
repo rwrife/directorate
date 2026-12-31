@@ -2,6 +2,7 @@ import {
   type Clock,
   type CompanyDefinition,
   type CompanyModel,
+  type KnowledgeSearch,
   type Ledger,
   type MessageRecord,
   type ModelProvider,
@@ -58,6 +59,8 @@ export interface SchedulerOptions {
   /** Wake agents for messages, mentions and work. When false, only manual wakes run. Default true. */
   readonly automatic?: boolean;
   readonly ids?: IdSource;
+  /** The company's knowledge search, shared by its wakes (ADR-0026). */
+  readonly search?: KnowledgeSearch;
   /** How often to check tasks for stalls, in milliseconds. Default one minute. */
   readonly heartbeatCheckMs?: number;
   /** Called after every wake, for logging. */
@@ -349,6 +352,7 @@ export class Scheduler {
         trigger: pending.trigger,
         signal: this.#abort.signal,
         ...(this.#options.ids ? { ids: this.#options.ids } : {}),
+        ...(this.#options.search ? { search: this.#options.search } : {}),
       });
     } catch (error) {
       this.#options.onError?.(error);

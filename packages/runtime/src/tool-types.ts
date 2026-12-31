@@ -1,4 +1,10 @@
-import type { CompanyDefinition, CompanyModel, OrgIndexEntry, ToolSpec } from '@directorate/core';
+import type {
+  CompanyDefinition,
+  CompanyModel,
+  KnowledgeSearch,
+  OrgIndexEntry,
+  ToolSpec,
+} from '@directorate/core';
 import type { EventDraft, IdSource, JsonValue, SignedEvent } from '@directorate/shared';
 
 /** What a tool call acts on: the company as it is now, and who is acting. */
@@ -15,6 +21,8 @@ export interface ToolRun {
   /** The wake's `agent.woke` entry. */
   readonly causationId: string | null;
   readonly correlationId: string;
+  /** The company's knowledge search (ADR-0026). */
+  readonly search: KnowledgeSearch;
 }
 
 /** A refusal, or the entries to write and what to tell the model once they are written. */

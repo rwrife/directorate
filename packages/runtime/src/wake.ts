@@ -6,7 +6,9 @@ import {
   type CompanyModel,
   estimateRequestTokens,
   inboxOf,
+  KnowledgeSearch,
   type Ledger,
+  MemoryTextIndex,
   type MessageRecord,
   type ModelProvider,
   type ModelResponse,
@@ -28,7 +30,8 @@ import {
   type WakeOutcome,
   type WakeTriggerKind,
 } from '@directorate/shared';
-import { type AssembledContext, assembleContext } from './context.js';
+import { type AssembledContext, assembleContext, type KnowledgeExcerpt } from './context.js';
+import { wakeKnowledge } from './knowledge-context.js';
 import { offeredTools, toolNamed } from './tools.js';
 
 /**
@@ -61,6 +64,11 @@ export interface WakeOptions {
   readonly agent: string;
   readonly trigger: WakeTrigger;
   readonly ids?: IdSource;
+  /**
+   * The company's knowledge search (ADR-0026). Without one, the wake indexes the company itself,
+   * which is fine for tests and slow for large companies.
+   */
+  readonly search?: KnowledgeSearch;
   /** Aborting stops the wake; it ends as `failed` with error `interrupted`. */
   readonly signal?: AbortSignal;
 }
@@ -144,6 +152,8 @@ class Wake {
   readonly #wake: string;
   readonly #correlationId: string;
   readonly #ids: IdSource;
+  readonly #search: KnowledgeSearch;
+  readonly #ownSearch: boolean;
   readonly #events: SignedEvent[] = [];
   readonly #posted: string[] = [];
   #woke: SignedEvent | undefined;
@@ -170,9 +180,21 @@ class Wake {
     this.#wake = run.wake;
     this.#correlationId = run.correlationId;
     this.#ids = run.ids;
+    this.#ownSearch = !options.search;
+    this.#search =
+      options.search ??
+      new KnowledgeSearch(new MemoryTextIndex(), { now: () => options.clock.now() });
   }
 
   async run(): Promise<WakeResult> {
+    try {
+      return await this.#run();
+    } finally {
+      if (this.#ownSearch) this.#search.close();
+    }
+  }
+
+  async #run(): Promise<WakeResult> {
     const { trigger } = this.#options;
     const notice = this.#notice;
     [this.#woke] = await this.#append({
@@ -188,12 +210,25 @@ class Wake {
     const started = this.#options.clock.now();
     const model = await this.#options.state();
     const tools = offeredTools(this.#agent.tools);
+    const inbox = inboxOf(model.org, model.messaging, this.#agent.id);
+    let knowledge: KnowledgeExcerpt[] = [];
+    try {
+      knowledge = wakeKnowledge(this.#search, model, {
+        viewer: this.#actor,
+        trigger: this.#trigger,
+        notice,
+        inbox,
+      });
+    } catch {
+      // The knowledge base is a help, not a requirement: a wake goes on without it.
+    }
     const context: AssembledContext = assembleContext({
       model,
       definition: this.#options.definition,
       agent: this.#agent,
       trigger: { kind: trigger.kind, message: this.#trigger, notice },
-      inbox: inboxOf(model.org, model.messaging, this.#agent.id),
+      inbox,
+      knowledge,
       tools,
       budget: this.#options.limits.contextTokens,
     });
@@ -352,6 +387,7 @@ class Wake {
       hops: (this.#trigger?.hops ?? 0) + 1,
       causationId: this.#woke?.id ?? null,
       correlationId: this.#correlationId,
+      search: this.#search,
     });
     if ('error' in plan) return failed(plan.error);
     const events = await this.#append(...plan.drafts);

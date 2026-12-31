@@ -367,8 +367,10 @@ export class CompanyService {
     await runner.idle();
     const { logger, office, clock, provider, agents } = this.#options;
     const handle = (agent: string) => runner.state.org.agents[agent]?.handle ?? agent;
+    const search = new KnowledgeSearch(new SqliteTextIndex(), { now: () => clock.now() });
     const scheduler = new Scheduler({
       ledger: opened.ledger,
+      search,
       state: async () => {
         await runner.idle();
         return runner.state;
@@ -422,7 +424,7 @@ export class CompanyService {
       runner,
       unfollow,
       scheduler,
-      search: new KnowledgeSearch(new SqliteTextIndex(), { now: () => clock.now() }),
+      search,
       wiki,
       definition,
       head: (await git?.head(dir)) ?? null,
