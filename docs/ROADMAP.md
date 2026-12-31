@@ -174,7 +174,14 @@ Builds the [mesh](MESH.md) on the Phase 1 foundations, in parts, each with its o
 4. The owners: the `conflict` notice, the wake, `conflict.resolve` and `conflict.escalate` for agents, and the demo model. ✅ (#144)
 5. Tests across offices: pages merging, owners and the Board resolving, and conflicts waiting for the Board, across daemons in CI, with invariant 11 in the simulator. ✅ (#145)
 
-Later parts: repair and money (settled history, checkpoints, contributions, allowances, and placing tasks with execution leases once they run in workspaces); reach and views (the git relay and rotating the company key, LAN discovery, the mesh views).
+**Part 5** ([ADR-0033](adr/0033-roaming-part-5-spending-while-apart.md)): spending while apart. Offices that cannot see each other's spend each spend only a share of what the others have not spent, so between them they spend about what was left when they separated.
+
+1. Design: ADR-0033.
+2. Spending apart: spend by office, weights, `allowances.apart_minutes`, the allowance in `core`, and the scheduler using it.
+3. Views: `budget show` and the API.
+4. Tests across offices: offices spending apart in the simulator, and a desk and a laptop on a small budget across daemons in CI.
+
+Later parts: repair (settled history, checkpoints, contributions, and placing tasks with execution leases once they run in workspaces); reach and views (the git relay and rotating the company key, LAN discovery, the mesh views).
 
 **Definition of done:** a simulated three-office company survives partitions, offline gaps and a revoked office in CI, converging to identical projections with every mesh invariant holding; then the same scenario runs across real machines.
 

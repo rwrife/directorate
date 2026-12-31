@@ -1,6 +1,6 @@
 # ADR-0019: Offline authority, failover and budget allowances
 
-- **Status:** Accepted
+- **Status:** Accepted (refined by [ADR-0033](0033-roaming-part-5-spending-while-apart.md): allowances worked out from the ledger and presence rather than carved by the CFO)
 - **Date:** 2026-12-30
 - **Deciders:** project maintainers
 

@@ -35,7 +35,7 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by ADR-N
 | [0016](0016-per-office-signed-event-dag-with-checkpoints.md) | Per-office signed event DAG with checkpoints | Accepted (amended by 0029) |
 | [0017](0017-overseer-deterministic-control-plane-and-fenced-leases.md) | Overseer: deterministic control plane and fenced leases | Accepted (refined by 0031) |
 | [0018](0018-placement-and-capabilities.md) | Placement and capabilities | Accepted (refined by 0031) |
-| [0019](0019-offline-authority-failover-and-budget-allowances.md) | Offline authority, failover and budget allowances | Accepted |
+| [0019](0019-offline-authority-failover-and-budget-allowances.md) | Offline authority, failover and budget allowances | Accepted (refined by 0033) |
 | [0020](0020-conflict-resolution-ladder.md) | Conflict resolution ladder | Accepted (amended by 0026, 0029) |
 | [0021](0021-office-trust-enrollment-keys-and-revocation.md) | Office trust: enrollment, keys and revocation | Accepted (amended by 0029, 0030) |
 | [0022](0022-sync-transports-workspaces-and-version-skew.md) | Sync, transports, workspaces and version skew | Accepted (amended by 0030) |
@@ -49,3 +49,4 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by ADR-N
 | [0030](0030-roaming-part-2-trust-between-offices.md) | Roaming, part 2: trust between offices | Accepted |
 | [0031](0031-roaming-part-3-the-overseer-presence-and-placement.md) | Roaming, part 3: the Overseer, presence and placement | Accepted |
 | [0032](0032-roaming-part-4-conflicts-and-the-resolution-ladder.md) | Roaming, part 4: conflicts and the resolution ladder | Accepted |
+| [0033](0033-roaming-part-5-spending-while-apart.md) | Roaming, part 5: spending while apart | Accepted |
