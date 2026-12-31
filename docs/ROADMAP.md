@@ -146,7 +146,17 @@ Builds the [mesh](MESH.md) on the Phase 1 foundations, in parts, each with its o
 6. Pairing: `office invite`, `office join` and `office revoke`. ✅ (#122, #123)
 7. Two offices in CI: daemons pair, sync both ways, work at their agents' home offices, edit the same files and converge, including after a partition. ✅ (#124)
 
-Later parts: trust and finality (Board keys, key rotation, revocation frontiers, checkpoints, the protocol floor); the Overseer (capabilities, task leases, failover, placement); repair and money (conflict records, contributions, allowances); reach and views (the git relay, LAN discovery, the mesh views).
+**Part 2** ([ADR-0030](adr/0030-roaming-part-2-trust-between-offices.md)): trust between offices. A revoked office cannot reach back into history, a server can serve a company without acting for the Board, a revoked office cannot read the others' traffic, a forking office is cut off, and mixed versions stop instead of diverging.
+
+1. Design: ADR-0030. ✅ (#125)
+2. Causal trust: vectors, trust decided in two passes, frontiers from the revocation's causal past, voiding with rewinds, and Board devices revoking each other.
+3. Forks: both branches kept as evidence and exchanged in sync, the office void from the fork, and pulling an office's own entries before it writes.
+4. Board keys: a Board signature on every Board entry, offices without Board authority, `office invite --board`, and `board grant`, `board revoke`, `board list` and `board adopt`.
+5. Sealing: box keys served signed from `/mesh/v1/office`, and each request sealed to the receiving office.
+6. The protocol floor: protocol 2, `protocol.raised`, entries judged by the floor in their past, and read-only offices.
+7. Tests across offices: Board authority, backdating, sealing, forks and the floor across daemons in CI.
+
+Later parts: the Overseer (capabilities, task leases, failover, placement); repair and money (settled history, checkpoints, conflict records, contributions, allowances); reach and views (the git relay and rotating the company key, LAN discovery, the mesh views).
 
 **Definition of done:** a simulated three-office company survives partitions, offline gaps and a revoked office in CI, converging to identical projections with every mesh invariant holding; then the same scenario runs across real machines.
 
