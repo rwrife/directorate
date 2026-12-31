@@ -381,6 +381,10 @@ Sandboxed execution, egress allowlists, secrets in the OS keychain (encrypted-fi
 | `GET`, `PATCH /v1/companies/:slug` | Company detail (offices, departments, agents, org problems, repo commit); change the autonomy level. |
 | `GET /v1/companies/:slug/agents` | Hired agents (identity and status from the ledger, model from their files) and any disagreements between the two. |
 | `GET /v1/companies/:slug/agents/:ref` | One agent by id or handle, with tools, skills and persona. |
+| `GET /v1/companies/:slug/agents/:ref/inbox` | The agent's unread messages: its channels plus mentions, excluding its own. |
+| `GET /v1/companies/:slug/channels` | `#company`, every department channel, and direct conversations that have messages. |
+| `GET /v1/companies/:slug/channels/:channel/messages?limit` | The latest messages of a channel, named by id, `#name` or `@handle` (a DM with the Board). |
+| `POST /v1/companies/:slug/messages` | The Board posts to `@handle`, `#company`, `#<department>` or a channel id; `@mentions` are resolved now. |
 | `GET /v1/companies/:slug/events?after&limit` | Page through this office's copy of the ledger by local `seq`. |
 | `POST /v1/daemon/shutdown` | Stop the daemon gracefully. |
 | WS `/v1/events/stream?company&after` | Backlog after the cursor, a `caught_up` marker, then live events. |

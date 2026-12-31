@@ -3,7 +3,13 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type RunningDaemon, silentLogger, startDaemon } from '@directorate/daemon';
-import type { AgentDetail, AgentsPage, CompanyDetail, EventsPage } from '@directorate/shared';
+import type {
+  AgentDetail,
+  AgentsPage,
+  CompanyDetail,
+  EventsPage,
+  MessageInfo,
+} from '@directorate/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { type CliIo, run } from './cli.js';
 import { DaemonClient } from './client.js';
@@ -301,6 +307,73 @@ describe('agent commands', () => {
     });
     expect((await cli(['agent', 'list', 'nope'])).code).toBe(1);
     expect((await cli(['agent', 'show', 'acme'])).code).toBe(2);
+  });
+});
+
+describe('messaging commands', () => {
+  beforeEach(async () => {
+    await startInProcess();
+    await cli(['company', 'create', 'Acme']);
+  });
+
+  it('posts, lists channels, reads them and shows inboxes', async () => {
+    const posted = await cli(['message', 'post', 'acme', '#company', 'Hello @cto and @ceo']);
+    expect(posted.code).toBe(0);
+    expect(posted.stdout).toMatch(/^Posted [0-9a-f]{10} to #company \(mentions @cto, @ceo\)\n$/);
+
+    const dm = JSON.parse(
+      (await cli(['message', 'post', 'acme', '@ceo', 'Line one\nLine two', '--json'])).stdout,
+    ) as MessageInfo;
+    const reply = await cli([
+      'message',
+      'post',
+      'acme',
+      '@ceo',
+      'And another thing',
+      '--reply-to',
+      dm.id.slice(0, 10),
+    ]);
+    expect(reply.stdout).toContain('to @ceo + board');
+
+    const channels = await cli(['channel', 'list', 'acme']);
+    expect(channels.stdout.split('\n')[0]).toMatch(/^CHANNEL\s+MESSAGES\s+LAST MESSAGE\s+ID$/);
+    expect(channels.stdout).toMatch(/^#company\s+1\s+\d{4}-\d\d-\d\d \d\d:\d\d\s+company$/m);
+    expect(channels.stdout).toMatch(/^#engineering\s+0\s+-\s+dept:engineering$/m);
+    expect(channels.stdout).toMatch(/^@ceo \+ board\s+2\s+/m);
+
+    const read = await cli(['messages', 'acme', '@ceo']);
+    const lines = read.stdout.trimEnd().split('\n');
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toMatch(/^[0-9a-f]{10} {2}\d{4}-\d\d-\d\d \d\d:\d\d {2}board {2}Line one$/);
+    // Continuation lines line up under the body.
+    expect(lines[1]?.indexOf('Line two')).toBe(lines[0]?.indexOf('Line one'));
+    expect(lines[2]).toMatch(/board {2}And another thing$/);
+
+    const latest = await cli(['messages', 'acme', '@ceo', '--limit', '1']);
+    expect(latest.stdout).toMatch(
+      /^\(1 earlier messages; use --limit to see more\)\n.*And another thing\n$/,
+    );
+    expect((await cli(['messages', 'acme', '#qa'])).stdout).toBe('No messages in #qa\n');
+
+    const inbox = await cli(['agent', 'inbox', 'acme', 'ceo']);
+    expect(inbox.stdout).toMatch(
+      /^[0-9a-f]{10}\s+\S+ \S+\s+#company\s+board\s+Hello @cto and @ceo$/m,
+    );
+    expect(inbox.stdout).toMatch(/@ceo \+ board\s+board\s+And another thing$/m);
+    expect((await cli(['agent', 'inbox', 'acme', 'research-head'])).stdout).toMatch(/#company/);
+  });
+
+  it('reports refused messages and bad channels', async () => {
+    expect(await cli(['message', 'post', 'acme', '@ghost', 'Hi'])).toMatchObject({
+      code: 1,
+      stderr: 'error: There is no agent @ghost\n',
+    });
+    expect((await cli(['message', 'post', 'acme', '#company', 'Hi @nobody'])).stderr).toBe(
+      'error: Unknown mention: @nobody\n',
+    );
+    expect((await cli(['messages', 'acme', '#nope'])).code).toBe(1);
+    expect((await cli(['messages', 'acme', '#company', '--limit', 'x'])).code).toBe(2);
+    expect((await cli(['message', 'post', 'acme', '#company'])).code).toBe(2);
   });
 });
 

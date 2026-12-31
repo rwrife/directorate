@@ -4,14 +4,18 @@ import {
   type AgentsPage,
   API_PREFIX,
   type ApiErrorBody,
+  type ChannelInfo,
   type CompanyDetail,
   type CompanySummary,
   type CreateCompanyRequest,
   type DataResponse,
   type EventsPage,
   type HealthResponse,
+  type MessageInfo,
+  type MessagesPage,
   type MutationResponse,
   type OfficeInfo,
+  type PostMessageRequest,
   type ShutdownResponse,
   type StreamMessage,
   type TemplateSummary,
@@ -111,6 +115,34 @@ export class DaemonClient {
 
   agents(slug: string): Promise<AgentsPage> {
     return this.#request('GET', `/companies/${enc(slug)}/agents`);
+  }
+
+  async inbox(slug: string, agent: string): Promise<MessageInfo[]> {
+    return (
+      await this.#request<DataResponse<MessageInfo[]>>(
+        'GET',
+        `/companies/${enc(slug)}/agents/${enc(agent)}/inbox`,
+      )
+    ).data;
+  }
+
+  async channels(slug: string): Promise<ChannelInfo[]> {
+    return (
+      await this.#request<DataResponse<ChannelInfo[]>>('GET', `/companies/${enc(slug)}/channels`)
+    ).data;
+  }
+
+  /** `channel` is a channel id, `#name` or `@handle` (a direct conversation with the Board). */
+  messages(slug: string, channel: string, options: { limit?: number } = {}): Promise<MessagesPage> {
+    const suffix = options.limit === undefined ? '' : `?limit=${options.limit}`;
+    return this.#request(
+      'GET',
+      `/companies/${enc(slug)}/channels/${enc(channel)}/messages${suffix}`,
+    );
+  }
+
+  postMessage(slug: string, request: PostMessageRequest): Promise<MutationResponse<MessageInfo>> {
+    return this.#request('POST', `/companies/${enc(slug)}/messages`, request, randomUUID());
   }
 
   /** `ref` is an agent id or handle. */
