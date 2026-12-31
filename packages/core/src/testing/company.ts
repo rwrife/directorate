@@ -1,4 +1,4 @@
-import type { IdSource, SignedEvent } from '@directorate/shared';
+import type { EventDraft, IdSource, SignedEvent } from '@directorate/shared';
 import { VirtualClock } from '../clock.js';
 import { type CompanyLedger, foundCompany } from '../company.js';
 import { type CompanyDefinition, instantiateTemplate } from '../company-definition.js';
@@ -55,6 +55,41 @@ export function miniTemplateFiles(): Map<string, string> {
       ),
     ],
   ]);
+}
+
+/**
+ * The mini template plus a CTO who sponsors `eng` and a `qa` department whose review gate applies
+ * to `code`, led by @qa-head.
+ */
+export function gatedTemplateFiles(): Map<string, string> {
+  const files = miniTemplateFiles();
+  files.set(
+    'departments/eng/department.yaml',
+    (files.get('departments/eng/department.yaml') as string).replace(
+      'sponsor: ceo',
+      'sponsor: cto',
+    ),
+  );
+  files.set(
+    'departments/qa/department.yaml',
+    'schema: 1\nid: qa\nname: QA\ndescription: Tests.\nhead: qa-head\nsponsor: cto\nreview_gate:\n  checks: [Tests pass]\n  applies_to: [code]\n',
+  );
+  files.set('departments/qa/standards.md', '# QA standards\n');
+  files.set(
+    'agents/eng-head.md',
+    (files.get('agents/eng-head.md') as string).replace('reports_to: ceo', 'reports_to: cto'),
+  );
+  files.set(
+    'agents/cto.md',
+    agentFile('handle: cto\nname: CTO\nrole: cto\ntier: 1\ndepartment: null\nreports_to: ceo'),
+  );
+  files.set(
+    'agents/qa-head.md',
+    agentFile(
+      'handle: qa-head\nname: QA Head\nrole: qa-head\ntier: 2\ndepartment: qa\nreports_to: cto',
+    ),
+  );
+  return files;
 }
 
 /** Gives every agent in template files these tools on top of its own. */
@@ -133,6 +168,17 @@ export async function foundTestCompany(
     return runner.state;
   };
   return { ...founded, keys, store, clock, definition, seed, runner, model };
+}
+
+/** Appends one entry and returns why the company model rejected it, or undefined if it applied. */
+export async function appendChecked(
+  test: TestCompany,
+  draft: EventDraft,
+): Promise<string | undefined> {
+  const before = (await test.model()).rejected.length;
+  await test.ledger.append(draft);
+  const { rejected } = await test.model();
+  return rejected.length > before ? rejected.at(-1)?.reason : undefined;
 }
 
 /** Posts a message as the Board and returns it as stored; throws if it is refused. */

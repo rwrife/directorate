@@ -4,18 +4,20 @@ import { applyMessagingEvent, emptyMessaging, type MessagingState } from './mess
 import { applyOrgEvent, emptyOrg, type OrgState } from './org.js';
 import type { Projection } from './projection.js';
 import { applyWakeEvent, emptyWakes, type WakeState } from './wakes.js';
+import { applyWorkEvent, emptyWork, type WorkState } from './work.js';
 
 /**
  * Everything a company's office knows from its ledger, as one projection so every part sees the
  * same history in the same order. Membership rules run first: an entry the company state rejects
  * (an office that is not enrolled, say) never reaches the other parts, and wakes are checked
- * before messaging so a rejected `agent.slept` marks nothing read. Rejections from every
+ * before messaging so a rejected `agent.slept` marks nothing read. Work comes last. Rejections from every
  * part are collected in `rejected`.
  */
 export interface CompanyModel extends CompanyState {
   readonly org: OrgState;
   readonly messaging: MessagingState;
   readonly wakes: WakeState;
+  readonly work: WorkState;
 }
 
 export const companyModelProjection: Projection<CompanyModel> = {
@@ -25,13 +27,19 @@ export const companyModelProjection: Projection<CompanyModel> = {
     org: emptyOrg(),
     messaging: emptyMessaging(),
     wakes: emptyWakes(),
+    work: emptyWork(),
   }),
   apply: applyCompanyModelEvent,
 };
 
 function applyCompanyModelEvent(model: CompanyModel, event: SignedEvent): CompanyModel {
   const company = companyProjection.apply(model, event);
-  const unchanged = { org: model.org, messaging: model.messaging, wakes: model.wakes };
+  const unchanged = {
+    org: model.org,
+    messaging: model.messaging,
+    wakes: model.wakes,
+    work: model.work,
+  };
   // The company projection keeps `rejected` unless it rejects this entry.
   if (company.rejected !== model.rejected) return { ...company, ...unchanged };
 
@@ -49,5 +57,7 @@ function applyCompanyModelEvent(model: CompanyModel, event: SignedEvent): Compan
   if ('reject' in wakes) return reject(wakes.reject);
   const messaging = applyMessagingEvent(model.messaging, org, event);
   if ('reject' in messaging) return reject(messaging.reject);
-  return { ...company, org, messaging, wakes };
+  const work = applyWorkEvent(model.work, org, event);
+  if ('reject' in work) return reject(work.reject);
+  return { ...company, org, messaging, wakes, work };
 }
