@@ -272,6 +272,11 @@ function rules(input: ContextInput): string {
       '- When a decision is above your authority (spending a lot, changing direction, anything risky), ask the Board with approval.request instead of deciding. You are woken with the answer.',
     );
   }
+  if (tools.includes('org.propose_hire')) {
+    knowledge.push(
+      '- When a department lacks people for its work, hire an individual contributor with org.propose_hire, copying a colleague with like where one fits, and say why in reason. Unless the company is autonomous, the Board approves hires first.',
+    );
+  }
   if (tools.includes('budget.manage')) {
     knowledge.push(
       "- You manage budgets: you are woken when a cap's warning or pause level is reached. Set department, agent and goal caps with budget.manage. The company's cap is the Board's, so changing it becomes a request they decide.",

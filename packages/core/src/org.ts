@@ -1,10 +1,12 @@
 import {
+  type Actor,
   type AgentHiredPayload,
   type AgentStatus,
   agentHiredPayloadSchema,
   departmentConfigLoadedPayloadSchema,
   EVENT_TYPES,
   type EventDraft,
+  type HireDefinition,
   type HireSource,
   parsePayload,
   type SignedEvent,
@@ -14,7 +16,8 @@ import { type CompanyDefinition, modelFor } from './company-definition.js';
 
 /**
  * The org as recorded in the ledger (ADR-0023): departments and the identity and lifecycle of
- * every agent. Definitions (persona, model, tools) stay in the company repo's files.
+ * every agent. Definitions (persona, model, tools) stay in the company repo's files; an agent hired
+ * at runtime also carries its definition in the ledger, from which its file is written (ADR-0027).
  */
 
 export interface DepartmentRecord {
@@ -37,7 +40,16 @@ export interface AgentRecord {
   readonly homeOffice: string;
   readonly status: AgentStatus;
   readonly source: HireSource;
+  /** The `agent.hired` entry. */
   readonly hiredBy: string;
+  /** Who hired the agent: the Board, or a director. */
+  readonly hirer: Actor;
+  readonly hiredAt: number;
+  /** A runtime hire's definition; null for template agents. */
+  readonly definition: HireDefinition | null;
+  /** The colleague who shows a runtime hire around. */
+  readonly buddy: string | null;
+  readonly reason: string;
 }
 
 export interface OrgState {
@@ -78,7 +90,10 @@ export function applyOrgEvent(org: OrgState, company: CompanyState, event: Signe
       const parsed = parsePayload(agentHiredPayloadSchema, event.payload);
       if (!parsed.ok) return { reject: parsed.reason };
       const payload: AgentHiredPayload = parsed.value;
-      if (event.actor !== 'board') return { reject: 'Only the Board can hire in this version' };
+      if (event.actor !== 'board') {
+        const refused = directorHireRefusal(org, event.actor, payload);
+        if (refused) return { reject: refused };
+      }
       if (org.agents[payload.agent]) return { reject: 'The agent is already hired' };
       if (org.handles[payload.handle]) {
         return { reject: `The handle @${payload.handle} is already taken` };
@@ -92,6 +107,10 @@ export function applyOrgEvent(org: OrgState, company: CompanyState, event: Signe
       if (company.offices[payload.homeOffice]?.status !== 'enrolled') {
         return { reject: 'The home office is not enrolled' };
       }
+      const buddy = payload.buddy ?? null;
+      if (buddy !== null && org.agents[buddy]?.status !== 'active') {
+        return { reject: 'The buddy is not an active agent' };
+      }
       const record: AgentRecord = {
         id: payload.agent,
         handle: payload.handle,
@@ -104,6 +123,11 @@ export function applyOrgEvent(org: OrgState, company: CompanyState, event: Signe
         status: 'active',
         source: payload.source,
         hiredBy: event.id,
+        hirer: event.actor,
+        hiredAt: event.ts,
+        definition: payload.definition ?? null,
+        buddy,
+        reason: payload.reason ?? '',
       };
       return {
         ...org,
@@ -115,6 +139,31 @@ export function applyOrgEvent(org: OrgState, company: CompanyState, event: Signe
     default:
       return org;
   }
+}
+
+/**
+ * A director hires only individual contributors, with their definition, into an existing
+ * department and reporting to its head (ADR-0027).
+ */
+function directorHireRefusal(
+  org: OrgState,
+  actor: string,
+  payload: AgentHiredPayload,
+): string | null {
+  const director = org.agents[actor];
+  if (director?.status !== 'active' || director.tier !== 1) {
+    return 'Only the Board or a director hires';
+  }
+  if (payload.tier !== 3) return 'A director hires only individual contributors';
+  if (payload.source !== 'hire' || !payload.definition) {
+    return "A director hires with the agent's definition";
+  }
+  const department = payload.department === null ? undefined : org.departments[payload.department];
+  if (!department) return 'An individual contributor belongs to a department';
+  if (payload.reportsTo !== department.head) {
+    return `A hire in #${department.id} reports to its head, @${department.head}`;
+  }
+  return null;
 }
 
 /**
@@ -150,7 +199,7 @@ export function orgSeedDrafts(
         (a.frontmatter.handle < b.frontmatter.handle ? -1 : 1),
     )
     .map(({ frontmatter: a }): EventDraft => {
-      const payload: AgentHiredPayload = {
+      const payload = {
         agent: a.id as string,
         handle: a.handle,
         name: a.name,
@@ -160,7 +209,7 @@ export function orgSeedDrafts(
         reportsTo: a.reports_to,
         homeOffice: options.homeOffice,
         source: 'template',
-      };
+      } satisfies AgentHiredPayload;
       return {
         type: EVENT_TYPES.agentHired,
         actor: 'board',
@@ -207,13 +256,14 @@ export function buildOrgIndex(definition: CompanyDefinition, org: OrgState): Org
   for (const record of Object.values(org.agents)) {
     const file = files.get(record.id);
     files.delete(record.id);
-    if (!file) {
+    const recorded = record.definition;
+    if (!file && !recorded) {
       problems.push({
         kind: 'missing_definition',
         handle: record.handle,
         message: `@${record.handle} is hired but has no file in agents/`,
       });
-    } else {
+    } else if (file) {
       const f = file.frontmatter;
       const differences = [
         f.handle !== record.handle && 'handle',
@@ -230,15 +280,16 @@ export function buildOrgIndex(definition: CompanyDefinition, org: OrgState): Org
         });
       }
     }
+    // The file wins; a runtime hire whose file is not written yet uses its recorded definition.
     agents.push({
       ...record,
       model: file
         ? modelFor(definition.config, file.frontmatter)
-        : definition.config.models.default,
-      tools: file?.frontmatter.tools ?? [],
-      skills: file?.frontmatter.skills ?? [],
+        : modelFor(definition.config, { tier: record.tier, model: recorded?.model ?? undefined }),
+      tools: file?.frontmatter.tools ?? recorded?.tools ?? [],
+      skills: file?.frontmatter.skills ?? recorded?.skills ?? [],
       definitionPath: file?.path ?? null,
-      persona: file?.persona ?? '',
+      persona: file?.persona ?? recorded?.persona ?? '',
     });
   }
   for (const file of files.values()) {

@@ -8,6 +8,7 @@ export * from './curation.js';
 export * from './event-store.js';
 export * from './events.js';
 export * from './governance.js';
+export * from './hiring.js';
 export * from './hlc.js';
 export * from './key-directory.js';
 export * from './keys.js';

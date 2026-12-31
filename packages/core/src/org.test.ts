@@ -86,7 +86,7 @@ describe('org records', () => {
   });
 
   it.each([
-    ['an actor other than the Board', hire({}, 'system'), 'Only the Board can hire'],
+    ['an actor other than the Board', hire({}, 'system'), 'Only the Board or a director hires'],
     ['a taken handle', hire({ handle: 'dev' }), '@dev is already taken'],
     ['an unknown department', hire({ department: 'sales' }), 'no department "sales"'],
     ['a director in a department', hire({ tier: 1 }), 'Directors do not belong'],

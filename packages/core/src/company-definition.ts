@@ -133,7 +133,10 @@ export function instantiateTemplate(
 }
 
 /** The model an agent uses: its own, else its tier's default, else the company default. */
-export function modelFor(config: CompanyDefaults, agent: AgentFrontmatter): string {
+export function modelFor(
+  config: CompanyDefaults,
+  agent: Pick<AgentFrontmatter, 'tier' | 'model'>,
+): string {
   const byTier = { 1: config.models.directors, 2: config.models.heads, 3: config.models.ics }[
     agent.tier
   ];

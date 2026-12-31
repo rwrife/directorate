@@ -372,6 +372,8 @@ Tool calls are gated by the policy engine (`packages/core`'s `evaluatePolicy`). 
 
 The CFO (the active director whose role is `cfo`) manages budgets with `budget.manage`, which takes a scope (`company`, `#department`, `@handle` or a goal id) and a cap in tokens, or null to remove it. Department, agent and goal caps are class `budget`, which runs at once unless the company is `supervised`; any change to the company's cap is class `raise`, which always needs the Board, and the `budget.set` it runs cites the approval. The projection accepts `budget.set` from the Board without an approval and from the CFO for other scopes, and from the CFO for the company only with an approved, not yet executed `budget.manage` raise of that cap. The daemon writes a company cap changed this way back to `company.yaml`, as the CFO, so the file still agrees with the ledger when the company is opened again. Each crossing recorded for the first time leaves the CFO a `budget_crossed` governance notice (its item is the crossing's entry), which wakes it whatever the budgets say with the crossing and the budget picture: every capped scope with its spend, cap and status, and the month's largest spenders.
 
+Directors hire with `org.propose_hire` (`packages/core`'s `draftHire`): an individual contributor in an existing department, reporting to its head, either `like` a colleague whose role, tools, skills, model and persona it copies (with optional extra skills and persona notes), or with its own `role`, `tools` and `persona`. It is class `hire`, so the Board approves it unless the company is `autonomous`. `agent.hired` now carries the hire's `definition`, its `buddy` (the earliest-hired active colleague in the department with the same role, else its earliest-hired member, else its head) and the `reason`; the projection accepts it from a director only for that kind of hire. The org index uses an agent's file when there is one and its recorded definition otherwise, so the hire can wake at once; the daemon writes `agents/<handle>.md` from the ledger, committed as the hiring director, and loads it, after which the Board can edit the file as for template agents.
+
 ### Policy engine
 
 Every tool call and state-changing command is evaluated:
@@ -398,15 +400,15 @@ Inputs: the role's tool allowlist, the autonomy level (global with per-departmen
 
 ```mermaid
 flowchart LR
-    D["Director proposes hire<br/>(role template or custom)"] --> P{"Policy / autonomy"}
+    D["Director proposes hire<br/>(like a colleague, or a new role)"] --> P{"Policy / autonomy"}
     P -->|approval required| B["Board approves"]
-    P -->|allowed| W
-    B --> W["Write agents/*.md, commit"]
-    W --> O["Onboarding packet<br/>+ buddy assigned"]
-    O --> A["agent.hired event; agent can wake"]
+    P -->|allowed| A
+    B --> A["agent.hired with definition<br/>and buddy; agent can wake"]
+    A --> W["agents/*.md written<br/>from the ledger, committed"]
+    A --> O["Onboarding packet<br/>on its first wake"]
 ```
 
-Only directors can hire. Offboarding **archives** the agent: its memories and authored knowledge stay, and a **handoff note** is required before its work is reassigned.
+Only directors and the Board can hire. Offboarding **archives** the agent: its memories and authored knowledge stay, and a **handoff note** is required before its work is reassigned.
 
 ### Security architecture (summary)
 
