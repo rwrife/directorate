@@ -4,6 +4,7 @@ export * from './company.js';
 export * from './company-files.js';
 export * from './encoding.js';
 export * from './events.js';
+export * from './governance.js';
 export * from './ids.js';
 export * from './install-config.js';
 export * from './knowledge.js';

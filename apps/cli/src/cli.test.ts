@@ -211,7 +211,7 @@ describe('company commands', () => {
 
     const list = await cli(['company', 'list']);
     expect(list.stdout.split('\n')[0]).toMatch(/^SLUG\s+NAME\s+AUTONOMY\s+OFFICES\s+EVENTS$/);
-    expect(list.stdout).toMatch(/acme-studio\s+Acme Studio\s+balanced\s+1\s+19$/m);
+    expect(list.stdout).toMatch(/acme-studio\s+Acme Studio\s+balanced\s+1\s+20$/m);
 
     const show = await cli(['company', 'show', 'acme-studio']);
     expect(show.stdout).toContain('Acme Studio (acme-studio)');
@@ -262,6 +262,37 @@ describe('company commands', () => {
     expect((await cli(['company', 'autonomy', 'acme', 'supervised'])).stdout).toBe(
       'Acme autonomy was already supervised\n',
     );
+  });
+
+  it('shows and sets budgets', async () => {
+    await cli(['company', 'create', 'Acme']);
+    const shown = await cli(['budget', 'show', 'acme']);
+    expect(shown.stdout).toMatch(/^Budget for \d{4}-\d{2}: warn at 80% of a cap, pause at 100%$/m);
+    expect(shown.stdout).toMatch(/^SCOPE\s+PERIOD\s+SPENT\s+CAP\s+USED\s+STATUS$/m);
+    expect(shown.stdout).toMatch(/^Acme\s+\d{4}-\d{2}\s+0\s+5,000,000\s+0%\s+ok$/m);
+    expect(shown.stdout).toMatch(/^#engineering\s+\d{4}-\d{2}\s+0\s+-\s+-\s+-$/m);
+
+    expect((await cli(['budget', 'set', 'acme', '#engineering', '250k'])).stdout).toBe(
+      '#engineering now has a cap of 250,000\n',
+    );
+    expect((await cli(['budget', 'set', 'acme', '#engineering', '250000'])).stdout).toBe(
+      '#engineering already had a cap of 250,000\n',
+    );
+    expect((await cli(['budget', 'show', 'acme'])).stdout).toMatch(
+      /^#engineering\s+\S+\s+0\s+250,000\s+0%\s+ok$/m,
+    );
+    expect((await cli(['budget', 'set', 'acme', '#engineering', 'none'])).stdout).toBe(
+      '#engineering now has no cap\n',
+    );
+    const company = await cli(['budget', 'set', 'acme', 'company', '1.5m', '--warn-at', '50%']);
+    expect(company.stdout).toBe('company now has a cap of 1,500,000\n');
+    expect((await cli(['budget', 'show', 'acme'])).stdout).toContain('warn at 50% of a cap');
+
+    expect((await cli(['budget', 'set', 'acme', 'company', 'lots'])).code).toBe(2);
+    expect((await cli(['budget', 'set', 'acme', 'company', '1m', '--pause-at', '2'])).code).toBe(2);
+    const refused = await cli(['budget', 'set', 'acme', '#engineering', '1', '--warn-at', '0.5']);
+    expect(refused).toMatchObject({ code: 1 });
+    expect(refused.stderr).toContain("set on the company's budget");
   });
 
   it('lists templates and the office', async () => {
@@ -814,19 +845,20 @@ describe('events', () => {
     await cli(['company', 'autonomy', 'acme', 'autonomous']);
     const all = await cli(['events', 'acme']);
     const lines = all.stdout.trimEnd().split('\n');
-    // company.created, 6 departments and 12 hires, then the autonomy change.
-    expect(lines).toHaveLength(20);
+    // company.created, 6 departments, 12 hires and the budget, then the autonomy change.
+    expect(lines).toHaveLength(21);
     expect(lines[0]).toMatch(
       /^\s+1 {2}\d{4}-\d\d-\d\dT.+Z {2}company\.created\s+board\s+\{"name":"Acme"/,
     );
     expect(lines[1]).toMatch(/department\.config_loaded\s+board\s+\{"department":/);
-    expect(lines[19]).toMatch(/autonomy\.changed\s+board\s+\{"autonomy":"autonomous"\}/);
+    expect(lines[19]).toMatch(/budget\.set\s+board\s+\{"scope":"company"/);
+    expect(lines[20]).toMatch(/autonomy\.changed\s+board\s+\{"autonomy":"autonomous"\}/);
 
     expect((await cli(['events', 'acme', '--limit', '1'])).stdout).toContain('(more: --after 1)');
     const page = JSON.parse(
-      (await cli(['events', 'acme', '--after', '19', '--json'])).stdout,
+      (await cli(['events', 'acme', '--after', '20', '--json'])).stdout,
     ) as EventsPage;
-    expect(page.data.map((r) => r.seq)).toEqual([20]);
+    expect(page.data.map((r) => r.seq)).toEqual([21]);
     expect((await cli(['events', 'acme', '--after', 'x'])).code).toBe(2);
   });
 

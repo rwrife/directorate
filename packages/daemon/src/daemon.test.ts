@@ -14,6 +14,7 @@ import {
   type AgentDetail,
   type AgentsPage,
   type ApiErrorBody,
+  type BudgetView,
   type CancelResult,
   type CandidateInfo,
   type ChannelInfo,
@@ -59,8 +60,8 @@ import { parsePageFile } from './wiki-mirror.js';
 
 let home: string;
 const daemons: RunningDaemon[] = [];
-/** Entries a new software-studio company starts with: genesis, 6 departments and 12 hires. */
-const FOUNDING_EVENTS = 19;
+/** Entries a new software-studio company starts with: genesis, 6 departments, 12 hires and its budget. */
+const FOUNDING_EVENTS = 20;
 
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), 'directorate-daemon-'));
@@ -357,6 +358,7 @@ describe('HTTP API', () => {
       'company.created',
       ...Array(6).fill('department.config_loaded'),
       ...Array(12).fill('agent.hired'),
+      'budget.set',
     ]);
     const genesis = created.body.events[0]?.id;
     expect(created.body.events.slice(1).every((e) => e.causationId === genesis)).toBe(true);
@@ -584,6 +586,110 @@ describe('org', () => {
     const again = await start();
     const reopened = await api<DataResponse<CompanyDetail>>(again, '/v1/companies/old-co');
     expect(reopened.body.data.events).toBe(FOUNDING_EVENTS);
+  });
+});
+
+describe('budgets', () => {
+  const budget = async (daemon: RunningDaemon) =>
+    (await api<DataResponse<BudgetView>>(daemon, '/v1/companies/acme/budget')).body.data;
+  const setBudget = (daemon: RunningDaemon, body: unknown) =>
+    api<MutationResponse<BudgetView>>(daemon, '/v1/companies/acme/budget', {
+      method: 'POST',
+      body,
+    });
+
+  it("shows the company's caps and spend, and records the Board's caps", async () => {
+    const daemon = await start();
+    await createCompany(daemon, { name: 'Acme' });
+    const founded = await budget(daemon);
+    expect(founded).toMatchObject({
+      period: new Date().toISOString().slice(0, 7),
+      warnAt: 0.8,
+      pauseAt: 1,
+    });
+    expect(founded.scopes[0]).toEqual({
+      scope: 'company',
+      name: 'Acme',
+      period: founded.period,
+      cap: 5_000_000,
+      spent: 0,
+      status: 'ok',
+    });
+    expect(founded.scopes.map((s) => s.name)).toEqual([
+      'Acme',
+      '#design-ux',
+      '#documentation',
+      '#engineering',
+      '#qa',
+      '#research',
+      '#security',
+    ]);
+
+    await api(daemon, '/v1/companies/acme/agents/eng-head/wake', { method: 'POST' });
+    const spent = await budget(daemon);
+    const used = spent.scopes.find((s) => s.name === '@eng-head')?.spent ?? 0;
+    expect(used).toBeGreaterThan(0);
+    expect(spent.scopes.find((s) => s.name === '#engineering')?.spent).toBe(used);
+    expect(spent.scopes[0]?.spent).toBe(used);
+
+    const capped = await setBudget(daemon, { scope: '#engineering', tokens: 100_000 });
+    expect(capped.status).toBe(200);
+    expect(capped.body.events).toEqual([
+      expect.objectContaining({
+        type: 'budget.set',
+        actor: 'board',
+        payload: {
+          scope: 'department:engineering',
+          tokens: 100_000,
+          warnAt: null,
+          pauseAt: null,
+          approval: null,
+        },
+      }),
+    ]);
+    expect(capped.body.data.scopes.find((s) => s.name === '#engineering')).toMatchObject({
+      cap: 100_000,
+      status: 'ok',
+    });
+    expect(
+      (await setBudget(daemon, { scope: '#engineering', tokens: 100_000 })).body.events,
+    ).toEqual([]);
+    expect((await setBudget(daemon, { scope: '@ceo', tokens: null })).body.events).toEqual([]);
+    expect(
+      (await setBudget(daemon, { scope: '#engineering', tokens: 1, warnAt: 0.5 })).status,
+    ).toBe(400);
+    expect((await setBudget(daemon, { scope: '#sales', tokens: 1 })).status).toBe(404);
+    expect((await setBudget(daemon, { scope: 'company', tokens: 0 })).status).toBe(400);
+
+    const company = await setBudget(daemon, { scope: 'company', tokens: 2_000_000, warnAt: 0.5 });
+    expect(company.body.data).toMatchObject({ warnAt: 0.5, pauseAt: 1 });
+    const yaml = await readFile(join(homePaths(home).companiesDir, 'acme', 'company.yaml'), 'utf8');
+    expect(yaml).toMatch(/^ {2}tokens_per_month: 2000000$/m);
+    expect(yaml).toMatch(/^ {2}warn_at: 0.5$/m);
+  });
+
+  it('records edits to the budget in company.yaml made while the daemon was down', async () => {
+    const first = await start();
+    await createCompany(first, { name: 'Acme' });
+    await stop(first);
+    const path = join(homePaths(home).companiesDir, 'acme', 'company.yaml');
+    await writeFile(
+      path,
+      (await readFile(path, 'utf8')).replace(/tokens_per_month: \d+/, 'tokens_per_month: 123456'),
+    );
+
+    const daemon = await start();
+    expect((await budget(daemon)).scopes[0]).toMatchObject({ cap: 123_456 });
+    const events = await api<EventsPage>(daemon, '/v1/companies/acme/events');
+    expect(events.body.data.at(-1)?.event).toMatchObject({
+      type: 'budget.set',
+      actor: 'board',
+      payload: { scope: 'company', tokens: 123_456 },
+    });
+    await stop(daemon);
+    const again = await start();
+    const reopened = await api<EventsPage>(again, '/v1/companies/acme/events');
+    expect(reopened.body.data).toHaveLength(FOUNDING_EVENTS + 1);
   });
 });
 

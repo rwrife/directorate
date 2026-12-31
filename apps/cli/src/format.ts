@@ -2,6 +2,7 @@ import type {
   AgentDetail,
   AgentSummary,
   AuditInfo,
+  BudgetView,
   CancellationInfo,
   CandidateInfo,
   ChannelInfo,
@@ -536,4 +537,25 @@ function indent(text: string, prefix = '  '): string {
     .split('\n')
     .map((line) => prefix + line)
     .join('\n');
+}
+
+/** A company's caps and spend: one row per scope. */
+export function budgetRows(budget: BudgetView): string {
+  const percent = (share: number) => `${Math.round(share * 100)}%`;
+  const count = (n: number) => n.toLocaleString('en-US');
+  return [
+    `Budget for ${budget.period}: warn at ${percent(budget.warnAt)} of a cap, pause at ${percent(budget.pauseAt)}`,
+    '',
+    table(
+      ['scope', 'period', 'spent', 'cap', 'used', 'status'],
+      budget.scopes.map((s) => [
+        s.name,
+        s.period,
+        count(s.spent),
+        s.cap === null ? '-' : count(s.cap),
+        s.cap === null ? '-' : percent(s.spent / s.cap),
+        s.status ?? '-',
+      ]),
+    ),
+  ].join('\n');
 }

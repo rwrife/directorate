@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { AUTONOMY_LEVELS, type Autonomy, SLUG_REGEX } from './company.js';
 import { HANDLE_REGEX } from './company-files.js';
 import { EVENT_ID_REGEX, type SignedEvent } from './events.js';
+import type { BudgetStatus } from './governance.js';
 import {
   ANSWER_BODY_MAX,
   CURATION_BATCH_MAX,
@@ -255,6 +256,43 @@ export const setGoalRequestSchema = z.strictObject({
   signOffRequired: z.boolean().default(false),
 });
 export type SetGoalRequest = z.input<typeof setGoalRequestSchema>;
+
+/** `POST /v1/companies/:slug/budget`: the Board sets or removes a cap (ADR-0027). */
+export const setBudgetRequestSchema = z.strictObject({
+  /** `company`, a department (`#engineering`), an agent (`@handle` or id) or a goal id. */
+  scope: z.string().trim().min(1).max(100),
+  /** Tokens a month (for a goal, over its life), or null to remove the cap. */
+  tokens: z.int().positive().max(Number.MAX_SAFE_INTEGER).nullable(),
+  /** The company scope only: the share of every cap at which spend warns. */
+  warnAt: z.number().gt(0).lt(1).optional(),
+  /** The company scope only: the share of every cap at which work pauses. */
+  pauseAt: z.number().gt(0).max(1).optional(),
+});
+export type SetBudgetRequest = z.infer<typeof setBudgetRequestSchema>;
+
+/** A budget scope's cap and what it spent in the current period. */
+export interface BudgetScopeInfo {
+  /** `company`, `department:<id>`, `agent:<agent id>` or `goal:<goal id>`. */
+  scope: string;
+  /** The company's name, `#department`, `@handle` or the goal's title. */
+  name: string;
+  /** The calendar month (`2027-01`), or `total` for a goal. */
+  period: string;
+  cap: number | null;
+  spent: number;
+  /** Null when the scope has no cap. */
+  status: BudgetStatus | null;
+}
+
+/** `GET /v1/companies/:slug/budget`. */
+export interface BudgetView {
+  /** The current calendar month in UTC. */
+  period: string;
+  warnAt: number;
+  pauseAt: number;
+  /** The company, every department, and agents and goals with a cap or spend this period. */
+  scopes: BudgetScopeInfo[];
+}
 
 /** `POST /v1/companies/:slug/goals/:goal/sign-off`: the Board approves or rejects an audited goal. */
 export const signOffGoalRequestSchema = z.strictObject({

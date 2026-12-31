@@ -59,6 +59,12 @@ export const agentWokePayloadSchema = z.strictObject({
         t.kind === 'knowledge' ? t.item !== undefined && t.message === null : t.item === undefined,
       'A knowledge wake names the item that woke it, and only a knowledge wake does',
     ),
+  /** The goal of the work that woke the agent, so spend can be attributed to it (ADR-0027). */
+  goal: z
+    .string()
+    .regex(/^gol_[0-9A-HJKMNP-TV-Z]{26}$/, 'Expected a goal id')
+    .nullable()
+    .optional(),
 });
 export type AgentWokePayload = z.infer<typeof agentWokePayloadSchema>;
 

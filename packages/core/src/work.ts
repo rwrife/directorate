@@ -821,6 +821,12 @@ function settleInitiative(
   return notify(after, org, event, auditorOf(org, after, id), id, 'initiative_audit');
 }
 
+/** The goal a goal, initiative or task belongs to; null for anything else. */
+export function goalOf(state: WorkState, id: string): string | null {
+  if (state.goals[id]) return id;
+  return state.initiatives[id]?.goal ?? state.tasks[id]?.goal ?? null;
+}
+
 /** Whether a goal, initiative or task still needs anyone to act on it. */
 export function isOpenItem(state: WorkState, id: string): boolean {
   const goal = state.goals[id];

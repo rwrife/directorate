@@ -24,6 +24,7 @@ import {
 import {
   agentCard,
   agentRows,
+  budgetRows,
   candidateRows,
   channelRows,
   companyCard,
@@ -260,6 +261,50 @@ const COMMANDS: readonly Command[] = [
             ? `${data.name} autonomy is now ${data.autonomy}`
             : `${data.name} autonomy was already ${data.autonomy}`,
         );
+      return 0;
+    },
+  },
+  {
+    name: ['budget', 'show'],
+    args: ['<slug>'],
+    summary: "Show a company's token caps and this month's spend",
+    run: async (ctx) => {
+      const { client } = await discover(ctx.home);
+      const budget = await client.budget(ctx.args[0] as string);
+      if (ctx.json) ctx.print(budget);
+      else ctx.out(budgetRows(budget));
+      return 0;
+    },
+  },
+  {
+    name: ['budget', 'set'],
+    args: ['<slug>', '<scope>', '<tokens>'],
+    summary:
+      'Cap the tokens a scope may spend a month (a goal: in total), or remove the cap with "none"',
+    options: { 'warn-at': { type: 'string' }, 'pause-at': { type: 'string' } },
+    optionHelp: [
+      ['<scope>', 'company, #department, @agent or a goal id'],
+      ['<tokens>', 'A number such as 500000, 500k or 5m, or none'],
+      ['--warn-at <share>', 'Company only: warn at this share of every cap (default 0.8)'],
+      ['--pause-at <share>', 'Company only: pause work at this share of every cap (default 1)'],
+    ],
+    run: async (ctx) => {
+      const [slug, scope, amount] = ctx.args as [string, string, string];
+      const tokens = tokenAmount(amount);
+      const warnAt = shareOption(ctx.values['warn-at'], 'warn-at');
+      const pauseAt = shareOption(ctx.values['pause-at'], 'pause-at');
+      const { client } = await discover(ctx.home);
+      const { data, events } = await client.setBudget(slug, {
+        scope,
+        tokens,
+        ...(warnAt !== undefined ? { warnAt } : {}),
+        ...(pauseAt !== undefined ? { pauseAt } : {}),
+      });
+      if (ctx.json) ctx.print(data);
+      else {
+        const what = tokens === null ? 'no cap' : `a cap of ${tokens.toLocaleString('en-US')}`;
+        ctx.out(events.length > 0 ? `${scope} now has ${what}` : `${scope} already had ${what}`);
+      }
       return 0;
     },
   },
@@ -1145,6 +1190,29 @@ async function pageBody(ctx: Context): Promise<string | undefined> {
     throw new UsageError('Give --body or --file, not both');
   }
   return file === undefined ? body : readFile(file, 'utf8');
+}
+
+/** A token amount such as 500000, 500k or 5m, or `none` for no cap. */
+function tokenAmount(value: string): number | null {
+  if (value === 'none') return null;
+  const match = /^(\d+(?:\.\d+)?)([km]?)$/i.exec(value.replaceAll(',', '').replaceAll('_', ''));
+  const scale = { '': 1, k: 1_000, m: 1_000_000 }[(match?.[2] ?? '').toLowerCase()] ?? 1;
+  const tokens = match ? Math.round(Number(match[1]) * scale) : Number.NaN;
+  if (!Number.isSafeInteger(tokens) || tokens < 1) {
+    throw new UsageError('Tokens must be a positive number such as 500000, 500k or 5m, or none');
+  }
+  return tokens;
+}
+
+/** A share of a cap, between 0 and 1, or a percentage such as 80%. */
+function shareOption(value: unknown, name: string): number | undefined {
+  if (value === undefined) return undefined;
+  const text = String(value);
+  const share = text.endsWith('%') ? Number(text.slice(0, -1)) / 100 : Number(text);
+  if (!Number.isFinite(share) || share <= 0 || share > 1) {
+    throw new UsageError(`--${name} must be a share such as 0.8 or 80%`);
+  }
+  return share;
 }
 
 function integerOption(
