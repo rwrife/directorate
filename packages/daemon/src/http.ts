@@ -232,7 +232,7 @@ export function createApiHandler(
       GET: async ({ params }) => {
         const company = companies.require(params.slug as string);
         await company.runner.idle();
-        return ok({ data: companies.meshView(company) });
+        return ok({ data: await companies.meshView(company) });
       },
     }),
     route('/companies/:slug/invites', {
@@ -258,7 +258,7 @@ export function createApiHandler(
     route('/companies/:slug/mesh/sync', {
       POST: async ({ params }) => {
         const company = await companies.syncNow(params.slug as string);
-        return ok({ data: companies.meshView(company) });
+        return ok({ data: await companies.meshView(company) });
       },
     }),
     route('/companies/:slug/model', {

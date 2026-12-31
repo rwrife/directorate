@@ -238,3 +238,73 @@ describe('trust between offices (ADR-0030)', () => {
     expect(await meshViolations(network)).toEqual([]);
   });
 });
+
+describe('forks (ADR-0030)', () => {
+  it('voids a forked office’s entries from the fork on, on both branches, everywhere', async () => {
+    const network = await SimulatedNetwork.create({ offices: 3, seed: 11 });
+    const [kept] = await network.append(2, noted(1));
+    await network.syncAll();
+    const restored = await network.restore(2, await network.backup(2));
+
+    // The original and the restored device both write on from the same entry.
+    network.office(2).clock.advance(10);
+    restored.clock.advance(20);
+    const original = await network.append(2, [noted(2), noted(3)]);
+    const [copy] = await network.append(restored.index, noted(4));
+    // office-2 sees only the restored branch, applies it, and writes after it.
+    await network.sync(1, restored.index);
+    expect(reasons(network.office(1).runner.state)).toEqual([]);
+    network.office(1).clock.advance(30);
+    const [citing] = await network.append(1, noted(5));
+    expect(citing?.parents).toContain(copy?.id);
+
+    await network.syncAll();
+    const forkedAt = (copy as SignedEvent).officeSeq;
+    const expected = [...original, copy as SignedEvent]
+      .sort(compareEventOrder)
+      .map((e) => [e.id, 'Written by office-3 after it forked']);
+    for (const office of network.offices) {
+      expect(reasons(office.runner.state)).toEqual(expected);
+      expect(office.runner.state).toEqual(network.office(0).runner.state);
+      expect([...(await office.ledger.forks()).values()]).toMatchObject([{ forkedAt }]);
+    }
+    expect(network.office(1).runner.stats.rewinds).toBeGreaterThan(0);
+    const voided = expected.map(([id]) => id);
+    expect(voided).not.toContain(kept?.id);
+    expect(voided).not.toContain(citing?.id);
+    expect(await meshViolations(network)).toEqual([]);
+
+    const entries = await everything(network, 0);
+    for (const seed of [1, 2, 3, 4, 5]) {
+      expect(await foldDelivered(network, shuffledBatches(entries, seed))).toEqual(
+        network.office(0).runner.state,
+      );
+    }
+  });
+
+  it('voids trust facts a forked office signs after the fork', async () => {
+    const network = await SimulatedNetwork.create({ offices: 3, seed: 12 });
+    const restored = await network.restore(0, await network.backup(0));
+    restored.clock.advance(10);
+    const [revocation] = await network.append(
+      restored.index,
+      revoke(network.office(1).keys.officeId),
+    );
+    network.office(0).clock.advance(20);
+    const [noise] = await network.append(0, noted(1));
+    network.office(1).clock.advance(30);
+    const [later] = await network.append(1, noted(2));
+    await network.syncAll();
+
+    for (const office of network.offices) {
+      expect(reasons(office.runner.state)).toEqual(
+        [revocation, noise]
+          .sort((x, y) => compareEventOrder(x as SignedEvent, y as SignedEvent))
+          .map((e) => [e?.id, 'Written by office-1 after it forked']),
+      );
+      expect(office.runner.state.offices[network.office(1).keys.officeId]?.status).toBe('enrolled');
+    }
+    expect(reasons(network.office(0).runner.state).map(([id]) => id)).not.toContain(later?.id);
+    expect(await meshViolations(network)).toEqual([]);
+  });
+});

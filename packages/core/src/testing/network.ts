@@ -11,6 +11,7 @@ import {
   type Frontier,
   ledgerPeer,
   type MeshPeer,
+  type ReadScope,
   type SyncCursor,
   type SyncPage,
   type SyncReport,
@@ -168,6 +169,49 @@ export class SimulatedNetwork {
     return office;
   }
 
+  /** Every entry an office holds, as a backup taken now would. */
+  async backup(index: number): Promise<SignedEvent[]> {
+    const stored = await this.office(index).store.readSince(0, Number.MAX_SAFE_INTEGER);
+    return stored.map((s) => s.event);
+  }
+
+  /**
+   * Starts a second device with an office's keys from a backup, as when someone restores one while
+   * the original still runs: both write on, so the office's log forks (ADR-0030). It joins the
+   * network as a new office, named after the original, and can reach every other.
+   */
+  async restore(index: number, backup: readonly SignedEvent[]): Promise<SimulatedOffice> {
+    const original = this.office(index);
+    const founder = this.office(0).keys;
+    const store = new MemoryEventStore();
+    const clock = new VirtualClock(original.clock.now());
+    const opened = await openCompany({
+      keys: original.keys,
+      store,
+      clock,
+      company: this.company,
+      bootstrap: [{ office: founder.officeId, publicKey: founder.publicKey }],
+    });
+    const runner = companyModelRunner(store, { snapshotEvery: 8 });
+    runner.follow(opened.ledger);
+    const report = await opened.ledger.ingest(backup);
+    if (report.accepted.length !== backup.length) throw new Error('The backup did not restore');
+    await runner.idle();
+    const office: SimulatedOffice = {
+      index: this.offices.length,
+      name: `${original.name} (restored)`,
+      keys: original.keys,
+      clock,
+      store,
+      ledger: opened.ledger,
+      directory: opened.directory,
+      runner,
+    };
+    (this.offices as SimulatedOffice[]).push(office);
+    this.#groups?.push(-1 - office.index);
+    return office;
+  }
+
   /** Writes at one office and waits for its projection. */
   async append(index: number, drafts: EventDraft | readonly EventDraft[]): Promise<SignedEvent[]> {
     const office = this.office(index);
@@ -217,9 +261,9 @@ export class SimulatedNetwork {
     };
     return {
       frontier: (): Promise<Frontier> => call(() => inner.frontier()),
-      read: (cursor: SyncCursor, limit: number): Promise<SyncPage> =>
+      read: (cursor: SyncCursor, limit: number, scope?: ReadScope): Promise<SyncPage> =>
         call(async () => {
-          const page = await inner.read(cursor, limit);
+          const page = await inner.read(cursor, limit, scope);
           return { entries: mangle(page.entries), more: page.more };
         }),
       write: (entries: readonly SignedEvent[]): Promise<WriteResult> =>

@@ -199,7 +199,12 @@ export class ProjectionRunner<S> {
         if (reason === null) this.#state = this.projection.apply(this.#state, event);
         else if (this.projection.void)
           this.#state = this.projection.void(this.#state, event, reason);
-        this.#cursor = { hlc: event.hlc, office: event.office, officeSeq: event.officeSeq };
+        this.#cursor = {
+          hlc: event.hlc,
+          office: event.office,
+          officeSeq: event.officeSeq,
+          id: event.id,
+        };
         this.#applied++;
         this.#remember(event.id);
         if (this.#applied % this.#snapshotEvery === 0) {

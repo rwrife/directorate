@@ -245,6 +245,11 @@ export interface MeshOfficeView {
   protocol: number | null;
   /** Agents that work from it, not counting archived ones. */
   agents: number;
+  /**
+   * The first sequence number at which it signed two different entries, as when a backup of it
+   * was restored while it ran on; none of its entries from there count (ADR-0030). Null if not.
+   */
+  forkedAt: number | null;
   /** The address that answered last. */
   address: string | null;
   lastSynced: string | null;

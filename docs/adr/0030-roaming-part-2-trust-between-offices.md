@@ -61,10 +61,10 @@ When new entries change either pass, the projection rewinds to before the earlie
 
 A **fork** is two valid signatures by one office on different entries at the same sequence number.
 
-- **Both branches are kept.** The ledger keeps an office's entries beyond its fork as evidence, beside its chain, so entries from other offices that name them as parents can still be accepted. Sync exchanges both branches instead of stopping, so every office ends up holding the same entries. Once two peers disagree about a forked office, a sequence number no longer says what each is missing, so they compare its entries by id and fetch missing ancestors. Vectors stay sequence numbers, because below the fork there is one chain.
+- **Both branches are kept.** The ledger keeps an office's entries beyond its fork as evidence, beside its chain, so entries from other offices that name them as parents can still be accepted. Sync exchanges both branches instead of stopping, so every office ends up holding the same entries. Once two peers disagree about a forked office, a sequence number no longer says what each is missing. So a frontier also gives where the office forked and the newest entry of each branch: peers with the same branches hold the same entries and exchange none. Otherwise they read and write the office on every branch from before the fork, paging by sequence number and then id, and go further back, doubling the distance, while entries still lack an earlier entry of their own office that the receiver does not hold, even among entries waiting with them. An entry waiting behind one that waits for another office's entry lacks nothing; the next page brings it. Vectors stay sequence numbers, because below the fork there is one chain. The global order breaks a tie between two branches, which can share a timestamp, by entry id.
 - **A fork removes its office at the fork.** Its entries from the forked sequence number onward, on both branches, are void, wherever they sort. Below the fork its chain is single, so the newest entry still decides what is in a past.
 - **The Board is told.** `office list` shows the office as forked, and the Board should revoke it.
-- **Restoring from a backup** could fork an honest office: it would write again at sequence numbers it had already used. So after it starts, an office pulls its own entries from the peers it can reach before it writes.
+- **Restoring from a backup** could fork an honest office: it would write again at sequence numbers it had already used. So after it starts, an office pulls its own entries from the peers it can reach before it writes. It waits only a few seconds for each, because a peer that is down would otherwise hold up every start; a backup restored while no peer can be reached still forks, and is cut off.
 
 ### Board keys
 
@@ -113,7 +113,7 @@ The Board is the human. It acts through devices, and a server is not one of them
   - Board signatures, which event types need them, and adoption;
   - sealing;
   - the floor.
-- **The simulator** adds a revoked office that backdates its entries, an office that forks and shows each branch to different offices, and Board devices revoking each other. On every trace it checks invariant 6 (a revoked office's entries beyond the frontier never take effect) and that offices holding the same entries fold the same state.
+- **The simulator** adds a revoked office that backdates its entries, an office that forks and shows each branch to different offices, and Board devices revoking each other. On every trace it checks invariant 6 (a revoked office's entries beyond the frontier never take effect), invariant 7 (a forked office's entries from the fork on never take effect) and that offices holding the same entries fold the same state.
 - **Daemon tests** in `offices.test.ts` cover the following:
   - A server office without Board authority is refused Board actions and leaves hand edits unrecorded.
   - A revoked laptop's backdated entries never count anywhere.

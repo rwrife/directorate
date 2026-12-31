@@ -1,7 +1,7 @@
 import type { EventDraft, SignedEvent } from '@directorate/shared';
 import { describe, expect, it } from 'vitest';
 import { VirtualClock } from './clock.js';
-import { verifyEventSignature } from './events.js';
+import { signEvent, verifyEventSignature } from './events.js';
 import type { OfficeKeys } from './keys.js';
 import { Ledger, type LedgerOptions, type TrustResolver } from './ledger.js';
 import { MemoryEventStore } from './memory-event-store.js';
@@ -221,8 +221,10 @@ describe('Ledger.ingest', () => {
     expect(first.accepted).toEqual([]);
     expect(first.deferred.map((d) => d.reason)).toEqual([
       `Waiting for ${A.officeId} sequence 1`,
-      `Waiting for ${A.officeId} sequence 1`,
+      `Waiting for ${A.officeId} sequence 2`,
     ]);
+    // Neither is held, so whoever sent them should send A's log from further back.
+    expect(first.deferred.map((d) => d.needsPrevious)).toEqual([true, true]);
     expect(ledger.pendingCount).toBe(2);
     const second = await ledger.ingest(chain.slice(0, 1));
     expect(second.accepted.map((e) => e.officeSeq)).toEqual([1, 2, 3]);
@@ -232,14 +234,18 @@ describe('Ledger.ingest', () => {
   it('waits for missing cross-office parents', async () => {
     const { ledger } = await office(B);
     const fromC = buildChain(C, 1);
-    const fromA = buildChain(A, 1, {
+    const fromA = buildChain(A, 2, {
       startMs: (fromC[0]?.ts ?? 0) + 10,
       crossParents: [fromC[0]?.id ?? ''],
     });
     const first = await ledger.ingest(fromA);
-    expect(first.deferred).toEqual([{ id: fromA[0]?.id, reason: 'Missing 1 parent entries' }]);
+    // A's second entry waits behind its first, which A's sender need not send again.
+    expect(first.deferred).toEqual([
+      { id: fromA[0]?.id, reason: 'Missing 1 parent entries' },
+      { id: fromA[1]?.id, reason: `Waiting for ${A.officeId} sequence 1` },
+    ]);
     const second = await ledger.ingest(fromC);
-    expect(second.accepted.map((e) => e.office)).toEqual([C.officeId, A.officeId]);
+    expect(second.accepted.map((e) => e.office)).toEqual([C.officeId, A.officeId, A.officeId]);
   });
 
   it('defers entries from offices it does not trust yet', async () => {
@@ -302,32 +308,61 @@ describe('Ledger.ingest', () => {
     ]);
   });
 
-  it('rejects equivocation: two different entries at one sequence', async () => {
-    const { ledger } = await office(B);
-    const chain = buildChain(A, 2);
+  it('keeps another branch of a forked office beside its chain', async () => {
+    const { ledger, store } = await office(B);
+    const chain = buildChain(A, 3);
     await ledger.ingest(chain);
-    const [fork] = buildChain(A, 1, { startMs: 5 });
-    const report = await ledger.ingest([fork]);
-    expect(report.rejected).toEqual([
-      {
-        id: fork?.id,
-        reason: `Equivocation: ${A.officeId} signed a different entry at sequence 1`,
-        security: true,
-      },
-    ]);
+    // A restored backup of A wrote on from its first entry.
+    const branch = buildChain(A, 2, { after: chain[0], startMs: (chain[2]?.ts ?? 0) + 5 });
+    const fromC = buildChain(C, 1, {
+      startMs: (branch[1]?.ts ?? 0) + 5,
+      crossParents: [branch[1]?.id ?? ''],
+    });
+    const report = await ledger.ingest([...fromC, ...branch].reverse());
+    expect(report.accepted.map((e) => e.id)).toEqual([...branch, ...fromC].map((e) => e.id));
+    expect(report.forked).toEqual(branch.map((e) => e.id));
+    expect(report).toMatchObject({ duplicates: [], deferred: [], rejected: [] });
+    expect(ledger.frontier().get(A.officeId)?.id).toBe(chain[2]?.id);
+    expect(await store.forks()).toEqual(new Map([[A.officeId, { forkedAt: 2, highest: 3 }]]));
+
+    // The chain still grows from its own head, and the branch from its own.
+    const [next] = buildChain(A, 1, { after: chain[2] });
+    const [deeper] = buildChain(A, 1, { after: branch[1] });
+    const more = await ledger.ingest([next, deeper]);
+    expect(more.forked).toEqual([deeper?.id]);
+    expect(ledger.frontier().get(A.officeId)?.id).toBe(next?.id);
+    expect((await ledger.ingest([...branch, deeper])).duplicates).toHaveLength(3);
+  });
+
+  it('keeps a second first entry as a fork', async () => {
+    const { ledger, store } = await office(B);
+    await ledger.ingest(buildChain(A, 2));
+    const [other] = buildChain(A, 1, { startMs: 5 });
+    expect((await ledger.ingest([other])).forked).toEqual([other?.id]);
+    expect(await store.forks()).toEqual(new Map([[A.officeId, { forkedAt: 1, highest: 2 }]]));
   });
 
   it('rejects entries whose first parent is not the previous entry', async () => {
-    const { ledger } = await office(B);
+    const { ledger } = await office(C);
     const chain = buildChain(A, 1);
-    await ledger.ingest(chain);
-    const [fork] = buildChain(A, 1, { startMs: 5 });
-    const [next] = buildChain(A, 1, { after: fork, startMs: (chain[0]?.ts ?? 0) + 1 });
-    const report = await ledger.ingest([next]);
-    expect(report.rejected[0]).toMatchObject({
-      reason: 'First parent must be the previous entry of the same office',
-      security: true,
-    });
+    const fromB = buildChain(B, 1, { startMs: (chain[0]?.ts ?? 0) + 1 });
+    await ledger.ingest([...chain, ...fromB]);
+    const [second] = buildChain(A, 1, { after: chain[0], startMs: (fromB[0]?.ts ?? 0) + 1 });
+    const reasons = (events: SignedEvent[]) =>
+      ledger
+        .ingest(events)
+        .then((r) => r.rejected.map(({ reason, security }) => [reason, security]));
+    const expected = [['First parent must be the previous entry of the same office', true]];
+
+    // Its own office's entry, but not the one before it.
+    const { id: _id, sig: _sig, ...unsigned } = second as SignedEvent;
+    expect(await reasons([signEvent({ ...unsigned, officeSeq: 3 }, A)])).toEqual(expected);
+    // Another office's entry.
+    expect(await reasons([signEvent({ ...unsigned, parents: [fromB[0]?.id ?? ''] }, A)])).toEqual(
+      expected,
+    );
+    // No previous entry at all.
+    expect(await reasons([signEvent({ ...unsigned, parents: [] }, A)])).toEqual(expected);
   });
 
   it('rejects own-office entries used as cross-office parents', async () => {

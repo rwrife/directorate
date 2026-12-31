@@ -100,6 +100,9 @@ export type MeshConfig = z.infer<typeof meshConfigSchema>;
 /** Entries in one read or write. */
 export const MESH_PAGE_MAX = 1000;
 
+/** Branch heads a frontier lists for a forked office; with more, peers exchange it in full. */
+export const MESH_TIPS_MAX = 16;
+
 /** The mesh routes, served on the mesh listener only. */
 export const MESH_PATHS = {
   office: '/mesh/v1/office',
@@ -117,13 +120,22 @@ export type MeshOfficeInfo = z.infer<typeof meshOfficeInfoSchema>;
 
 const count = z.number().int().nonnegative();
 
+const entryId = z.string().min(1).max(100);
+
 export const meshFrontierSchema = z.record(
   officeId,
-  z.strictObject({ officeSeq: z.number().int().positive(), id: z.string().min(1).max(100) }),
+  z.strictObject({
+    officeSeq: z.number().int().positive(),
+    id: entryId,
+    forkedAt: z.number().int().positive().optional(),
+    tips: z.array(entryId).max(MESH_TIPS_MAX).optional(),
+  }),
 );
 export const meshReadRequestSchema = z.strictObject({
   from: z.record(officeId, count),
   limit: z.number().int().min(1).max(MESH_PAGE_MAX),
+  offices: z.array(officeId).max(10_000).optional(),
+  afterIds: z.record(officeId, entryId).optional(),
 });
 export const meshPageSchema = z.strictObject({
   entries: z.array(z.unknown()).max(MESH_PAGE_MAX),
@@ -136,6 +148,7 @@ export const meshWriteResultSchema = z.strictObject({
   accepted: count,
   duplicates: count,
   deferred: count,
+  waiting: count,
   rejected: z
     .array(
       z.strictObject({

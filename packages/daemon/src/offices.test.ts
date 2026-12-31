@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { type AddressInfo, connect, createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -349,5 +349,57 @@ describe('offices of one company', () => {
     expect(edits).toEqual([]);
     expect(await converge([desk, laptop])).toBeGreaterThan(0);
     expect(await read(desk, 'charter.md')).toBe(titled);
+  });
+
+  it('take back their own entries after a restore, and are cut off at a fork when they cannot', async () => {
+    const desk = await open('Desk');
+    const laptop = await open('Laptop');
+    await api(desk, '/companies', { name: 'Acme' });
+    await pair(desk, laptop);
+    await converge([desk, laptop]);
+    const laptopId = laptop.daemon.office.keys.officeId;
+    const head = () => company(laptop).ledger.frontier().get(laptopId)?.officeSeq ?? 0;
+    const backup = join(root, 'laptop-backup');
+    const restore = () =>
+      restart(laptop, async () => {
+        await rm(laptop.home, { recursive: true, force: true, maxRetries: 3 });
+        await cp(backup, laptop.home, { recursive: true });
+      });
+
+    // A backup of the laptop; then it writes on, and the desk has what it wrote.
+    const backedUp = head();
+    await restart(laptop, () => cp(laptop.home, backup, { recursive: true }));
+    await post(laptop, '#company', 'After the backup');
+    await converge([desk, laptop]);
+    const wrote = head();
+    expect(wrote).toBeGreaterThan(backedUp);
+
+    // Restored from the backup, it takes those entries from the desk before it writes again.
+    await restore();
+    expect(head()).toBe(wrote);
+    await post(laptop, '#company', 'After the restore');
+    await converge([desk, laptop]);
+    expect(await company(desk).ledger.forks()).toEqual(new Map());
+    expect(company(desk).runner.state.rejected).toEqual([]);
+
+    // Restored again while it cannot reach the desk, it writes where it already had: a fork.
+    desk.link.cut();
+    await restore();
+    expect(head()).toBe(backedUp);
+    await post(laptop, '#company', 'From the restored copy');
+    desk.link.heal();
+    await converge([desk, laptop]);
+    for (const office of [desk, laptop]) {
+      const view = (await api<DataResponse<MeshView>>(office, '/companies/acme/mesh')).data;
+      expect(view.offices.find((o) => o.id === laptopId)?.forkedAt).toBe(backedUp + 1);
+      const { rejected } = company(office).runner.state;
+      expect(rejected.length).toBeGreaterThanOrEqual(3);
+      expect(new Set(rejected.map((r) => r.reason))).toEqual(
+        new Set(['Written by Laptop after it forked']),
+      );
+      expect((await messages(office, '#company')).map((m) => m.body)).not.toContain(
+        'From the restored copy',
+      );
+    }
   });
 });

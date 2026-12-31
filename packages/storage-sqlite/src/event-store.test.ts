@@ -1,6 +1,6 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { Ledger, MemoryEventStore, VirtualClock } from '@directorate/core';
 import {
   buildChain,
@@ -103,6 +103,34 @@ describe('migrate', () => {
       expect(db.pragma('user_version', { simple: true })).toBe(MIGRATIONS.length);
     } finally {
       db.close();
+    }
+  });
+
+  it('keeps a company’s entries when it adds evidence beside the chain', async () => {
+    const file = nextFile();
+    const chain = buildChain(testOfficeKeys(1), 3);
+    mkdirSync(dirname(file), { recursive: true });
+    const raw = new BetterSqlite3(file);
+    raw.exec(MIGRATIONS[0] as string);
+    raw.pragma('user_version = 1');
+    const insert = raw.prepare(
+      'INSERT INTO events (id, office, office_seq, hlc, type, subject, body) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    );
+    for (const e of chain) {
+      insert.run(e.id, e.office, e.officeSeq, e.hlc, e.type, e.subject, JSON.stringify(e));
+    }
+    raw.close();
+
+    const store = SqliteEventStore.open(file);
+    try {
+      expect(await store.readOrdered(null, 10)).toEqual(chain);
+      expect((await store.readSince(0, 10)).map((s) => s.localSeq)).toEqual([1, 2, 3]);
+      const branch = buildChain(testOfficeKeys(1), 1, { after: chain[0], startMs: 1 });
+      await store.appendEvidence(branch);
+      expect((await store.readSince(3, 10)).map((s) => s.localSeq)).toEqual([4]);
+      expect([...(await store.forks()).values()]).toEqual([{ forkedAt: 2, highest: 3 }]);
+    } finally {
+      await store.close();
     }
   });
 

@@ -25,6 +25,30 @@ export const MIGRATIONS: readonly string[] = [
   CREATE INDEX events_type ON events (type);
   CREATE INDEX events_subject ON events (subject) WHERE subject IS NOT NULL;
   `,
+  // Entries beside a forked office's chain are kept as evidence (ADR-0030), so one sequence number
+  // may hold more than one entry, but only one on the chain.
+  `
+  CREATE TABLE events_v2 (
+    local_seq  INTEGER PRIMARY KEY AUTOINCREMENT,
+    id         TEXT    NOT NULL UNIQUE,
+    office     TEXT    NOT NULL,
+    office_seq INTEGER NOT NULL,
+    hlc        TEXT    NOT NULL,
+    type       TEXT    NOT NULL,
+    subject    TEXT,
+    body       TEXT    NOT NULL,
+    evidence   INTEGER NOT NULL DEFAULT 0 CHECK (evidence IN (0, 1))
+  ) STRICT;
+  INSERT INTO events_v2 (local_seq, id, office, office_seq, hlc, type, subject, body)
+    SELECT local_seq, id, office, office_seq, hlc, type, subject, body FROM events;
+  DROP TABLE events;
+  ALTER TABLE events_v2 RENAME TO events;
+  CREATE UNIQUE INDEX events_chain ON events (office, office_seq) WHERE evidence = 0;
+  CREATE INDEX events_evidence ON events (office, office_seq, id) WHERE evidence = 1;
+  CREATE INDEX events_order ON events (hlc, office, office_seq, id);
+  CREATE INDEX events_type ON events (type);
+  CREATE INDEX events_subject ON events (subject) WHERE subject IS NOT NULL;
+  `,
 ];
 
 export class SchemaVersionError extends Error {
