@@ -840,7 +840,12 @@ const COMMANDS: readonly Command[] = [
     args: ['<slug>', '<agent>', '<office>'],
     summary: 'Move an agent to another office, which wakes it from now on',
     options: { force: { type: 'boolean' } },
-    optionHelp: [['--force', 'Move it even if its office has not synced with this one lately']],
+    optionHelp: [
+      [
+        '--force',
+        'Move it even if the office cannot host it, or its office has not synced with this one lately',
+      ],
+    ],
     run: async (ctx) => {
       const [slug, ref, office] = ctx.args as [string, string, string];
       const { client } = await discover(ctx.home);

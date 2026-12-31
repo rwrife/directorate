@@ -1,4 +1,4 @@
-import { EVENT_TYPES, type EventDraft } from '@directorate/shared';
+import { EVENT_TYPES, type EventDraft, type JsonValue } from '@directorate/shared';
 import { describe, expect, it } from 'vitest';
 import { VirtualClock } from './clock.js';
 import {
@@ -93,6 +93,7 @@ describe('foundCompany', () => {
         removedBy: null,
         addresses: [],
         protocol: null,
+        capabilities: null,
         boardKey: null,
       },
     });
@@ -223,6 +224,36 @@ describe('companyProjection', () => {
     await ledger.append(advertise());
     expect((await state()).offices[A.officeId]?.boardKey).toBe(board.publicKey);
     expect((await state()).rejected).toEqual([]);
+  });
+
+  it('records what an office says it can do, until it says something else', async () => {
+    const { ledger, state } = await founded();
+    const capabilities = {
+      os: 'linux',
+      arch: 'x64',
+      providers: ['mock'],
+      tools: ['git'],
+      labels: { gpu: 'rtx-4090' },
+    };
+    const advertise = (more: Record<string, JsonValue> = {}): EventDraft => ({
+      type: EVENT_TYPES.officeAdvertised,
+      actor: 'system',
+      payload: { office: A.officeId, addresses: [], protocol: 3, ...more },
+    });
+    await ledger.append(advertise({ capabilities }));
+    expect((await state()).offices[A.officeId]?.capabilities).toEqual(capabilities);
+    // An office of an older release does not say, and keeps what it said.
+    await ledger.append(advertise());
+    expect((await state()).offices[A.officeId]?.capabilities).toEqual(capabilities);
+    await ledger.append(advertise({ capabilities: { ...capabilities, tools: [] } }));
+    expect((await state()).offices[A.officeId]?.capabilities?.tools).toEqual([]);
+    // Labels that do not fit are refused with the rest of the entry.
+    await ledger.append(
+      advertise({ capabilities: { ...capabilities, labels: { 'Bad Key': 'x' } } }),
+    );
+    const after = await state();
+    expect(after.offices[A.officeId]?.capabilities?.labels).toEqual({ gpu: 'rtx-4090' });
+    expect(after.rejected).toHaveLength(1);
   });
 
   it('keeps invalid entries in the ledger but rejects them', async () => {

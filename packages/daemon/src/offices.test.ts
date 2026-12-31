@@ -10,6 +10,7 @@ import {
   EVENT_TYPES,
   type InviteResponse,
   type JoinResponse,
+  MESH_PROTOCOL,
   type MeshHeader,
   type MeshView,
   type MessageInfo,
@@ -681,37 +682,42 @@ describe('offices of one company', () => {
       (await api<DataResponse<MeshView>>(office, '/companies/acme/mesh')).data;
 
     // The Board raises the floor only once every office speaks it.
-    await upgrade(desk, 3);
+    const next = MESH_PROTOCOL + 1;
+    await upgrade(desk, next);
     await converge([desk, laptop]);
-    await expect(raise(3)).rejects.toThrow(
-      '409 Not every office speaks protocol 3 yet: Laptop (speaks 2)',
+    await expect(raise(next)).rejects.toThrow(
+      `409 Not every office speaks protocol ${next} yet: Laptop (speaks ${MESH_PROTOCOL})`,
     );
-    await upgrade(laptop, 3);
+    await upgrade(laptop, next);
     await converge([desk, laptop]);
 
     // Apart, the desk raises it while the laptop goes back to an older release and writes.
     desk.link.cut();
     laptop.link.cut();
-    await raise(3);
-    await upgrade(laptop, 2);
+    await raise(next);
+    await upgrade(laptop, MESH_PROTOCOL);
     await post(laptop, '#company', 'Written before the laptop heard of the floor');
     desk.link.heal();
     laptop.link.heal();
     await converge([desk, laptop]);
 
     // What it wrote before it heard counts. From then on it only reads, and both offices say so.
-    const needs = 'This company needs Directorate protocol 3; upgrade this office';
+    const needs = `This company needs Directorate protocol ${next}; upgrade this office`;
     for (const office of [desk, laptop]) {
       expect(await bodies(office)).toEqual(['Written before the laptop heard of the floor']);
       expect(company(office).runner.state.rejected).toEqual([]);
       const offices = (await view(office)).offices.map((o) => [o.name, o.protocol, o.behind]);
       expect(offices.sort()).toEqual([
-        ['Desk', 3, false],
-        ['Laptop', 2, true],
+        ['Desk', next, false],
+        ['Laptop', MESH_PROTOCOL, true],
       ]);
     }
-    expect(await view(laptop)).toMatchObject({ floor: 3, protocol: 2, readOnly: needs });
-    expect(await view(desk)).toMatchObject({ floor: 3, protocol: 3, readOnly: null });
+    expect(await view(laptop)).toMatchObject({
+      floor: next,
+      protocol: MESH_PROTOCOL,
+      readOnly: needs,
+    });
+    expect(await view(desk)).toMatchObject({ floor: next, protocol: next, readOnly: null });
     await expect(post(laptop, '#company', 'Hello')).rejects.toThrow(`403 ${needs}`);
     await post(desk, '#company', 'Written while the laptop was behind');
     await converge([desk, laptop]);
@@ -722,7 +728,7 @@ describe('offices of one company', () => {
     await expect(pair(desk, old)).rejects.toThrow(needs);
 
     // Upgraded, the laptop says so and writes again.
-    await upgrade(laptop, 3);
+    await upgrade(laptop, next);
     await post(laptop, '#company', 'Upgraded');
     await converge([desk, laptop]);
     for (const office of [desk, laptop]) {

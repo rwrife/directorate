@@ -51,6 +51,7 @@ Tasks are not placed on their own yet. A task is worked in its assignee's wakes,
 - **One function decides it.** `eligibility` in `core` is pure. For each office it says whether the office is eligible, and if not, why, such as "Laptop does not serve ollama" or "Server is not darwin".
 - **`agent move` checks it.** The Board's move to an office that is not eligible is refused with the reasons, unless forced with `--force`, which already overrides moving away from an office that has not synced.
 - **A new hire** records its home in the hire, as today. The office recording it picks itself when it is eligible, otherwise the office the fallback (below) would pick, and otherwise itself, reporting the new agent as stranded.
+- **As built** (#135): an office that has not said what it can do, such as one on protocol 2, can host no agent, so moving one there needs `--force`. Programs are looked for once when the daemon starts, so one installed later counts from the next start. Labels in YAML may be any scalar and are kept as text, so `vram: 24` is `"24"`. `agent show` (`AgentDetail.offices`) lists every enrolled office with the reasons it cannot host the agent. Until presence (step 3), no office is away.
 
 ### Presence
 

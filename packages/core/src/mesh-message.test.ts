@@ -1,4 +1,4 @@
-import { MESH_CLOCK_SKEW_MS, type MeshEnvelope } from '@directorate/shared';
+import { MESH_CLOCK_SKEW_MS, MESH_PROTOCOL, type MeshEnvelope } from '@directorate/shared';
 import { describe, expect, it } from 'vitest';
 import {
   type BoxKeys,
@@ -160,14 +160,18 @@ describe('mesh messages', () => {
     expect(reason(seal({ ts: NOW + MESH_CLOCK_SKEW_MS }))).toBe('opened');
     const old = seal({});
     expect(reason({ ...old, header: { ...old.header, v: 1 } })).toBe(
-      'The message uses mesh protocol 1; this office speaks version 2',
+      `The message uses mesh protocol 1; this office speaks version ${MESH_PROTOCOL}`,
     );
     expect(reason({ nonce: 'x' })).toBe('The message is malformed');
   });
 
   it('serves an office’s box key signed with its office key', () => {
     const info = meshOfficeInfo(B, boxB);
-    expect(info).toMatchObject({ office: B.officeId, protocol: 2, boxKey: boxB.publicKey });
+    expect(info).toMatchObject({
+      office: B.officeId,
+      protocol: MESH_PROTOCOL,
+      boxKey: boxB.publicKey,
+    });
     expect(verifiedBoxKey(info, B.publicKey)).toBe(boxB.publicKey);
     // Another office cannot pass its box key off as B's, nor B's as its own.
     expect(verifiedBoxKey({ ...info, boxKey: boxC.publicKey }, B.publicKey)).toBeNull();

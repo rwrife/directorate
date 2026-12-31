@@ -56,6 +56,7 @@ import {
   type MessagesPage,
   type MutationResponse,
   newId,
+  type OfficeCapabilities,
   type PageDetail,
   type PageSummary,
   type PolicyRuleInfo,
@@ -287,6 +288,60 @@ describe('the mesh', () => {
       (stored) => stored.event.type === EVENT_TYPES.officeAdvertised,
     );
 
+  it('advertises what this office can do, and again when config.yaml changes it', async () => {
+    const config = join(home, 'config.yaml');
+    await writeFile(
+      config,
+      'schema: 1\noffice:\n  labels:\n    location: home-lan\n    gpu: rtx-4090\n    vram: 24\n',
+    );
+    const daemon = await start({ configCheckMs: 20 });
+    await createCompany(daemon, { name: 'Acme' });
+    const company = daemon.companies.require('acme');
+    const desk = daemon.office.keys.officeId;
+    const capabilities = () => company.runner.state.offices[desk]?.capabilities;
+    expect(capabilities()).toEqual({
+      os: process.platform,
+      arch: process.arch,
+      providers: ['mock'],
+      tools: expect.any(Array),
+      labels: { gpu: 'rtx-4090', location: 'home-lan', vram: '24' },
+    });
+    expect(Object.keys(capabilities()?.labels ?? {})).toEqual(['gpu', 'location', 'vram']);
+    expect(await advertisements(daemon)).toHaveLength(1);
+
+    // A new provider and new labels are advertised once the daemon notices the file changed.
+    await writeFile(
+      config,
+      'schema: 1\nproviders:\n  local:\n    kind: openai-compatible\n    base_url: http://127.0.0.1:9/v1\noffice:\n  labels:\n    location: lab\n',
+    );
+    await vi.waitFor(
+      () =>
+        expect(capabilities()).toMatchObject({
+          providers: ['local', 'mock'],
+          labels: { location: 'lab' },
+        }),
+      { timeout: 5000 },
+    );
+    expect(await advertisements(daemon)).toHaveLength(2);
+    const view = (await api<DataResponse<MeshView>>(daemon, '/v1/companies/acme/mesh')).body.data;
+    expect(view.offices.find((o) => o.self)?.capabilities).toEqual(capabilities());
+
+    // Nothing it advertises changed, so it does not advertise again.
+    await writeFile(
+      config,
+      'schema: 1\nproviders:\n  local:\n    kind: openai-compatible\n    base_url: http://127.0.0.1:9/v1\n    requests_per_minute: 60\noffice:\n  labels:\n    location: lab\n',
+    );
+    await vi.waitFor(
+      async () =>
+        expect(
+          (await api<ProvidersResponse>(daemon, '/v1/providers')).body.data[1]?.requestsPerMinute,
+        ).toBe(60),
+      { timeout: 5000 },
+    );
+    await daemon.companies.advertiseAll();
+    expect(await advertisements(daemon)).toHaveLength(2);
+  });
+
   it('syncs a company with another office over sealed messages, and only with enrolled offices', async () => {
     const daemon = await start({ mesh: listening() });
     expect(daemon.meshUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
@@ -296,12 +351,13 @@ describe('the mesh', () => {
     const desk = daemon.office.keys;
     expect(company.runner.state.offices[desk.officeId]).toMatchObject({
       addresses: [daemon.meshUrl],
-      protocol: 2,
+      protocol: MESH_PROTOCOL,
+      capabilities: { os: process.platform, arch: process.arch, providers: ['mock'], labels: {} },
     });
     const url = daemon.meshUrl as string;
     expect(await fetchOfficeInfo(url)).toMatchObject({
       office: desk.officeId,
-      protocol: 2,
+      protocol: MESH_PROTOCOL,
       boxKey: daemon.office.boxKeys.publicKey,
     });
     // The Board's API is not served to other offices.
@@ -346,14 +402,19 @@ describe('the mesh', () => {
       type: EVENT_TYPES.officeAdvertised,
       actor: 'system',
       subject: laptop.officeId,
-      payload: { office: laptop.officeId, addresses: ['http://laptop.local:7420'], protocol: 2 },
+      payload: {
+        office: laptop.officeId,
+        addresses: ['http://laptop.local:7420'],
+        protocol: MESH_PROTOCOL,
+      },
     });
     const pushed = await syncWith(joined.ledger, peerFor());
     expect(pushed.pushed).toMatchObject({ accepted: 1, rejected: [] });
     await company.runner.idle();
     expect(company.runner.state.offices[laptop.officeId]).toMatchObject({
       addresses: ['http://laptop.local:7420'],
-      protocol: 2,
+      protocol: MESH_PROTOCOL,
+      capabilities: null,
     });
     expect(company.runner.state.rejected).toEqual([]);
 
@@ -453,7 +514,7 @@ describe('the mesh', () => {
         type: EVENT_TYPES.officeAdvertised,
         actor: 'system',
         subject: laptop.officeId,
-        payload: { office: laptop.officeId, addresses: [laptopUrl], protocol: 2 },
+        payload: { office: laptop.officeId, addresses: [laptopUrl], protocol: MESH_PROTOCOL },
       });
       const synced = await api<DataResponse<MeshView>>(daemon, '/v1/companies/acme/mesh/sync', {
         method: 'POST',
@@ -3800,6 +3861,53 @@ describe('company repo versioning', () => {
         `/v1/companies/acme/agents/${agent}/move`,
         { method: 'POST', body },
       );
+    // The laptop says what it can do in entries of its own, which reach this office.
+    const joined = await openCompany({
+      keys: laptop,
+      store: new MemoryEventStore(),
+      clock: systemClock,
+      company: company.id,
+      bootstrap: [{ office: desk, publicKey: daemon.office.keys.publicKey }],
+    });
+    const advertise = async (capabilities: OfficeCapabilities) => {
+      await joined.ledger.ingest(await company.store.readOrdered(null, 10_000));
+      const entries = await joined.ledger.append({
+        type: EVENT_TYPES.officeAdvertised,
+        actor: 'system',
+        subject: laptop.officeId,
+        payload: { office: laptop.officeId, addresses: [], protocol: MESH_PROTOCOL, capabilities },
+      });
+      await company.ledger.ingest(entries);
+      await company.runner.idle();
+    };
+    const refusal = (reasons: string) =>
+      `Laptop cannot host @software-engineer: ${reasons}. Choose another office, or force the move`;
+
+    const unsaid = await move('software-engineer', { office: 'laptop' });
+    expect(unsaid.status).toBe(409);
+    expect(unsaid.body.error.message).toBe(
+      refusal('Laptop has not said which protocol it speaks; Laptop has not said what it can do'),
+    );
+    const linux = { os: 'linux', arch: 'x64', providers: ['ollama'], tools: [], labels: {} };
+    await advertise(linux);
+    expect((await move('software-engineer', { office: 'laptop' })).body.error.message).toBe(
+      refusal('Laptop does not serve mock'),
+    );
+    const shown = await api<DataResponse<AgentDetail>>(
+      daemon,
+      '/v1/companies/acme/agents/software-engineer',
+    );
+    expect(shown.body.data.placement).toBeNull();
+    expect(shown.body.data.offices).toEqual([
+      {
+        id: laptop.officeId,
+        name: 'Laptop',
+        eligible: false,
+        reasons: ['Laptop does not serve mock'],
+      },
+      { id: desk, name: 'Test Office', eligible: true, reasons: [] },
+    ]);
+    await advertise({ ...linux, providers: ['mock', 'ollama'] });
 
     const moved = await move('software-engineer', { office: 'laptop' });
     expect(moved.status).toBe(200);
@@ -3827,6 +3935,10 @@ describe('company repo versioning', () => {
     expect((await move('software-engineer', { office: 'Laptop' })).status).toBe(200);
     const forced = await move('software-engineer', { office: desk, force: true });
     expect(forced.body.data).toMatchObject({ homeOffice: desk, homeOfficeName: 'Test Office' });
+    // Forcing also moves an agent to an office that cannot host it.
+    await advertise(linux);
+    const stranded = await move('software-engineer', { office: 'laptop', force: true });
+    expect(stranded.body.data).toMatchObject({ homeOffice: laptop.officeId });
     expect(company.runner.state.rejected).toEqual([]);
   });
 

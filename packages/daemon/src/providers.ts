@@ -82,6 +82,7 @@ export class ProviderHost {
   #problem: string | null = null;
   #reloading: Promise<void> = Promise.resolve();
   #watching = false;
+  readonly #listeners: (() => void)[] = [];
 
   private constructor(
     path: string,
@@ -106,6 +107,16 @@ export class ProviderHost {
   /** Why the file as it is now could not be loaded, or null. */
   get problem(): string | null {
     return this.#problem;
+  }
+
+  /** The configuration last loaded. */
+  get config(): InstallConfig {
+    return this.#config;
+  }
+
+  /** Calls `listener` after each reload that changed the configuration. */
+  onReload(listener: () => void): void {
+    this.#listeners.push(listener);
   }
 
   list(): ProviderInfo[] {
@@ -157,6 +168,7 @@ export class ProviderHost {
     }
     this.#config = config;
     this.#logger.info('Model providers reloaded', { providers: this.router.providers });
+    for (const listener of this.#listeners) listener();
   }
 
   /** Reloads whenever `config.yaml` changes, checking every `intervalMs`. */

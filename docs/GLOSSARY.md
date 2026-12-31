@@ -30,7 +30,7 @@ Terms used across the Directorate docs. If you introduce a new term, add it here
 
 **Capability.** A fact an office advertises: OS and architecture, tools and runtimes, hardware, network zone, repositories present, the *names* of secrets held, availability, or human presence. Tasks declare placement constraints against capabilities. So far offices advertise their OS and architecture, model providers, tools and labels, and agents' `placement` blocks require and prefer them ([ADR-0031](adr/0031-roaming-part-3-the-overseer-presence-and-placement.md)).
 
-**Eligible office.** An office where an agent may work: enrolled, at the protocol floor, not away, serving the agent's model provider and meeting its `placement` requirements, or the office it is pinned to ([ADR-0031](adr/0031-roaming-part-3-the-overseer-presence-and-placement.md)).
+**Eligible office.** An office where an agent may work: enrolled, not forked, at the protocol floor, not away, having said what it can do, serving the agent's model provider and meeting its `placement` requirements, and the office it is pinned to if it has a pin ([ADR-0031](adr/0031-roaming-part-3-the-overseer-presence-and-placement.md)).
 
 **Charter.** The company-wide document stating mission, values and operating rules. Read by every agent on onboarding.
 

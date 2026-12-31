@@ -163,6 +163,8 @@ export function agentCard(agent: AgentDetail): string {
       ...(agent.buddy ? [['buddy', agent.buddy.name] as [string, string]] : []),
       ...(agent.statusChange ? [statusChange(agent.statusChange)] : []),
       ['activity', activity(agent.activity)],
+      ...(agent.placement ? [['placement', placementText(agent.placement)] as const] : []),
+      ...offices(agent.offices),
     ]),
   ];
   const persona = agent.persona.trim();
@@ -171,6 +173,37 @@ export function agentCard(agent: AgentDetail): string {
 }
 
 const TIERS = { 1: 'director', 2: 'department head', 3: 'individual contributor' } as const;
+
+function placementText(placement: NonNullable<AgentDetail['placement']>): string {
+  const { requires, prefers, pin } = placement;
+  const needs = [
+    requires?.os,
+    requires?.arch,
+    ...(requires?.tools ?? []),
+    ...Object.entries(requires?.labels ?? {}).map(([key, value]) => `${key}: ${value}`),
+  ].filter((need): need is string => !!need);
+  const wants = Object.entries(prefers?.labels ?? {}).map(([key, value]) => `${key}: ${value}`);
+  return (
+    [
+      pin ? `pinned to ${pin}` : null,
+      needs.length > 0 ? `requires ${needs.join(', ')}` : null,
+      wants.length > 0 ? `prefers ${wants.join(', ')}` : null,
+    ]
+      .filter((part) => part !== null)
+      .join('; ') || '(none)'
+  );
+}
+
+/** Where the agent can work, and why not elsewhere. */
+function offices(fits: AgentDetail['offices']): (readonly [string, string])[] {
+  const eligible = fits.filter((fit) => fit.eligible).map((fit) => fit.name);
+  return [
+    ['can work at', eligible.length > 0 ? eligible.join(', ') : 'no office'],
+    ...fits
+      .filter((fit) => !fit.eligible)
+      .map((fit) => ['not at', `${fit.name}: ${fit.reasons.join('; ')}`] as const),
+  ];
+}
 
 function statusChange(change: NonNullable<AgentDetail['statusChange']>): [string, string] {
   const when = minute(change.at);
@@ -756,6 +789,16 @@ export function meshLines(mesh: MeshView): string {
       ]),
     ),
   );
+  const enrolled = mesh.offices.filter((office) => office.status === 'enrolled');
+  if (enrolled.length > 0) {
+    lines.push(
+      '',
+      'What each office can do',
+      ...enrolled.map(
+        (o) => `  ${o.name}: ${o.capabilities ? capabilityText(o.capabilities) : 'has not said'}`,
+      ),
+    );
+  }
   for (const o of mesh.offices.filter((office) => office.forkedAt !== null)) {
     lines.push(
       '',
@@ -772,6 +815,18 @@ export function meshLines(mesh: MeshView): string {
   if (mesh.definitionProblem)
     lines.push('', `The company files do not load: ${mesh.definitionProblem}`);
   return lines.join('\n');
+}
+
+function capabilityText(c: NonNullable<MeshView['offices'][number]['capabilities']>): string {
+  const labels = Object.entries(c.labels).map(([key, value]) => `${key}: ${value}`);
+  return [
+    `${c.os}/${c.arch}`,
+    `serves ${c.providers.join(', ') || 'no models'}`,
+    c.tools.length > 0 ? `has ${c.tools.join(', ')}` : null,
+    labels.length > 0 ? `labelled ${labels.join(', ')}` : null,
+  ]
+    .filter((part) => part !== null)
+    .join('; ');
 }
 
 /** Security rules, oldest first. */

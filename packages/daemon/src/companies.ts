@@ -19,6 +19,7 @@ import {
   draftMove,
   draftOffboarding,
   draftStatusChange,
+  eligibility,
   emptyBudget,
   encodePairingCode,
   foundCompany,
@@ -38,6 +39,8 @@ import {
   openCompany,
   openWelcome,
   orgSeedDrafts,
+  type PlacementSubject,
+  type PlacementView,
   type ProjectionRunner,
   parseModelRef,
   renderAgentFile,
@@ -60,6 +63,7 @@ import {
   type CompanyConfig,
   type CompanyDetail,
   type CompanySummary,
+  canonicalJson,
   companyFilePathProblem,
   EVENT_TYPES,
   type EventDraft,
@@ -72,6 +76,8 @@ import {
   type MeshView,
   needsBoardSignature,
   type OffboardRequest,
+  type OfficeAdvertisedPayload,
+  type OfficeCapabilities,
   type RevokeOfficeRequest,
   type RevokeOfficeResponse,
   runtimeLimits,
@@ -84,6 +90,7 @@ import {
 } from '@directorate/shared';
 import { SqliteEventStore, SqliteTextIndex, SqliteVectorStore } from '@directorate/storage-sqlite';
 import { approvalsWaiting } from './approvals.js';
+import { officeCapabilities } from './capabilities.js';
 import { ApiError } from './errors.js';
 import { FilesMirror } from './files-mirror.js';
 import { actorIdentity, BOARD_IDENTITY, type GitIdentity, type GitVersioning } from './git.js';
@@ -161,6 +168,8 @@ export interface CompanyServiceOptions {
   syncSeconds?: number | undefined;
   /** The addresses in `mesh.peers`. */
   peers?: MeshPeers | undefined;
+  /** What this office can do, as it advertises it (ADR-0031); just its providers by default. */
+  capabilities?: () => OfficeCapabilities;
 }
 
 /** How often offices sync by default, in seconds (ADR-0029). */
@@ -253,6 +262,20 @@ export class CompanyService {
     for (const company of this.#companies.values()) await this.#advertise(company);
   }
 
+  /** Advertises this office again in every company, after what it can do changed (ADR-0031). */
+  async advertiseAll(): Promise<void> {
+    for (const company of this.#companies.values()) {
+      try {
+        await this.#advertise(company);
+      } catch (error) {
+        this.#options.logger.warn('Could not advertise this office', {
+          slug: company.slug,
+          error: (error as Error).message,
+        });
+      }
+    }
+  }
+
   /** What the mesh listener needs to answer for a company, if this office syncs it. */
   meshCompany(id: string): MeshCompany | undefined {
     const company = this.byId(id);
@@ -291,6 +314,7 @@ export class CompanyService {
           self: office.id === self,
           addresses: [...office.addresses],
           protocol: office.protocol,
+          capabilities: office.capabilities,
           behind: floor !== null && office.status === 'enrolled' && (office.protocol ?? 0) < floor,
           agents: agents.filter((a) => a.homeOffice === office.id).length,
           forkedAt: forks.get(office.id)?.forkedAt ?? null,
@@ -676,20 +700,21 @@ export class CompanyService {
   }
 
   /**
-   * Records where other offices reach this one, the protocol it speaks and its Board key, unless
-   * the ledger already says so (ADR-0029, ADR-0030). An office does this before it writes anything
-   * else, so a protocol floor in its past never holds its entries back. Without a mesh listener it
-   * keeps the addresses it advertised before.
+   * Records where other offices reach this one, the protocol it speaks, its Board key and what it
+   * can do, unless the ledger already says so (ADR-0029, ADR-0030, ADR-0031). An office does this
+   * before it writes anything else, so a protocol floor in its past never holds its entries back.
+   * Without a mesh listener it keeps the addresses it advertised before.
    */
   async #advertise(company: HostedCompany): Promise<void> {
     await company.runner.idle();
     const recorded = company.runner.state.offices[this.officeId];
     const draft = this.#advertisement(recorded?.addresses);
-    const { addresses, boardKey } = draft.payload as { addresses: string[]; boardKey: string };
+    const { addresses, boardKey, capabilities } = draft.payload as OfficeAdvertisedPayload;
     if (
       recorded?.status !== 'enrolled' ||
       (recorded.protocol === this.#options.office.protocol &&
         recorded.boardKey === boardKey &&
+        canonicalJson(recorded.capabilities) === canonicalJson(capabilities ?? null) &&
         recorded.addresses.length === addresses.length &&
         recorded.addresses.every((address, i) => address === addresses[i]))
     ) {
@@ -714,8 +739,20 @@ export class CompanyService {
         addresses: [...(this.#meshAddresses ?? recorded)],
         protocol: this.#options.office.protocol,
         boardKey: this.#options.office.boardKeys.publicKey,
+        capabilities: this.#capabilities(),
       },
     };
+  }
+
+  #capabilities(): OfficeCapabilities {
+    return (
+      this.#options.capabilities?.() ??
+      officeCapabilities({
+        providers: this.#options.knownProviders?.() ?? [this.#options.provider.id],
+        tools: [],
+        labels: {},
+      })
+    );
   }
 
   require(slug: string): HostedCompany {
@@ -943,12 +980,14 @@ export class CompanyService {
   ): Promise<{ company: HostedCompany; agent: string; events: SignedEvent[] }> {
     const company = this.require(slug);
     await company.runner.idle();
+    const placement = await observed(company);
     const hire = draftHire({
       model: company.runner.state,
       definition: company.definition,
       request,
       actor: 'board',
       homeOffice: this.#options.office.keys.officeId,
+      placement,
       ids: systemIdSource,
     });
     if (!hire.ok) throw refusal(hire.reason);
@@ -1006,6 +1045,22 @@ export class CompanyService {
     await company.runner.idle();
     const state = company.runner.state;
     const drafted = draftMove(state, state.org, ref, request.office);
+    if (drafted.ok && !request.force) {
+      const entry = buildOrgIndex(company.definition, state.org).agents.find(
+        (agent) => agent.id === drafted.agent.id,
+      );
+      const fit = entry
+        ? eligibility({ state, ...(await observed(company)) }, placementSubject(entry)).find(
+            (office) => office.office === drafted.office.id,
+          )
+        : undefined;
+      if (fit && !fit.eligible) {
+        throw new ApiError(
+          'conflict',
+          `${fit.name} cannot host @${drafted.agent.handle}: ${fit.reasons.join('; ')}. Choose another office, or force the move`,
+        );
+      }
+    }
     const home = drafted.ok ? drafted.agent.homeOffice : this.officeId;
     // A revoked office's word no longer counts, so there is nothing to wait for.
     const away = state.offices[home]?.status === 'enrolled' && home !== this.officeId;
@@ -2185,7 +2240,25 @@ export function agentSummary(company: HostedCompany, entry: OrgIndexEntry): Agen
   };
 }
 
-export function agentDetail(company: HostedCompany, entry: OrgIndexEntry): AgentDetail {
+/** What this office observes of a company's offices, beyond its ledger, for placing agents (ADR-0031). */
+async function observed(company: HostedCompany): Promise<Omit<PlacementView, 'state'>> {
+  const forks = await company.ledger.forks();
+  return { forked: (office) => forks.has(office) };
+}
+
+/** An agent as placement sees it. */
+export function placementSubject(entry: OrgIndexEntry): PlacementSubject {
+  return { id: entry.id, handle: entry.handle, model: entry.model, placement: entry.placement };
+}
+
+export async function agentDetail(
+  company: HostedCompany,
+  entry: OrgIndexEntry,
+): Promise<AgentDetail> {
+  const fits = eligibility(
+    { state: company.runner.state, ...(await observed(company)) },
+    placementSubject(entry),
+  );
   const activity = company.runner.state.wakes.agents[entry.id];
   const ref = (actor: string): ActorRef => {
     const handle = company.runner.state.org.agents[actor]?.handle;
@@ -2211,6 +2284,13 @@ export function agentDetail(company: HostedCompany, entry: OrgIndexEntry): Agent
     skills: [...entry.skills],
     definitionPath: entry.definitionPath,
     persona: entry.persona,
+    placement: entry.placement,
+    offices: fits.map((fit) => ({
+      id: fit.office,
+      name: fit.name,
+      eligible: fit.eligible,
+      reasons: [...fit.reasons],
+    })),
     activity: {
       wakes: activity?.wakes ?? 0,
       modelCalls: activity?.modelCalls ?? 0,

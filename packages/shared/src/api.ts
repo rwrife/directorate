@@ -29,6 +29,7 @@ import {
 } from './knowledge.js';
 import { MESSAGE_BODY_MAX } from './messaging.js';
 import type { AgentStatus, HireSource } from './org.js';
+import type { AgentPlacement, OfficeCapabilities } from './placement.js';
 import type { WakeLimit, WakeOutcome } from './wake.js';
 import {
   type AuditVerdict,
@@ -357,6 +358,8 @@ export interface MeshOfficeView {
   addresses: string[];
   /** The protocol it last said it speaks; null until it says. */
   protocol: number | null;
+  /** What it last said it can do (ADR-0031); null until it says. */
+  capabilities: OfficeCapabilities | null;
   /** Whether it is enrolled and has not said it speaks the company's floor. */
   behind: boolean;
   /** Agents that work from it, not counting archived ones. */
@@ -436,7 +439,19 @@ export interface AgentDetail extends AgentSummary {
   /** The agent's file in the company repo; null if it is missing. */
   definitionPath: string | null;
   persona: string;
+  /** Where it may work, from the `placement` block of its file (ADR-0031). */
+  placement: AgentPlacement | null;
+  /** Every enrolled office, and whether it can host the agent. */
+  offices: AgentOfficeFit[];
   activity: AgentActivity;
+}
+
+/** Whether an office can host an agent, and if not, why (ADR-0031). */
+export interface AgentOfficeFit {
+  id: string;
+  name: string;
+  eligible: boolean;
+  reasons: string[];
 }
 
 /**

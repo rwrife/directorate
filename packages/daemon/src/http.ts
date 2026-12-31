@@ -348,14 +348,14 @@ export function createApiHandler(
           request.params.slug as string,
           input,
         );
-        return ok({ data: agentDetail(company, findAgent(company, agent)), events }, 201);
+        return ok({ data: await agentDetail(company, findAgent(company, agent)), events }, 201);
       },
     }),
     route('/companies/:slug/agents/:ref', {
       GET: async ({ params }) => {
         const company = companies.require(params.slug as string);
         await company.runner.idle();
-        return ok({ data: agentDetail(company, findAgent(company, params.ref as string)) });
+        return ok({ data: await agentDetail(company, findAgent(company, params.ref as string)) });
       },
     }),
     ...(
@@ -373,7 +373,7 @@ export function createApiHandler(
             status,
             input.reason,
           );
-          return ok({ data: agentDetail(company, findAgent(company, agent)), events });
+          return ok({ data: await agentDetail(company, findAgent(company, agent)), events });
         },
       }),
     ),
@@ -385,7 +385,7 @@ export function createApiHandler(
           request.params.ref as string,
           input,
         );
-        return ok({ data: agentDetail(company, findAgent(company, agent)), events });
+        return ok({ data: await agentDetail(company, findAgent(company, agent)), events });
       },
     }),
     route('/companies/:slug/agents/:ref/offboard', {
@@ -396,7 +396,7 @@ export function createApiHandler(
           request.params.ref as string,
           input,
         );
-        return ok({ data: agentDetail(company, findAgent(company, agent)), events });
+        return ok({ data: await agentDetail(company, findAgent(company, agent)), events });
       },
     }),
     route('/companies/:slug/agents/:ref/wake', {

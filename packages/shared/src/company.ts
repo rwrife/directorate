@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { type Actor, ED25519_PUBLIC_KEY_REGEX, EVENT_ID_REGEX } from './events.js';
 import { OFFICE_ID_REGEX } from './ids.js';
 import { MESH_ADDRESSES_MAX, meshAddressSchema } from './mesh.js';
+import { officeCapabilitiesSchema } from './placement.js';
 
 /**
  * Payloads of company and mesh-membership events (docs/DOMAIN-MODEL.md, docs/MESH.md section 5).
@@ -171,6 +172,8 @@ export const officeAdvertisedPayloadSchema = z.strictObject({
   protocol: z.number().int().positive(),
   /** The public half of its Board key, for the Board to grant (ADR-0030). */
   boardKey: publicKey.optional(),
+  /** What it can do, which decides where agents may work (ADR-0031). */
+  capabilities: officeCapabilitiesSchema.optional(),
 });
 export type OfficeAdvertisedPayload = z.infer<typeof officeAdvertisedPayloadSchema>;
 
