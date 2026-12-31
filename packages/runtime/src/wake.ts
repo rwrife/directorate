@@ -5,6 +5,7 @@ import {
   type CompanyDefinition,
   type CompanyModel,
   estimateRequestTokens,
+  type GovernanceNotice,
   goalOf,
   inboxOf,
   isCurationNotice,
@@ -50,7 +51,10 @@ export interface WakeTrigger {
   readonly message: string | null;
   /** The work entry that woke the agent, for a work wake (ADR-0025). */
   readonly entry?: string | null;
-  /** The question, candidate, page or goal that woke the agent, for a knowledge wake (ADR-0026). */
+  /**
+   * The question, candidate, page or goal that woke the agent, for a knowledge wake (ADR-0026), or
+   * the approval, for a governance wake (ADR-0027).
+   */
   readonly item?: string | null;
 }
 
@@ -95,6 +99,8 @@ export type WakeResult =
       readonly work: readonly string[];
       /** Knowledge items the agent saw, their notices now cleared. */
       readonly knowledge: readonly string[];
+      /** Approvals whose governance notices the agent saw, now cleared. */
+      readonly governance: readonly string[];
       /** Messages the agent posted. */
       readonly posted: readonly string[];
       readonly events: readonly SignedEvent[];
@@ -130,6 +136,12 @@ export async function runWake(options: WakeOptions): Promise<WakeResult> {
     knowledge = pending.find((n) => n.item === options.trigger.item) ?? pending[0] ?? null;
     if (!knowledge) return skipped('What woke it was already seen');
   }
+  let governance: GovernanceNotice | null = null;
+  if (options.trigger.kind === 'governance') {
+    const pending = model.governance.notices[agent.id] ?? [];
+    governance = pending.find((n) => n.item === options.trigger.item) ?? pending[0] ?? null;
+    if (!governance) return skipped('What woke it was already seen');
+  }
   // A work wake is threaded with the entry that created its item, as is a wake about a question
   // or a closed goal; one about candidates or stale pages, with the entry that asked for it.
   const work = model.work;
@@ -146,13 +158,15 @@ export async function runWake(options: WakeOptions): Promise<WakeResult> {
     randomBytes: systemIdSource.randomBytes,
   };
   const wake = newId('wak', ids);
+  const approval = governance ? model.governance.approvals[governance.item] : undefined;
   const correlationId = triggerMessage
     ? (triggerMessage.correlationId ?? triggerMessage.id)
-    : (item?.entry ?? knowledge?.entry ?? wake);
+    : (item?.entry ?? approval?.entry ?? knowledge?.entry ?? governance?.entry ?? wake);
   return new Wake(options, agent, {
     trigger: triggerMessage ?? null,
     notice,
     knowledge,
+    governance,
     goal: notice ? goalOf(work, notice.item) : null,
     wake,
     correlationId,
@@ -171,6 +185,7 @@ class Wake {
   readonly #trigger: MessageRecord | null;
   readonly #notice: WorkNotice | null;
   readonly #knowledge: KnowledgeNotice | null;
+  readonly #governance: GovernanceNotice | null;
   /** The goal of the work that woke the agent, which its spend counts toward. */
   readonly #goal: string | null;
   readonly #wake: string;
@@ -192,6 +207,7 @@ class Wake {
       trigger: MessageRecord | null;
       notice: WorkNotice | null;
       knowledge: KnowledgeNotice | null;
+      governance: GovernanceNotice | null;
       goal: string | null;
       wake: string;
       correlationId: string;
@@ -204,6 +220,7 @@ class Wake {
     this.#trigger = run.trigger;
     this.#notice = run.notice;
     this.#knowledge = run.knowledge;
+    this.#governance = run.governance;
     this.#goal = run.goal;
     this.#wake = run.wake;
     this.#correlationId = run.correlationId;
@@ -226,6 +243,7 @@ class Wake {
     const { trigger } = this.#options;
     const notice = this.#notice;
     const lead = this.#knowledge;
+    const governance = this.#governance;
     [this.#woke] = await this.#append({
       type: EVENT_TYPES.agentWoke,
       payload: {
@@ -234,10 +252,12 @@ class Wake {
           ? { kind: 'work', message: null, entry: notice.entry }
           : lead
             ? { kind: 'knowledge', message: null, item: lead.item }
-            : { kind: trigger.kind, message: trigger.message },
+            : governance
+              ? { kind: 'governance', message: null, item: governance.item }
+              : { kind: trigger.kind, message: trigger.message },
         ...(this.#goal ? { goal: this.#goal } : {}),
       },
-      causationId: notice?.entry ?? lead?.entry ?? trigger.message,
+      causationId: notice?.entry ?? lead?.entry ?? governance?.entry ?? trigger.message,
     });
     const started = this.#options.clock.now();
     const model = await this.#options.state();
@@ -259,7 +279,7 @@ class Wake {
       model,
       definition: this.#options.definition,
       agent: this.#agent,
-      trigger: { kind: trigger.kind, message: this.#trigger, notice, knowledge: lead },
+      trigger: { kind: trigger.kind, message: this.#trigger, notice, knowledge: lead, governance },
       inbox,
       knowledge: excerpts,
       tools,
@@ -361,6 +381,7 @@ class Wake {
     const read = outcome === 'failed' ? [] : context.shown.slice(-WAKE_READ_MAX);
     const work = outcome === 'failed' ? [] : context.shownWork.slice(-WAKE_READ_MAX);
     const knowledge = outcome === 'failed' ? [] : context.shownKnowledge.slice(-WAKE_READ_MAX);
+    const approvals = outcome === 'failed' ? [] : context.shownGovernance.slice(-WAKE_READ_MAX);
     await this.#append({
       type: EVENT_TYPES.agentSlept,
       payload: {
@@ -373,6 +394,7 @@ class Wake {
         error,
         ...(work.length > 0 ? { work } : {}),
         ...(knowledge.length > 0 ? { knowledge } : {}),
+        ...(approvals.length > 0 ? { governance: approvals } : {}),
       },
     });
     return {
@@ -387,6 +409,7 @@ class Wake {
       read,
       work,
       knowledge,
+      governance: approvals,
       posted: this.#posted,
       events: this.#events,
     };

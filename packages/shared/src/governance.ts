@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { TOOL_NAME_REGEX } from './company-files.js';
+import { AGENT_ID_REGEX } from './ids.js';
 
 /** Payloads of governance events: budgets, approvals and security rules (ADR-0027). */
 
@@ -21,7 +23,8 @@ export type BudgetStatus = (typeof BUDGET_STATUSES)[number];
 export const DEFAULT_WARN_AT = 0.8;
 export const DEFAULT_PAUSE_AT = 1;
 
-const approvalId = z.string().regex(new RegExp(`^apr_${ULID}$`), 'Expected an approval id');
+export const APPROVAL_ID_REGEX = new RegExp(`^apr_${ULID}$`);
+const approvalId = z.string().regex(APPROVAL_ID_REGEX, 'Expected an approval id');
 
 export const budgetSetPayloadSchema = z
   .strictObject({
@@ -64,3 +67,95 @@ export const budgetThresholdCrossedPayloadSchema = z.strictObject({
   cap: z.int().positive().max(Number.MAX_SAFE_INTEGER),
 });
 export type BudgetThresholdCrossedPayload = z.infer<typeof budgetThresholdCrossedPayloadSchema>;
+
+/**
+ * What a tool call does, which decides who must approve it at each autonomy level (ADR-0027).
+ * Tools are `routine` unless they say otherwise.
+ */
+export const ACTION_CLASSES = [
+  'routine',
+  'plan',
+  'budget',
+  'hire',
+  'policy',
+  'raise',
+  'standards',
+  'external',
+  'destructive',
+] as const;
+export type ActionClass = (typeof ACTION_CLASSES)[number];
+
+export const APPROVAL_STATUSES = ['pending', 'approved', 'denied'] as const;
+export type ApprovalStatus = (typeof APPROVAL_STATUSES)[number];
+export const APPROVAL_VERDICTS = ['approved', 'denied'] as const;
+export type ApprovalVerdict = (typeof APPROVAL_VERDICTS)[number];
+
+/** An agent may have at most this many approvals pending at once. */
+export const APPROVAL_PENDING_MAX = 5;
+export const APPROVAL_SUMMARY_MAX = 200;
+export const APPROVAL_REASON_MAX = 2000;
+export const APPROVAL_NOTE_MAX = 2000;
+/** What `rule` says when an agent asks the Board for a decision that is not a tool call. */
+export const DECISION_RULE = 'decision';
+
+const reviewer = z.union([
+  z.string().regex(AGENT_ID_REGEX, 'Expected an agent id or board'),
+  z.literal('board'),
+]);
+
+/**
+ * An agent asks for an approval: of a tool call it may not make by itself (the tool, its
+ * arguments and their class), or of a decision (all three null). Reviewers decide in order; the
+ * Board, if it is one, is last.
+ */
+export const approvalRequestedPayloadSchema = z
+  .strictObject({
+    approval: approvalId,
+    tool: z.string().max(100).regex(TOOL_NAME_REGEX, 'Invalid tool name').nullable(),
+    arguments: z.record(z.string(), z.json()).nullable(),
+    class: z.enum(ACTION_CLASSES).nullable(),
+    summary: z.string().trim().min(1).max(APPROVAL_SUMMARY_MAX),
+    reason: z.string().max(APPROVAL_REASON_MAX),
+    reviewers: z
+      .array(reviewer)
+      .min(1)
+      .max(5)
+      .refine((list) => new Set(list).size === list.length, 'Reviewers must be unique')
+      .refine(
+        (list) => !list.slice(0, -1).includes('board'),
+        'The Board can only be the last reviewer',
+      ),
+    /** What required the approval: an autonomy level, a security rule, or `decision`. */
+    rule: z.string().min(1).max(100),
+  })
+  .refine(
+    (p) => (p.tool === null) === (p.arguments === null) && (p.tool === null) === (p.class === null),
+    'tool, arguments and class are all set for an action, and all null for a decision',
+  );
+export type ApprovalRequestedPayload = z.infer<typeof approvalRequestedPayloadSchema>;
+
+export const approvalDecidedPayloadSchema = z.strictObject({
+  approval: approvalId,
+  verdict: z.enum(APPROVAL_VERDICTS),
+  note: z.string().max(APPROVAL_NOTE_MAX),
+});
+export type ApprovalDecidedPayload = z.infer<typeof approvalDecidedPayloadSchema>;
+
+/** The approved action ran, as the agent that asked for it, or could no longer run. */
+export const approvalExecutedPayloadSchema = z
+  .strictObject({
+    approval: approvalId,
+    ok: z.boolean(),
+    error: z.string().max(500).nullable(),
+  })
+  .refine((p) => p.ok === (p.error === null), 'An error is given when, and only when, it failed');
+export type ApprovalExecutedPayload = z.infer<typeof approvalExecutedPayloadSchema>;
+
+/** Arguments of the `approval.request` tool. Unknown keys are ignored: models add them. */
+export const approvalRequestArgumentsSchema = z.object({
+  /** The decision asked for, in one line. */
+  summary: z.string().trim().min(1).max(APPROVAL_SUMMARY_MAX),
+  /** Why, and what happens either way. */
+  reason: z.string().trim().max(APPROVAL_REASON_MAX).default(''),
+});
+export type ApprovalRequestArguments = z.infer<typeof approvalRequestArgumentsSchema>;

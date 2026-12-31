@@ -29,6 +29,8 @@ const ANSWER_WAKE = /^You were woken because .+ answered your question \([^)]+\)
 const QUESTION_ID = /<question id="(qst_[0-9A-HJKMNP-TV-Z]{26})"/;
 /** The first line of the curator's wake about candidates, stale pages or closed goals. */
 const CURATION_WAKE = /^You were woken as the curator\b/m;
+/** The first line of a governance wake: an approval to review, or the agent's own decided. */
+const GOVERNANCE_WAKE = /^You were woken (?:because your approval|to review approval)\b/m;
 /** The trigger's fence, the first message in a message wake's context. */
 const TRIGGER = /<message id="([0-9a-f]+)"[^>]*>\n([\s\S]*?)\n<\/message>/;
 /** The best result in the context's "From the knowledge base". */
@@ -45,6 +47,7 @@ export function demoReply(request: ModelRequest): MockReplySpec {
   if (last?.role === 'tool') return afterTool(request, agent);
   if (last?.role !== 'user') return 'Done.';
   if (ANSWER_WAKE.test(last.content)) return 'Noted the answer.';
+  if (GOVERNANCE_WAKE.test(last.content)) return 'Noted the decision.';
   if (CURATION_WAKE.test(last.content)) return curate(request, agent, last.content);
   const question = QUESTION_WAKE.test(last.content) ? QUESTION_ID.exec(last.content)?.[1] : null;
   if (question) {

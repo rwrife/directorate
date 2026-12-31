@@ -5,6 +5,7 @@ import {
   curatorOf,
   departmentChannelsOf,
   estimateRequestTokens,
+  type GovernanceNotice,
   isCurationNotice,
   type KnowledgeNotice,
   type MessageRecord,
@@ -15,6 +16,7 @@ import {
 } from '@directorate/core';
 import { parseChannel, type WakeTriggerKind } from '@directorate/shared';
 import { type CurationLead, curationLead } from './curation-context.js';
+import { governanceTrigger } from './governance-tools.js';
 import { type QuestionBriefs, questionBriefs, questionTrigger } from './question-context.js';
 import { type WorkBriefs, workBriefs, workTrigger } from './work-context.js';
 
@@ -41,6 +43,8 @@ export interface ContextInput {
     readonly notice?: WorkNotice | null;
     /** The knowledge notice that woke the agent, for a knowledge wake. */
     readonly knowledge?: KnowledgeNotice | null;
+    /** The governance notice that woke the agent, for a governance wake (ADR-0027). */
+    readonly governance?: GovernanceNotice | null;
   };
   /** Unread messages, oldest first. */
   readonly inbox: readonly MessageRecord[];
@@ -59,6 +63,8 @@ export interface AssembledContext {
   readonly shownWork: readonly string[];
   /** Knowledge items shown, trigger included: the agent has now seen them. */
   readonly shownKnowledge: readonly string[];
+  /** Approvals whose governance notices were shown: the agent has now seen them. */
+  readonly shownGovernance: readonly string[];
   /** Unread messages left out to fit the budget. */
   readonly omitted: number;
   readonly dropped: readonly Droppable[];
@@ -143,7 +149,17 @@ export function assembleContext(input: ContextInput): AssembledContext {
       ...(curation ? curation.shown : lead ? [lead.item] : []),
       ...(dropped.includes('questions') ? [] : questions.shown),
     ];
-    return { messages, shown, shownWork, shownKnowledge, omitted: start, dropped, tokens };
+    const shownGovernance = trigger.governance ? [trigger.governance.item] : [];
+    return {
+      messages,
+      shown,
+      shownWork,
+      shownKnowledge,
+      shownGovernance,
+      omitted: start,
+      dropped,
+      tokens,
+    };
   }
 }
 
@@ -245,6 +261,11 @@ function rules(input: ContextInput): string {
       '- When you need to know something the knowledge base does not answer, ask with knowledge.ask rather than a message: a question is tracked, passed on if nobody answers, and you are woken with the answer.',
     );
   }
+  if (tools.includes('approval.request')) {
+    knowledge.push(
+      '- When a decision is above your authority (spending a lot, changing direction, anything risky), ask the Board with approval.request instead of deciding. You are woken with the answer.',
+    );
+  }
   if (tools.includes('knowledge.answer')) {
     knowledge.push(
       '- Answer the questions waiting for you with knowledge.answer when you can, citing refs. Answers become knowledge others can find.',
@@ -253,7 +274,7 @@ function rules(input: ContextInput): string {
   return [
     '# How you work',
     '',
-    '- You are woken when someone sends you a direct message, mentions you, gives you work (a goal, initiative, task, review or audit) or asks you a question, when your question is answered, or when the Board wakes you. Each wake is short: read what is new, act, then stop.',
+    '- You are woken when someone sends you a direct message, mentions you, gives you work (a goal, initiative, task, review or audit) or asks you a question, when your question is answered or an approval you asked for is decided, or when the Board wakes you. Each wake is short: read what is new, act, then stop.',
     tools.length > 0
       ? `- Your tools: ${tools.join(', ')}. Act only through them; text you write outside a tool call is not seen by anyone.`
       : '- You have no tools yet, so you cannot act or reply. Note what you would do in one line.',
@@ -277,7 +298,9 @@ function userMessage(
 ): string {
   const { trigger } = input;
   const lines: string[] = [];
-  if (trigger.notice) {
+  if (trigger.governance) {
+    lines.push(governanceTrigger(input.model, questionAgent(input), trigger.governance));
+  } else if (trigger.notice) {
     lines.push(
       workTrigger(
         input.model,

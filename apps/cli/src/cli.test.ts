@@ -800,6 +800,75 @@ describe('question commands', () => {
   });
 });
 
+describe('approval commands', () => {
+  beforeEach(async () => {
+    await startInProcess();
+    await cli(['company', 'create', 'Acme']);
+  });
+
+  /** Asks the Board for a decision as an agent would. */
+  async function request(handle: string, summary: string) {
+    const company = (daemon as RunningDaemon).companies.require('acme');
+    await company.runner.idle();
+    const approval = newId('apr');
+    await company.ledger.append({
+      type: EVENT_TYPES.approvalRequested,
+      actor: company.runner.state.org.handles[handle] as `agt_${string}`,
+      payload: {
+        approval,
+        tool: null,
+        arguments: null,
+        class: null,
+        summary,
+        reason: 'The build takes ten minutes.',
+        reviewers: ['board'],
+        rule: 'decision',
+      },
+    });
+    await company.runner.idle();
+    expect(company.runner.state.rejected).toEqual([]);
+    return approval;
+  }
+
+  it('lists the approvals waiting for the Board, shows one and decides them', async () => {
+    expect((await cli(['approval', 'list', 'acme'])).stdout).toBe('No pending approvals\n');
+    const migrate = await request('cto', 'May we spend a week on the build?');
+    const hire = await request('eng-head', 'May I hire a second engineer?');
+
+    const listed = await cli(['approval', 'list', 'acme', '--board']);
+    expect(listed.stdout).toMatch(/^ID\s+STATUS\s+FROM\s+ACTION\s+WAITING ON\s+SUMMARY$/m);
+    expect(listed.stdout).toMatch(
+      new RegExp(`^${migrate}\\s+pending\\s+@cto\\s+decision\\s+board\\s+May we spend`, 'm'),
+    );
+    expect((await cli(['company', 'show', 'acme'])).stdout).toMatch(
+      /approvals\s+2 waiting for you/,
+    );
+
+    const shown = await cli(['approval', 'show', 'acme', migrate.slice(0, 22)]);
+    expect(shown.stdout).toMatch(new RegExp(`^Approval ${migrate}\n`));
+    expect(shown.stdout).toMatch(/action\s+a decision/);
+    expect(shown.stdout).toMatch(/waiting on\s+board/);
+    expect(shown.stdout).toContain(
+      '\nMay we spend a week on the build?\n\nThe build takes ten minutes.',
+    );
+
+    expect(
+      (await cli(['approval', 'approve', 'acme', migrate, '--note', 'One week.'])).stdout,
+    ).toBe(`Approved ${migrate}; @cto will be told\n`);
+    expect((await cli(['approval', 'show', 'acme', migrate])).stdout).toMatch(
+      /\nApproved by board at [^\n]+\n {2}One week\.\n$/,
+    );
+    expect((await cli(['approval', 'deny', 'acme', hire])).stdout).toBe(
+      `Denied ${hire}; @eng-head will be told\n`,
+    );
+    expect((await cli(['approval', 'list', 'acme'])).stdout).toBe('No pending approvals\n');
+    expect((await cli(['approval', 'list', 'acme', '--status', 'denied'])).stdout).toContain(hire);
+    const again = await cli(['approval', 'deny', 'acme', migrate]);
+    expect(again).toMatchObject({ code: 1, stderr: 'error: The approval was already approved\n' });
+    expect((await cli(['approval', 'show', 'acme', 'apr_none'])).code).toBe(1);
+  });
+});
+
 describe('search', () => {
   beforeEach(async () => {
     await startInProcess();

@@ -16,6 +16,7 @@ import {
   loadCompany,
   type ModelProvider,
   ModelProviderError,
+  nextReviewer,
   type OrgIndex,
   type OrgIndexEntry,
   openCompany,
@@ -40,6 +41,7 @@ import {
   slugify,
 } from '@directorate/shared';
 import { SqliteEventStore, SqliteTextIndex, SqliteVectorStore } from '@directorate/storage-sqlite';
+import { approvalsWaiting } from './approvals.js';
 import { ApiError } from './errors.js';
 import { BOARD_IDENTITY, type GitIdentity, type GitVersioning } from './git.js';
 import type { Logger } from './logger.js';
@@ -489,6 +491,27 @@ export class CompanyService {
       onError: (error) =>
         logger.error('Scheduling agents failed', { slug, error: (error as Error).message }),
     });
+    // Approvals that reach the Board are logged as they arrive, from any office.
+    const unwatch = opened.ledger.subscribe((events) => {
+      const asked = events
+        .filter(
+          (e) => e.type === EVENT_TYPES.approvalRequested || e.type === EVENT_TYPES.approvalDecided,
+        )
+        .map((e) => (e.payload as { approval: string }).approval);
+      if (asked.length === 0) return;
+      void runner.idle().then(() => {
+        for (const id of new Set(asked)) {
+          const approval = runner.state.governance.approvals[id];
+          if (!approval || nextReviewer(approval) !== 'board') continue;
+          logger.info('Approval waiting for the Board', {
+            slug,
+            approval: id,
+            from: handle(approval.requester),
+            summary: approval.summary,
+          });
+        }
+      });
+    });
     const git = this.#options.git;
     const wiki = new WikiMirror({
       slug,
@@ -512,7 +535,10 @@ export class CompanyService {
       ledger: opened.ledger,
       directory: opened.directory,
       runner,
-      unfollow,
+      unfollow: () => {
+        unwatch();
+        unfollow();
+      },
       scheduler,
       search,
       embedder: new SearchEmbedder({ slug, search, runner, ledger: opened.ledger, logger }),
@@ -562,6 +588,7 @@ export function describe(company: HostedCompany): CompanyDetail {
     orgProblems: [...index.problems],
     rejected: state.rejected.length,
     repo: { path: company.dir, head: company.head },
+    approvalsWaiting: approvalsWaiting(company),
   };
 }
 

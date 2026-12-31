@@ -9,6 +9,7 @@ import {
   cancelWorkRequestSchema,
   createCompanyRequestSchema,
   createPageRequestSchema,
+  decideApprovalRequestSchema,
   EVENTS_PAGE_DEFAULT,
   EVENTS_PAGE_MAX,
   type EventsPage,
@@ -28,6 +29,7 @@ import {
   signOffGoalRequestSchema,
   updateCompanyRequestSchema,
 } from '@directorate/shared';
+import { approvalDetail, decideApproval, listApprovals } from './approvals.js';
 import { budgetView, setBudget } from './budget.js';
 import {
   agentDetail,
@@ -360,6 +362,34 @@ export function createApiHandler(
         await company.runner.idle();
         const status = query.get('status') ?? undefined;
         return ok({ data: listCandidates(company, { status }) });
+      },
+    }),
+    route('/companies/:slug/approvals', {
+      GET: async ({ params, query }) => {
+        const company = companies.require(params.slug as string);
+        await company.runner.idle();
+        const board = query.get('board');
+        if (board !== null && board !== 'true' && board !== 'false') {
+          throw new ApiError('bad_request', '"board" must be true or false');
+        }
+        const filter = { status: query.get('status') ?? undefined, board: board === 'true' };
+        return ok({ data: listApprovals(company, filter) });
+      },
+    }),
+    route('/companies/:slug/approvals/:approval', {
+      GET: async ({ params }) => {
+        const company = companies.require(params.slug as string);
+        await company.runner.idle();
+        return ok({ data: approvalDetail(company, params.approval as string) });
+      },
+    }),
+    route('/companies/:slug/approvals/:approval/decide', {
+      POST: async (request) => {
+        const input = request.body(decideApprovalRequestSchema);
+        const company = companies.require(request.params.slug as string);
+        const ref = request.params.approval as string;
+        const { approval, events } = await decideApproval(company, ref, input);
+        return ok({ data: approval, events });
       },
     }),
     route('/companies/:slug/questions', {

@@ -5,6 +5,8 @@ import {
   type AnswerQuestionRequest,
   API_PREFIX,
   type ApiErrorBody,
+  type ApprovalDetail,
+  type ApprovalSummary,
   type ArchivePageRequest,
   type BudgetView,
   type CancelResult,
@@ -16,6 +18,7 @@ import {
   type CreateCompanyRequest,
   type CreatePageRequest,
   type DataResponse,
+  type DecideApprovalRequest,
   type EventsPage,
   type GoalDetail,
   type GoalSummary,
@@ -374,6 +377,46 @@ export class DaemonClient {
         `/companies/${enc(slug)}/knowledge/candidates${suffix}`,
       )
     ).data;
+  }
+
+  /** Approvals; pending ones unless `status` says otherwise, and only the Board's with `board`. */
+  async approvals(
+    slug: string,
+    filter: { status?: string; board?: boolean } = {},
+  ): Promise<ApprovalSummary[]> {
+    const params = new URLSearchParams();
+    if (filter.status) params.set('status', filter.status);
+    if (filter.board) params.set('board', 'true');
+    const suffix = params.size > 0 ? `?${params}` : '';
+    return (
+      await this.#request<DataResponse<ApprovalSummary[]>>(
+        'GET',
+        `/companies/${enc(slug)}/approvals${suffix}`,
+      )
+    ).data;
+  }
+
+  /** An approval by id or unique id prefix. */
+  async approval(slug: string, ref: string): Promise<ApprovalDetail> {
+    return (
+      await this.#request<DataResponse<ApprovalDetail>>(
+        'GET',
+        `/companies/${enc(slug)}/approvals/${enc(ref)}`,
+      )
+    ).data;
+  }
+
+  decideApproval(
+    slug: string,
+    ref: string,
+    request: DecideApprovalRequest,
+  ): Promise<MutationResponse<ApprovalDetail>> {
+    return this.#request(
+      'POST',
+      `/companies/${enc(slug)}/approvals/${enc(ref)}/decide`,
+      request,
+      randomUUID(),
+    );
   }
 
   /** Questions; open ones unless `status` says otherwise, and only the Board's with `board`. */

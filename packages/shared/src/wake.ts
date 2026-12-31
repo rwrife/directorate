@@ -11,7 +11,14 @@ import { MESSAGE_BODY_MAX } from './messaging.js';
 
 export const WAKE_ID_REGEX = /^wak_[0-9A-HJKMNP-TV-Z]{26}$/;
 
-export const WAKE_TRIGGERS = ['message', 'mention', 'manual', 'work', 'knowledge'] as const;
+export const WAKE_TRIGGERS = [
+  'message',
+  'mention',
+  'manual',
+  'work',
+  'knowledge',
+  'governance',
+] as const;
 export type WakeTriggerKind = (typeof WAKE_TRIGGERS)[number];
 
 export const WAKE_OUTCOMES = ['completed', 'limit', 'failed'] as const;
@@ -27,11 +34,14 @@ export const WAKE_READ_MAX = 1000;
 
 /** An item a knowledge notice can be about. */
 const KNOWLEDGE_ITEM_REGEX = /^(?:qst|kcd|pag|gol)_[0-9A-HJKMNP-TV-Z]{26}$/;
+/** An item a governance notice can be about (ADR-0027). */
+const GOVERNANCE_ITEM_REGEX = /^apr_[0-9A-HJKMNP-TV-Z]{26}$/;
 
 const wakeId = z.string().regex(WAKE_ID_REGEX, 'Expected a wake id');
 const knowledgeItem = z
   .string()
   .regex(KNOWLEDGE_ITEM_REGEX, 'Expected a question, candidate, page or goal id');
+const governanceItem = z.string().regex(GOVERNANCE_ITEM_REGEX, 'Expected an approval id');
 const eventId = z.string().regex(EVENT_ID_REGEX, 'Expected an event id');
 const count = z.int().min(0).max(Number.MAX_SAFE_INTEGER);
 const toolName = z.string().max(100).regex(TOOL_NAME_REGEX, 'Invalid tool name');
@@ -46,8 +56,11 @@ export const agentWokePayloadSchema = z.strictObject({
       message: eventId.nullable(),
       /** The work entry that woke the agent, for a work wake (ADR-0025). */
       entry: eventId.optional(),
-      /** The question, candidate, page or goal that woke the agent, for a knowledge wake (ADR-0026). */
-      item: knowledgeItem.optional(),
+      /**
+       * The question, candidate, page or goal that woke the agent, for a knowledge wake (ADR-0026),
+       * or the approval, for a governance wake (ADR-0027).
+       */
+      item: z.union([knowledgeItem, governanceItem]).optional(),
     })
     .refine(
       (t) =>
@@ -56,8 +69,12 @@ export const agentWokePayloadSchema = z.strictObject({
     )
     .refine(
       (t) =>
-        t.kind === 'knowledge' ? t.item !== undefined && t.message === null : t.item === undefined,
-      'A knowledge wake names the item that woke it, and only a knowledge wake does',
+        t.kind === 'knowledge'
+          ? t.item !== undefined && KNOWLEDGE_ITEM_REGEX.test(t.item) && t.message === null
+          : t.kind === 'governance'
+            ? t.item !== undefined && GOVERNANCE_ITEM_REGEX.test(t.item) && t.message === null
+            : t.item === undefined,
+      'A knowledge or governance wake names the item that woke it, and only those do',
     ),
   /** The goal of the work that woke the agent, so spend can be attributed to it (ADR-0027). */
   goal: z
@@ -128,6 +145,12 @@ export const agentSleptPayloadSchema = z.strictObject({
     .max(WAKE_READ_MAX)
     .refine((ids) => new Set(ids).size === ids.length, 'Knowledge ids must be unique')
     .optional(),
+  /** The approvals whose governance notices the wake showed, now cleared (ADR-0027). */
+  governance: z
+    .array(governanceItem)
+    .max(WAKE_READ_MAX)
+    .refine((ids) => new Set(ids).size === ids.length, 'Approval ids must be unique')
+    .optional(),
 });
 export type AgentSleptPayload = z.infer<typeof agentSleptPayloadSchema>;
 
@@ -144,6 +167,7 @@ export const triggerDroppedPayloadSchema = z.strictObject({
     z.strictObject({ kind: z.enum(['message', 'mention']), message: eventId }),
     z.strictObject({ kind: z.literal('work'), entry: eventId }),
     z.strictObject({ kind: z.literal('knowledge'), item: knowledgeItem }),
+    z.strictObject({ kind: z.literal('governance'), item: governanceItem }),
   ]),
   reason: z.enum(TRIGGER_DROP_REASONS),
 });

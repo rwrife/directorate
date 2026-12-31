@@ -31,11 +31,11 @@ import { dueWorkEntries } from './heartbeats.js';
 import { runWake, type WakeResult, type WakeTrigger } from './wake.js';
 
 /**
- * Decides when agents wake (ADR-0023). A direct message, a mention, a work notice (ADR-0025) or a
- * knowledge notice (ADR-0026) wakes its recipient, if the agent is active and homed at this
- * office. Each agent has at most one wake at a time: triggers that arrive while it is queued or
- * awake are coalesced, and if unread triggers remain when it sleeps it wakes once more, messages
- * first, then work, then questions. Wakes run at most `maxActiveAgents` at a time. Messages at the
+ * Decides when agents wake (ADR-0023). A direct message, a mention, a work notice (ADR-0025), a
+ * knowledge notice (ADR-0026) or a governance notice (ADR-0027) wakes its recipient, if the agent
+ * is active and homed at this office. Each agent has at most one wake at a time: triggers that
+ * arrive while it is queued or awake are coalesced, and if unread triggers remain when it sleeps
+ * it wakes once more, messages first, then approvals, then work, then questions. Wakes run at most `maxActiveAgents` at a time. Messages at the
  * hop limit wake no one, and automatic wakes beyond the hourly rate limit are dropped; both are
  * recorded as `trigger.dropped`. Work and questions have no hop limit: questions have a depth
  * limit instead.
@@ -51,8 +51,8 @@ import { runWake, type WakeResult, type WakeTrigger } from './wake.js';
  * work that woke it. An automatic wake whose least headroom is below `context_tokens`, because a
  * scope is paused or the running wakes have reserved what is left, waits with its triggers unread;
  * it is tried again when a wake ends, when a cap changes and every minute. Otherwise its token
- * limit is clipped to that headroom. Wakes the Board starts, by hand or with a message, and
- * escalations run anyway with the normal limit. After each wake and each cap change, and every
+ * limit is clipped to that headroom. Wakes the Board starts, by hand or with a message,
+ * governance wakes and escalations run anyway with the normal limit. After each wake and each cap change, and every
  * minute, the scheduler records the thresholds crossed.
  */
 
@@ -69,6 +69,13 @@ const WORK_TYPES: ReadonlySet<string> = new Set([
   EVENT_TYPES.workCancelled,
   EVENT_TYPES.taskStalled,
   EVENT_TYPES.taskEscalated,
+]);
+
+/** Entries that can leave governance notices (ADR-0027). */
+const GOVERNANCE_TYPES: ReadonlySet<string> = new Set([
+  EVENT_TYPES.approvalRequested,
+  EVENT_TYPES.approvalDecided,
+  EVENT_TYPES.approvalExecuted,
 ]);
 
 /** Entries that can leave knowledge notices for agents or the curator. */
@@ -240,6 +247,13 @@ export class Scheduler {
       await this.#options.ledger.append(droppedWorkDraft(agent, trigger.entry, 'rate_limit'));
       return;
     }
+    if (trigger.kind === 'governance' && trigger.item) {
+      const notice = model.governance.notices[agent]?.find((n) => n.item === trigger.item);
+      await this.#options.ledger.append(
+        droppedGovernanceDraft(agent, notice?.entry ?? null, trigger.item, 'rate_limit'),
+      );
+      return;
+    }
     if (trigger.item) {
       const notice = knowledgeNoticesFor(model.knowledge, model.org, agent).find(
         (n) => n.item === trigger.item,
@@ -338,7 +352,9 @@ export class Scheduler {
     const posted = events.filter((e) => e.type === EVENT_TYPES.messagePosted);
     const work = new Set(events.filter((e) => WORK_TYPES.has(e.type)).map((e) => e.id));
     const knowledge = new Set(events.filter((e) => KNOWLEDGE_TYPES.has(e.type)).map((e) => e.id));
-    if (posted.length === 0 && work.size === 0 && knowledge.size === 0) return;
+    const governance = new Set(events.filter((e) => GOVERNANCE_TYPES.has(e.type)).map((e) => e.id));
+    if (posted.length === 0 && work.size === 0 && knowledge.size === 0 && governance.size === 0)
+      return;
     const model = await this.#options.state();
     const dropped: EventDraft[] = [];
     for (const event of posted) {
@@ -354,6 +370,12 @@ export class Scheduler {
         const drop = this.#enqueue(agent, { kind, message: message.id }, model);
         if (drop) dropped.push(droppedDraft(agent, kind, message, drop));
       }
+    }
+    for (const [agent, notices] of Object.entries(model.governance.notices)) {
+      const notice = notices.find((n) => governance.has(n.entry));
+      if (!notice || !this.#wakeable(model, agent)) continue;
+      const drop = this.#enqueue(agent, governanceTrigger(notice.item), model);
+      if (drop) dropped.push(droppedGovernanceDraft(agent, notice.entry, notice.item, drop));
     }
     for (const [agent, notices] of Object.entries(model.work.notices)) {
       // Rejected entries leave no notices.
@@ -571,9 +593,13 @@ export function budgetScopes(model: CompanyModel, agent: string, trigger: WakeTr
   return scopesOf(model.org, agent, goal);
 }
 
-/** Whether a trigger wakes its agent whatever the budgets say: the Board's messages and escalations. */
+/**
+ * Whether a trigger wakes its agent whatever the budgets say: the Board's messages, governance
+ * notices and escalations.
+ */
 function unbudgeted(model: CompanyModel, agent: string, trigger: WakeTrigger): boolean {
   if (trigger.message) return model.messaging.messages[trigger.message]?.author === 'board';
+  if (trigger.kind === 'governance') return true;
   if (trigger.kind === 'work') {
     const notice = model.work.notices[agent]?.find((n) => n.entry === trigger.entry);
     return notice?.reason === 'task_escalated';
@@ -633,7 +659,7 @@ export function newestUnreadTrigger(
   return found ? { kind: found.kind, message: found.message.id } : null;
 }
 
-/** What an agent should wake for next: unread messages, then work, then questions. */
+/** What an agent should wake for next: unread messages, then approvals, then work, then questions. */
 export function nextTrigger(
   model: CompanyModel,
   agent: string,
@@ -641,9 +667,36 @@ export function nextTrigger(
 ): WakeTrigger | null {
   return (
     newestUnreadTrigger(model, agent, maxHops) ??
+    nextGovernanceTrigger(model, agent) ??
     nextWorkTrigger(model, agent) ??
     nextKnowledgeTrigger(model, agent)
   );
+}
+
+/** The oldest governance notice an agent has not seen, as a trigger, if any. */
+export function nextGovernanceTrigger(model: CompanyModel, agent: string): WakeTrigger | null {
+  const notice = model.governance.notices[agent]?.[0];
+  return notice ? governanceTrigger(notice.item) : null;
+}
+
+function governanceTrigger(item: string): WakeTrigger {
+  return { kind: 'governance', message: null, item };
+}
+
+function droppedGovernanceDraft(
+  agent: string,
+  entry: string | null,
+  item: string,
+  reason: 'rate_limit',
+): EventDraft {
+  return {
+    type: EVENT_TYPES.triggerDropped,
+    actor: 'system',
+    subject: agent,
+    causationId: entry,
+    correlationId: entry,
+    payload: { agent, trigger: { kind: 'governance', item }, reason },
+  };
 }
 
 /** The oldest work notice an agent has not seen, as a trigger, if any. */
