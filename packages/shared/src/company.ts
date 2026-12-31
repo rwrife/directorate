@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { type Actor, ED25519_PUBLIC_KEY_REGEX, EVENT_ID_REGEX } from './events.js';
-import { OFFICE_ID_REGEX } from './ids.js';
+import { OFFICE_ID_REGEX, SLUG_REGEX } from './ids.js';
 import { MESH_ADDRESSES_MAX, meshAddressSchema } from './mesh.js';
 import { officeCapabilitiesSchema } from './placement.js';
 
@@ -99,8 +99,6 @@ export function needsBoardSignature(event: { readonly type: string; readonly act
 
 export const AUTONOMY_LEVELS = ['supervised', 'balanced', 'autonomous'] as const;
 export type Autonomy = (typeof AUTONOMY_LEVELS)[number];
-
-export const SLUG_REGEX = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 const officeId = z.string().regex(OFFICE_ID_REGEX, 'Expected an office id');
 const publicKey = z

@@ -49,8 +49,16 @@ describe('install config', () => {
       advertise: ['http://desk.local:7420'],
       peers: [],
       sync_seconds: 30,
+      relays: {},
     });
     expect(mesh('listen: "[::]:7420"\nsync_seconds: 60')).toMatchObject({ listen: '[::]:7420' });
+    expect(mesh('relays:\n  acme: git@github.com:me/acme-relay.git')).toMatchObject({
+      relays: { acme: 'git@github.com:me/acme-relay.git' },
+    });
+    expect(mesh('relays:\n  acme: --upload-pack=touch /tmp/x')).toMatch(
+      /^mesh\.relays\.acme: Expected a git URL/,
+    );
+    expect(mesh('relays:\n  Acme: /mnt/usb/relay.git')).toMatch(/^mesh\.relays\.Acme: /);
     expect(mesh('listen: desk.local')).toBe(
       'mesh.listen: Expected host:port, such as 0.0.0.0:7420',
     );

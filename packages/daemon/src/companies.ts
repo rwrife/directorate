@@ -106,7 +106,7 @@ import { Invites } from './invites.js';
 import type { Logger } from './logger.js';
 import { httpMeshPeer, MeshRequestError, requestToJoin } from './mesh-client.js';
 import type { MeshCompany } from './mesh-server.js';
-import { MeshPeers, MeshSync } from './mesh-sync.js';
+import { MeshPeers, type MeshRelay, MeshSync } from './mesh-sync.js';
 import {
   createCompanyKey,
   type Office,
@@ -115,6 +115,7 @@ import {
   saveCompanyKey,
 } from './office.js';
 import { companyPaths } from './paths.js';
+import { GitRelay, loadRelayMemory, saveRelayMemory } from './relay-git.js';
 import { SearchEmbedder } from './search-embedder.js';
 import { readTree, type TemplateLibrary } from './templates.js';
 import { WikiMirror } from './wiki-mirror.js';
@@ -187,6 +188,8 @@ export interface CompanyServiceOptions {
   syncSeconds?: number | undefined;
   /** The addresses in `mesh.peers`. */
   peers?: MeshPeers | undefined;
+  /** Each company's git relay, by slug (`mesh.relays`, ADR-0034). */
+  relays?: Readonly<Record<string, string>> | undefined;
   /** What this office can do, as it advertises it (ADR-0031); just its providers by default. */
   capabilities?: () => OfficeCapabilities;
 }
@@ -731,9 +734,11 @@ export class CompanyService {
     }
   }
 
-  #startSync(company: HostedCompany): void {
+  async #startSync(company: HostedCompany): Promise<void> {
     if (company.sync) return;
     const { office, clock, logger } = this.#options;
+    const relay = await this.#relay(company);
+    if (company.sync) return;
     company.sync = new MeshSync({
       company: {
         id: company.id,
@@ -754,8 +759,34 @@ export class CompanyService {
       afterRound: async () => {
         await this.#oversee(company);
       },
+      relay,
     });
     company.sync.start();
+  }
+
+  /** The company's git relay, if `mesh.relays` names one (ADR-0034). */
+  async #relay(company: HostedCompany): Promise<MeshRelay | undefined> {
+    const url = this.#options.relays?.[company.slug];
+    if (!url) return undefined;
+    const { office } = this.#options;
+    const { stateDir } = companyPaths(this.#options.companiesDir, company.slug);
+    const file = join(stateDir, 'relay.json');
+    return {
+      url,
+      store: new GitRelay({
+        url,
+        dir: join(stateDir, 'relay.git'),
+        company: company.id,
+        office: office.keys.officeId,
+        identity: {
+          name: `Directorate (${office.name})`,
+          email: `${office.keys.officeId.toLowerCase()}@offices.directorate.local`,
+        },
+      }),
+      memory: await loadRelayMemory(file, url),
+      save: (memory) => saveRelayMemory(file, url, memory),
+      box: office.boxKeys,
+    };
   }
 
   /**
@@ -894,7 +925,7 @@ export class CompanyService {
         gate.hosted = company;
         company.companyKey = await createCompanyKey(office, founded.company);
         await this.#advertise(company);
-        this.#startSync(company);
+        await this.#startSync(company);
         await saveDefinition(paths.stateDir, instance.value.files);
         await this.#commit(
           company,
@@ -1773,7 +1804,7 @@ export class CompanyService {
       gate.hosted = company;
       company.definitionProblem = problem;
       company.companyKey = await this.#companyKey(company);
-      this.#startSync(company);
+      await this.#startSync(company);
       // Take back anything this office wrote that its copy lacks before writing more (ADR-0030).
       await company.sync?.catchUp();
       await company.runner.idle();

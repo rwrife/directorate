@@ -1,7 +1,9 @@
-import { cp, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { cp, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { type AddressInfo, connect, createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import {
   type BoxKeys,
   conflictNoticesFor,
@@ -109,6 +111,8 @@ interface Office {
   readonly agents: boolean;
   /** The protocol it speaks in the ledger, if not the current one: an upgraded or older release. */
   protocol: number | undefined;
+  /** The git relay it syncs through, if any (ADR-0034). */
+  relay?: string | undefined;
   daemon: RunningDaemon;
 }
 
@@ -141,16 +145,32 @@ async function launch(office: Omit<Office, 'daemon'>): Promise<RunningDaemon> {
     clock,
     ...(office.protocol ? { protocol: office.protocol } : {}),
     // A long interval: rounds run after changes, and when a test syncs.
-    mesh: { listen: '127.0.0.1:0', advertise: [office.link.url], peers: [], sync_seconds: 3600 },
+    mesh: {
+      listen: '127.0.0.1:0',
+      advertise: [office.link.url],
+      peers: [],
+      sync_seconds: 3600,
+      relays: office.relay ? { acme: office.relay } : {},
+    },
   });
   office.link.to(daemon.meshUrl as string);
   return daemon;
 }
 
-async function open(name: string, options: { agents?: boolean } = {}): Promise<Office> {
+async function open(
+  name: string,
+  options: { agents?: boolean; relay?: string } = {},
+): Promise<Office> {
   const link = await new Link().open();
   const home = join(root, name.toLowerCase());
-  const office = { name, home, link, agents: !!options.agents, protocol: undefined };
+  const office = {
+    name,
+    home,
+    link,
+    agents: !!options.agents,
+    protocol: undefined,
+    relay: options.relay,
+  };
   const opened: Office = { ...office, daemon: await launch(office) };
   offices.push(opened);
   return opened;
@@ -1389,5 +1409,60 @@ describe('budgets between offices', () => {
     for (const office of [desk, laptop]) {
       expect(company(office).runner.state.rejected).toEqual([]);
     }
+  });
+});
+
+const git = promisify(execFile);
+
+describe('offices with a git relay', () => {
+  it('sync through it when they cannot reach each other, leaving only sealed files there', {
+    timeout: 120_000,
+  }, async () => {
+    const relay = join(root, 'relay.git');
+    await git('git', ['init', '--bare', '--quiet', relay]);
+    const desk = await open('Desk', { relay });
+    const laptop = await open('Laptop', { relay });
+    await api(desk, '/companies', { name: 'Acme' });
+    await pair(desk, laptop);
+    await converge([desk, laptop]);
+
+    // Never again in touch directly, they pass what they write through the relay.
+    desk.link.cut();
+    laptop.link.cut();
+    await post(desk, '#company', 'The launch code is 4471');
+    const synced = await sync(desk);
+    expect(synced.offices.find((o) => o.name === 'Laptop')?.lastError).not.toBeNull();
+    await sync(laptop);
+    expect(await bodies(laptop)).toEqual(['The launch code is 4471']);
+    await post(laptop, '#company', 'Noted, from the laptop');
+    await sync(laptop);
+    await sync(desk);
+    expect(await bodies(desk)).toEqual(['The launch code is 4471', 'Noted, from the laptop']);
+    expect(await entries(desk)).toEqual(await entries(laptop));
+    for (const office of [desk, laptop]) {
+      expect(company(office).runner.state.rejected).toEqual([]);
+      const state = join(company(office).dir, '.directorate');
+      expect((await stat(join(state, 'relay.json'))).isFile()).toBe(true);
+      expect((await stat(join(state, 'relay.git'))).isDirectory()).toBe(true);
+    }
+
+    // The relay holds a ref for each office, and nothing it holds can be read without a key.
+    const refs = await git('git', ['--git-dir', relay, 'for-each-ref', '--format=%(refname)']);
+    const id = (office: Office) => office.daemon.office.keys.officeId;
+    const companyId = company(desk).id;
+    expect(refs.stdout.trim().split('\n').sort()).toEqual(
+      [
+        `refs/directorate/${companyId}/${id(desk)}`,
+        `refs/directorate/${companyId}/${id(laptop)}`,
+      ].sort(),
+    );
+    const everything = await git(
+      'git',
+      ['--git-dir', relay, 'cat-file', '--batch-all-objects', '--batch'],
+      { maxBuffer: 64 * 1024 * 1024 },
+    );
+    expect(everything.stdout).toContain('"sig"');
+    expect(everything.stdout).not.toContain('4471');
+    expect(everything.stdout).not.toContain('from the laptop');
   });
 });
