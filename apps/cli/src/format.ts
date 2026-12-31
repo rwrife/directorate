@@ -1,9 +1,11 @@
 import type {
   AgentDetail,
   AgentSummary,
+  ChannelInfo,
   CompanyDetail,
   CompanySummary,
   EventRecord,
+  MessageInfo,
   OrgProblemInfo,
 } from '@directorate/shared';
 
@@ -121,6 +123,47 @@ export function agentCard(agent: AgentDetail): string {
 }
 
 const TIERS = { 1: 'director', 2: 'department head', 3: 'individual contributor' } as const;
+
+export function channelRows(channels: readonly ChannelInfo[]): string {
+  return table(
+    ['channel', 'messages', 'last message', 'id'],
+    channels.map((c) => [
+      c.name,
+      String(c.messages),
+      c.lastMessageAt ? minute(c.lastMessageAt) : '-',
+      c.id,
+    ]),
+  );
+}
+
+/** Messages as aligned lines: id prefix, time, [channel,] author and body. */
+export function messageLines(
+  messages: readonly MessageInfo[],
+  options: { channel?: boolean } = {},
+): string {
+  const author = Math.max(...messages.map((m) => m.authorName.length));
+  const channel = Math.max(...messages.map((m) => m.channelName.length));
+  return messages
+    .map((m) => {
+      const head = [
+        m.id.slice(0, MESSAGE_ID_PREFIX),
+        minute(m.postedAt),
+        ...(options.channel ? [m.channelName.padEnd(channel)] : []),
+        m.authorName.padEnd(author),
+      ].join('  ');
+      const pad = ' '.repeat(head.length + 2);
+      const [first, ...rest] = m.body.split('\n');
+      return [`${head}  ${first}`, ...rest.map((line) => `${pad}${line}`)].join('\n').trimEnd();
+    })
+    .join('\n');
+}
+
+/** Enough of a message id to reply to it. */
+export const MESSAGE_ID_PREFIX = 10;
+
+function minute(iso: string): string {
+  return iso.slice(0, 16).replace('T', ' ');
+}
 
 const PAYLOAD_PREVIEW = 100;
 

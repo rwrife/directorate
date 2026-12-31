@@ -92,7 +92,7 @@ A company on a single machine is simply a mesh of one. See [MESH](docs/MESH.md) 
 
 ## Try it
 
-What works today: run the daemon, create a company from the `software-studio` template (its files are versioned with git and its org is recorded in the ledger), inspect its departments and agents, change its autonomy level, and watch its event log. You need **Node.js 24 or later** and **pnpm** (`npm install -g pnpm`).
+What works today: run the daemon, create a company from the `software-studio` template (its files are versioned with git and its org is recorded in the ledger), inspect its departments and agents, post messages as the Board and read channels and agent inboxes, change its autonomy level, and watch its event log. Agents do not answer yet: the agent runtime is next. You need **Node.js 24 or later** and **pnpm** (`npm install -g pnpm`).
 
 ```text
 git clone https://github.com/rwrife/directorate.git
@@ -105,12 +105,15 @@ node apps/cli/dist/main.js company create "Acme Studio"
 node apps/cli/dist/main.js company show acme-studio
 node apps/cli/dist/main.js agent list acme-studio
 node apps/cli/dist/main.js agent show acme-studio ceo
+node apps/cli/dist/main.js message post acme-studio ceo "What should we build first? Ask @cto."
+node apps/cli/dist/main.js messages acme-studio ceo
+node apps/cli/dist/main.js agent inbox acme-studio cto
 node apps/cli/dist/main.js company autonomy acme-studio supervised
 node apps/cli/dist/main.js events acme-studio --follow     # Ctrl+C to stop
 node apps/cli/dist/main.js daemon stop
 ```
 
-State lives in `~/.directorate` (or `$DIRECTORATE_HOME`); add `--home <dir>` to any command to use a throwaway folder instead. Each company is a folder of plain files under `companies/<slug>/`, with its ledger in `.directorate/state.db`. Run `node apps/cli/dist/main.js --help` for every command, and add `--json` for machine-readable output.
+State lives in `~/.directorate` (or `$DIRECTORATE_HOME`); add `--home <dir>` to any command to use a throwaway folder instead. Each company is a folder of plain files under `companies/<slug>/`, with its ledger in `.directorate/state.db`. Run `node apps/cli/dist/main.js --help` for every command, and add `--json` for machine-readable output. To post to a channel, quote it (`"#engineering"`): an unquoted `#` starts a comment in bash, and `@` splats variables in PowerShell, which is why the examples use bare handles.
 
 The daemon listens only on `127.0.0.1` (port 7357 by default) and requires a bearer token, which it writes to `daemon.json` in the home folder for the CLI to find.
 

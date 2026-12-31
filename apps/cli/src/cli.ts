@@ -13,10 +13,13 @@ import {
 import {
   agentCard,
   agentRows,
+  channelRows,
   companyCard,
   companyRows,
   eventLine,
   fields,
+  MESSAGE_ID_PREFIX,
+  messageLines,
   orgProblems,
   table,
 } from './format.js';
@@ -260,6 +263,81 @@ const COMMANDS: readonly Command[] = [
       const agent = await client.agent(slug, ref);
       if (ctx.json) ctx.print(agent);
       else ctx.out(agentCard(agent));
+      return 0;
+    },
+  },
+  {
+    name: ['agent', 'inbox'],
+    args: ['<slug>', '<agent>'],
+    summary: "Show an agent's unread messages",
+    run: async (ctx) => {
+      const [slug, ref] = ctx.args as [string, string];
+      const { client } = await discover(ctx.home);
+      const messages = await client.inbox(slug, ref);
+      if (ctx.json) ctx.print(messages);
+      else
+        ctx.out(
+          messages.length > 0 ? messageLines(messages, { channel: true }) : 'No unread messages',
+        );
+      return 0;
+    },
+  },
+  {
+    name: ['channel', 'list'],
+    args: ['<slug>'],
+    summary: "List a company's channels",
+    run: async (ctx) => {
+      const { client } = await discover(ctx.home);
+      const channels = await client.channels(ctx.args[0] as string);
+      if (ctx.json) ctx.print(channels);
+      else ctx.out(channelRows(channels));
+      return 0;
+    },
+  },
+  {
+    name: ['message', 'post'],
+    args: ['<slug>', '<to>', '<body>'],
+    summary: 'Post as the Board to a handle, #company, #<department> or a channel id',
+    options: { 'reply-to': { type: 'string' } },
+    optionHelp: [['--reply-to <id>', 'Answer a message (its id, or the first 8+ characters)']],
+    run: async (ctx) => {
+      const [slug, to, body] = ctx.args as [string, string, string];
+      const replyTo = ctx.values['reply-to'] as string | undefined;
+      const { client } = await discover(ctx.home);
+      const { data } = await client.postMessage(slug, {
+        to,
+        body,
+        ...(replyTo ? { replyTo } : {}),
+      });
+      if (ctx.json) ctx.print(data);
+      else {
+        const mentions = data.mentions.map((m) => `@${m.handle}`).join(', ');
+        ctx.out(
+          `Posted ${data.id.slice(0, MESSAGE_ID_PREFIX)} to ${data.channelName}${mentions ? ` (mentions ${mentions})` : ''}`,
+        );
+      }
+      return 0;
+    },
+  },
+  {
+    name: ['messages'],
+    args: ['<slug>', '<channel>'],
+    summary: 'Read a channel: a handle (your DMs with it), #company, #<department> or a channel id',
+    options: { limit: { type: 'string' } },
+    optionHelp: [['--limit <n>', 'How many of the latest messages, 1-500 (default 50)']],
+    run: async (ctx) => {
+      const [slug, channel] = ctx.args as [string, string];
+      const limit = integerOption(ctx.values.limit, 'limit', undefined);
+      const { client } = await discover(ctx.home);
+      const page = await client.messages(slug, channel, limit === undefined ? {} : { limit });
+      if (ctx.json) ctx.print(page);
+      else if (page.data.length === 0) ctx.out(`No messages in ${page.channel.name}`);
+      else {
+        if (page.total > page.data.length) {
+          ctx.out(`(${page.total - page.data.length} earlier messages; use --limit to see more)`);
+        }
+        ctx.out(messageLines(page.data));
+      }
       return 0;
     },
   },

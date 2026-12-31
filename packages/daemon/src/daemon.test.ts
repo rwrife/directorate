@@ -8,10 +8,13 @@ import type {
   AgentDetail,
   AgentsPage,
   ApiErrorBody,
+  ChannelInfo,
   CompanyDetail,
   CompanySummary,
   DataResponse,
   EventsPage,
+  MessageInfo,
+  MessagesPage,
   MutationResponse,
   StreamMessage,
 } from '@directorate/shared';
@@ -553,6 +556,137 @@ describe('org', () => {
     const again = await start();
     const reopened = await api<DataResponse<CompanyDetail>>(again, '/v1/companies/old-co');
     expect(reopened.body.data.events).toBe(FOUNDING_EVENTS);
+  });
+});
+
+describe('messaging', () => {
+  const post = (daemon: RunningDaemon, body: unknown) =>
+    api<MutationResponse<MessageInfo>>(daemon, '/v1/companies/acme/messages', {
+      method: 'POST',
+      body,
+    });
+
+  it('lets the Board post, and lists channels and their messages', async () => {
+    const daemon = await start();
+    await createCompany(daemon, { name: 'Acme' });
+    const welcome = await post(daemon, { to: '#company', body: 'Welcome aboard, @ceo and @cto.' });
+    expect(welcome.status).toBe(201);
+    expect(welcome.body.data).toMatchObject({
+      channel: 'company',
+      author: 'board',
+      authorName: 'board',
+      hops: 0,
+      replyTo: null,
+      mentions: [{ handle: 'ceo' }, { handle: 'cto' }],
+      office: daemon.office.keys.officeId,
+    });
+    expect(welcome.body.events).toEqual([
+      expect.objectContaining({ type: 'message.posted', actor: 'board', subject: 'company' }),
+    ]);
+    expect(welcome.body.events[0]?.id).toBe(welcome.body.data.id);
+
+    const dm = await post(daemon, { to: '@ceo', body: 'Can we talk about the roadmap?' });
+    expect(dm.body.data.channel).toMatch(/^dm:agt_\w+:board$/);
+    const reply = await post(daemon, {
+      to: '@ceo',
+      body: 'Following up.',
+      replyTo: dm.body.data.id.slice(0, 10),
+    });
+    expect(reply.body.data.replyTo).toBe(dm.body.data.id);
+    await post(daemon, { to: '#engineering', body: 'Ship it.' });
+
+    const channels = await api<DataResponse<ChannelInfo[]>>(daemon, '/v1/companies/acme/channels');
+    expect(channels.body.data.map((c) => c.name)).toEqual([
+      '#company',
+      '#design-ux',
+      '#documentation',
+      '#engineering',
+      '#qa',
+      '#research',
+      '#security',
+      '@ceo + board',
+    ]);
+    expect(channels.body.data[0]).toMatchObject({ kind: 'company', messages: 1 });
+    expect(channels.body.data[1]).toMatchObject({ messages: 0, lastMessageAt: null });
+    expect(channels.body.data[7]).toMatchObject({ kind: 'dm', messages: 2 });
+
+    const byHandle = await api<MessagesPage>(daemon, '/v1/companies/acme/channels/%40ceo/messages');
+    expect(byHandle.body.data.map((m) => m.body)).toEqual([
+      'Can we talk about the roadmap?',
+      'Following up.',
+    ]);
+    expect(byHandle.body).toMatchObject({ total: 2, channel: { kind: 'dm' } });
+    const byId = await api<MessagesPage>(
+      daemon,
+      `/v1/companies/acme/channels/${encodeURIComponent(dm.body.data.channel)}/messages?limit=1`,
+    );
+    expect(byId.body.data.map((m) => m.body)).toEqual(['Following up.']);
+    expect(byId.body.total).toBe(2);
+    const byName = await api<MessagesPage>(
+      daemon,
+      '/v1/companies/acme/channels/%23engineering/messages',
+    );
+    expect(byName.body.data.map((m) => m.body)).toEqual(['Ship it.']);
+  });
+
+  it('refuses messages that break the rules', async () => {
+    const daemon = await start();
+    await createCompany(daemon, { name: 'Acme' });
+    const cases: [unknown, string][] = [
+      [{ to: '#company', body: 'Hi @ghost' }, 'Unknown mention: @ghost'],
+      [{ to: '@ghost', body: 'Hi' }, 'There is no agent @ghost'],
+      [{ to: '#sales', body: 'Hi' }, 'There is no department "sales"'],
+      [{ to: 'board', body: 'Hi' }, 'You cannot message yourself'],
+      [{ to: '#company', body: '   ' }, 'body'],
+      [{ to: '#company', body: 'Hi', replyTo: 'abcdef12' }, 'No message abcdef12 in #company'],
+    ];
+    for (const [body, message] of cases) {
+      const result = await api<ApiErrorBody>(daemon, '/v1/companies/acme/messages', {
+        method: 'POST',
+        body,
+      });
+      expect(result.status, JSON.stringify(body)).toBe(400);
+      expect(result.body.error.message).toContain(message);
+    }
+    expect((await post(daemon, { to: '#company', body: 'x'.repeat(8001) })).status).toBe(400);
+    expect((await api(daemon, '/v1/companies/acme/channels/%23sales/messages')).status).toBe(404);
+    expect(
+      (await api(daemon, '/v1/companies/acme/channels/%23company/messages?limit=0')).status,
+    ).toBe(400);
+    const detail = await api<DataResponse<CompanyDetail>>(daemon, '/v1/companies/acme');
+    expect(detail.body.data).toMatchObject({ events: FOUNDING_EVENTS, rejected: 0 });
+  });
+
+  it("shows an agent's unread messages", async () => {
+    const daemon = await start();
+    await createCompany(daemon, { name: 'Acme' });
+    await post(daemon, { to: '#company', body: 'All hands at noon.' });
+    await post(daemon, { to: '#engineering', body: 'Code freeze Friday.' });
+    await post(daemon, { to: '#design-ux', body: 'New palette.' });
+    await post(daemon, { to: '@ceo', body: 'Ask @software-engineer about the freeze.' });
+    await post(daemon, { to: '@software-engineer', body: 'Welcome!' });
+
+    const inbox = await api<DataResponse<MessageInfo[]>>(
+      daemon,
+      '/v1/companies/acme/agents/software-engineer/inbox',
+    );
+    expect(inbox.body.data.map((m) => m.body)).toEqual([
+      'All hands at noon.',
+      'Code freeze Friday.',
+      'Ask @software-engineer about the freeze.',
+      'Welcome!',
+    ]);
+    // The CTO sponsors Engineering and Design/UX.
+    const cto = await api<DataResponse<MessageInfo[]>>(
+      daemon,
+      '/v1/companies/acme/agents/cto/inbox',
+    );
+    expect(cto.body.data.map((m) => m.body)).toEqual([
+      'All hands at noon.',
+      'Code freeze Friday.',
+      'New palette.',
+    ]);
+    expect((await api(daemon, '/v1/companies/acme/agents/ghost/inbox')).status).toBe(404);
   });
 });
 

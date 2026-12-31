@@ -9,6 +9,9 @@ import {
   EVENTS_PAGE_MAX,
   type EventsPage,
   type HealthResponse,
+  MESSAGES_PAGE_DEFAULT,
+  MESSAGES_PAGE_MAX,
+  postMessageRequestSchema,
   type Schema,
   type ShutdownResponse,
   updateCompanyRequestSchema,
@@ -24,6 +27,7 @@ import {
 } from './companies.js';
 import { ApiError } from './errors.js';
 import type { Logger } from './logger.js';
+import { agentInbox, channelMessages, listChannels, postBoardMessage } from './messages.js';
 import { type Office, officeInfo } from './office.js';
 import type { TemplateLibrary } from './templates.js';
 
@@ -152,6 +156,36 @@ export function createApiHandler(
         const company = companies.require(params.slug as string);
         await company.runner.idle();
         return ok({ data: agentDetail(findAgent(company, params.ref as string)) });
+      },
+    }),
+    route('/companies/:slug/agents/:ref/inbox', {
+      GET: async ({ params }) => {
+        const company = companies.require(params.slug as string);
+        await company.runner.idle();
+        return ok({ data: agentInbox(company, params.ref as string) });
+      },
+    }),
+    route('/companies/:slug/channels', {
+      GET: async ({ params }) => {
+        const company = companies.require(params.slug as string);
+        await company.runner.idle();
+        return ok({ data: listChannels(company) });
+      },
+    }),
+    route('/companies/:slug/channels/:channel/messages', {
+      GET: async ({ params, query }) => {
+        const company = companies.require(params.slug as string);
+        const limit = integerParam(query, 'limit', MESSAGES_PAGE_DEFAULT, 1, MESSAGES_PAGE_MAX);
+        await company.runner.idle();
+        return ok(channelMessages(company, params.channel as string, limit));
+      },
+    }),
+    route('/companies/:slug/messages', {
+      POST: async (request) => {
+        const input = request.body(postMessageRequestSchema);
+        const company = companies.require(request.params.slug as string);
+        const { message, events } = await postBoardMessage(company, input);
+        return ok({ data: message, events }, 201);
       },
     }),
     route('/companies/:slug/events', {

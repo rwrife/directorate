@@ -5,4 +5,5 @@ export * from './company-files.js';
 export * from './encoding.js';
 export * from './events.js';
 export * from './ids.js';
+export * from './messaging.js';
 export * from './org.js';

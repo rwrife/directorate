@@ -10,5 +10,6 @@ export * from './keys.js';
 export * from './ledger.js';
 export * from './llm.js';
 export * from './memory-event-store.js';
+export * from './messaging.js';
 export * from './org.js';
 export * from './projection.js';

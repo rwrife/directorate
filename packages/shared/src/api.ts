@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { AUTONOMY_LEVELS, type Autonomy, SLUG_REGEX } from './company.js';
 import { HANDLE_REGEX } from './company-files.js';
 import type { SignedEvent } from './events.js';
+import { MESSAGE_BODY_MAX } from './messaging.js';
 import type { AgentStatus, HireSource } from './org.js';
 
 /**
@@ -49,6 +50,19 @@ export type CreateCompanyRequest = z.input<typeof createCompanyRequestSchema>;
 
 export const updateCompanyRequestSchema = z.strictObject({ autonomy: z.enum(AUTONOMY_LEVELS) });
 export type UpdateCompanyRequest = z.infer<typeof updateCompanyRequestSchema>;
+
+/** `POST /v1/companies/:slug/messages`: the Board posts a message. */
+export const postMessageRequestSchema = z.strictObject({
+  /** `@handle` (a direct message), `#company`, `#<department>` or a channel id. */
+  to: z.string().trim().min(1).max(100),
+  body: z.string().max(MESSAGE_BODY_MAX),
+  /** The message being answered: its id, or a unique prefix of at least 8 characters. */
+  replyTo: z
+    .string()
+    .regex(/^[0-9a-f]{8,64}$/, 'Expected a message id or a prefix of at least 8 characters')
+    .optional(),
+});
+export type PostMessageRequest = z.input<typeof postMessageRequestSchema>;
 
 export interface HealthResponse {
   status: 'ok';
@@ -135,6 +149,44 @@ export interface OrgProblemInfo {
 export interface AgentsPage extends ListResponse<AgentSummary> {
   problems: OrgProblemInfo[];
 }
+
+/** `GET /v1/companies/:slug/channels`: every channel the Board can see. */
+export interface ChannelInfo {
+  id: string;
+  kind: 'company' | 'department' | 'dm';
+  /** `#company`, `#<department>`, or the members of a direct conversation. */
+  name: string;
+  messages: number;
+  lastMessageAt: string | null;
+}
+
+export interface MessageInfo {
+  id: string;
+  channel: string;
+  /** The channel's display name, as in `ChannelInfo`. */
+  channelName: string;
+  /** The author's actor id: `board` or an agent id. */
+  author: string;
+  /** `board` or the author's `@handle`. */
+  authorName: string;
+  body: string;
+  mentions: { id: string; handle: string }[];
+  replyTo: string | null;
+  hops: number;
+  postedAt: string;
+  /** The office that wrote it. */
+  office: string;
+}
+
+/** `GET /v1/companies/:slug/channels/:channel/messages?limit`: the latest messages, oldest first. */
+export interface MessagesPage extends ListResponse<MessageInfo> {
+  channel: ChannelInfo;
+  /** Messages in the channel, including those not returned. */
+  total: number;
+}
+
+export const MESSAGES_PAGE_DEFAULT = 50;
+export const MESSAGES_PAGE_MAX = 500;
 
 /** Every successful response wraps its result in `data`. */
 export interface DataResponse<T> {

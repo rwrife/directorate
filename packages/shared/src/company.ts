@@ -15,6 +15,7 @@ export const EVENT_TYPES = {
   officeRetired: 'office.retired',
   departmentConfigLoaded: 'department.config_loaded',
   agentHired: 'agent.hired',
+  messagePosted: 'message.posted',
 } as const;
 
 export const AUTONOMY_LEVELS = ['supervised', 'balanced', 'autonomous'] as const;
