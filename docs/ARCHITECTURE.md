@@ -438,8 +438,11 @@ Sandboxed execution, egress allowlists, secrets in the OS keychain (encrypted-fi
 | `GET /v1/health` | Liveness, version and office id. The only route that needs no token. |
 | `GET /v1/office` | This office's id, name and public key. |
 | `GET /v1/templates` | Available company templates. |
+| `GET /v1/providers`, `POST /v1/providers/reload` | The model providers the daemon serves: the built-in `mock` and those in `config.yaml`, whether the daemon has each key, and why the file could not be loaded if it is invalid now. The daemon also reloads the file when it changes. |
+| `POST /v1/providers/:id/test` | One short completion through a provider's model: the answer, latency, attempts and usage, or why it failed. |
 | `GET`, `POST /v1/companies` | List companies; create one from a template. |
 | `GET`, `PATCH /v1/companies/:slug` | Company detail (offices, departments, agents, org problems, repo commit); change the autonomy level. |
+| `POST /v1/companies/:slug/model` | The Board sets the model of every agent without its own, of one tier, or of one agent, in `company.yaml` or the agent's file, committed as the Board. A provider the daemon does not serve is refused. |
 | `GET /v1/companies/:slug/agents` | Hired agents (identity and status from the ledger, model from their files, whether each is awake) and any disagreements between the two. |
 | `GET /v1/companies/:slug/agents/:ref` | One agent by id or handle, with tools, skills, persona and activity (wakes, model calls, tokens, last outcome). |
 | `POST /v1/companies/:slug/agents` | The Board hires an individual contributor into a department, like a colleague or with its own role, tools and persona; its file is written from the ledger and it wakes to an onboarding packet. |

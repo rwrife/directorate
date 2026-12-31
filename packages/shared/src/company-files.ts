@@ -253,6 +253,22 @@ export function splitFrontmatter(text: string): { frontmatter: string; body: str
 }
 
 /**
+ * Sets the value at a path of keys in a YAML document, creating the mappings on the way, or deletes
+ * it when the value is undefined. Comments and formatting elsewhere are kept.
+ */
+export function setYamlIn(text: string, path: readonly string[], value: unknown): string {
+  const doc: Document = parseDocument(text);
+  if (doc.contents !== null && !isMap(doc.contents)) throw new TypeError('Expected a YAML mapping');
+  if (value === undefined) {
+    if (!doc.hasIn(path)) return text;
+    doc.deleteIn(path);
+  } else {
+    doc.setIn(path, value);
+  }
+  return doc.toString();
+}
+
+/**
  * Adds keys to a YAML mapping at a position, keeping comments and formatting elsewhere. Existing
  * keys with the same names are replaced in place.
  */

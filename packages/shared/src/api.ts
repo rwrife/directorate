@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { JsonValue } from './canonical-json.js';
 import { AUTONOMY_LEVELS, type Autonomy, SLUG_REGEX } from './company.js';
-import { HANDLE_REGEX } from './company-files.js';
+import { HANDLE_REGEX, MODEL_REF_REGEX } from './company-files.js';
 import { EVENT_ID_REGEX, type SignedEvent } from './events.js';
 import {
   type ActionClass,
@@ -83,6 +83,70 @@ export type CreateCompanyRequest = z.input<typeof createCompanyRequestSchema>;
 
 export const updateCompanyRequestSchema = z.strictObject({ autonomy: z.enum(AUTONOMY_LEVELS) });
 export type UpdateCompanyRequest = z.infer<typeof updateCompanyRequestSchema>;
+
+export const MODEL_TIERS = ['directors', 'heads', 'ics'] as const;
+export type ModelTier = (typeof MODEL_TIERS)[number];
+
+/**
+ * `POST /v1/companies/:slug/model`: the Board sets the model agents use (ADR-0028). Without a tier
+ * or an agent it is every agent's that has no model of its own; tier overrides are removed.
+ */
+export const setModelRequestSchema = z
+  .strictObject({
+    model: z.string().max(200).regex(MODEL_REF_REGEX, 'Expected <provider>/<model>'),
+    /** Only this tier's agents that have no model of their own. */
+    tier: z.enum(MODEL_TIERS).optional(),
+    /** Only this agent, by id or handle: its file gets the model. */
+    agent: z.string().trim().min(1).max(100).optional(),
+  })
+  .refine((r) => !(r.tier && r.agent), 'Give a tier or an agent, not both');
+export type SetModelRequest = z.infer<typeof setModelRequestSchema>;
+
+export interface SetModelResponse {
+  data: CompanyDetail;
+  /** False when the files already said so. */
+  changed: boolean;
+}
+
+/** A model provider the daemon serves (ADR-0024, ADR-0028). */
+export interface ProviderInfo {
+  id: string;
+  /** `built-in` for the offline `mock` provider. */
+  kind: 'built-in' | 'openai-compatible';
+  baseUrl: string | null;
+  /** The environment variable that holds the API key, if the provider needs one. */
+  apiKeyEnv: string | null;
+  /** Whether the daemon's environment has the key; true when none is needed. */
+  keySet: boolean;
+  requestsPerMinute: number | null;
+}
+
+/** `GET /v1/providers` and `POST /v1/providers/reload`. */
+export interface ProvidersResponse {
+  data: ProviderInfo[];
+  /** Why the daemon could not load `config.yaml` as it is now; the providers listed are the last good ones. */
+  problem: string | null;
+}
+
+/** `POST /v1/providers/:id/test`: one short completion, to check a provider works. */
+export const testProviderRequestSchema = z.strictObject({
+  /** The model, without the provider id: `gpt-4.1-mini` for `openai/gpt-4.1-mini`. */
+  model: z.string().trim().min(1).max(200),
+});
+export type TestProviderRequest = z.infer<typeof testProviderRequestSchema>;
+
+export type ProviderTestResult =
+  | {
+      ok: true;
+      model: string;
+      answer: string;
+      latencyMs: number;
+      /** Requests it took, retries included. */
+      attempts: number;
+      inputTokens: number;
+      outputTokens: number;
+    }
+  | { ok: false; model: string; reason: string };
 
 /** `POST /v1/companies/:slug/messages`: the Board posts a message. */
 export const postMessageRequestSchema = z.strictObject({

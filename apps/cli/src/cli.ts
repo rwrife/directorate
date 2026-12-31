@@ -1,17 +1,25 @@
-import { mkdir, readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { type ParseArgsConfig, parseArgs } from 'node:util';
 import {
   AUTONOMY_LEVELS,
   type Autonomy,
   type EventRecord,
+  INSTALL_CONFIG_FILE,
+  type InstallConfig,
+  MODEL_TIERS,
+  type ModelTier,
   PAGE_KINDS,
   PAGE_STATUSES,
   type PageKind,
   POLICY_EFFECTS,
   type PolicyEffect,
+  type ProviderInfo,
+  type ProvidersResponse,
+  parseInstallConfig,
   SEARCH_RESULTS_DEFAULT,
   SEARCH_RESULTS_MAX,
+  setYamlIn,
   WORK_PRIORITIES,
   type WorkPriority,
 } from '@directorate/shared';
@@ -190,6 +198,43 @@ const COMMANDS: readonly Command[] = [
     },
   },
   {
+    name: ['provider', 'add'],
+    args: ['<id>'],
+    summary: 'Add a model provider to config.yaml, or change one',
+    options: {
+      'base-url': { type: 'string' },
+      'api-key-env': { type: 'string' },
+      'requests-per-minute': { type: 'string' },
+    },
+    optionHelp: [
+      ['<id>', 'Names the provider in models, such as openai in openai/gpt-4.1-mini'],
+      ['--base-url <url>', 'Its OpenAI-compatible API up to the version (required)'],
+      ['--api-key-env <VAR>', 'The environment variable the daemon reads its API key from'],
+      ['--requests-per-minute <n>', 'Space requests out to stay under its rate limit'],
+    ],
+    run: providerAdd,
+  },
+  {
+    name: ['provider', 'list'],
+    args: [],
+    summary: 'List the model providers',
+    run: providerList,
+  },
+  {
+    name: ['provider', 'remove'],
+    args: ['<id>'],
+    summary: 'Remove a model provider from config.yaml',
+    run: providerRemove,
+  },
+  {
+    name: ['provider', 'test'],
+    args: ['<id>'],
+    summary: "Send one short request to a provider's model through the daemon",
+    options: { model: { type: 'string' } },
+    optionHelp: [['--model <model>', 'The model without the provider id (required)']],
+    run: providerTest,
+  },
+  {
     name: ['company', 'create'],
     args: ['<name>'],
     summary: 'Create a company from a template',
@@ -268,6 +313,17 @@ const COMMANDS: readonly Command[] = [
         );
       return 0;
     },
+  },
+  {
+    name: ['company', 'model'],
+    args: ['<slug>', '<model>'],
+    summary: 'Set the model agents use, as <provider>/<model>',
+    options: { tier: { type: 'string' }, agent: { type: 'string' } },
+    optionHelp: [
+      ['--tier <tier>', `Only this tier's agents (${MODEL_TIERS.join(', ')})`],
+      ['--agent <handle>', 'Only this agent'],
+    ],
+    run: companyModel,
   },
   {
     name: ['budget', 'show'],
@@ -1421,6 +1477,236 @@ async function events(ctx: Context): Promise<number> {
       else if (message.type === 'error') throw new Error(message.error.message);
     },
   });
+  return 0;
+}
+
+/** `config.yaml` in the home: its text, and what it says. */
+async function readInstallConfig(
+  home: string,
+): Promise<{ path: string; text: string; config: InstallConfig }> {
+  const path = join(home, INSTALL_CONFIG_FILE);
+  let text = '';
+  try {
+    text = await readFile(path, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  const parsed = parseInstallConfig(text);
+  if (!parsed.ok) throw new Error(`${path} is invalid: ${parsed.reason}. Fix it first.`);
+  return { path, text: text.trim() === '' ? 'schema: 1\n' : text, config: parsed.value };
+}
+
+async function writeInstallConfig(home: string, path: string, text: string): Promise<void> {
+  const parsed = parseInstallConfig(text);
+  if (!parsed.ok) throw new Error(parsed.reason);
+  await mkdir(home, { recursive: true, mode: 0o700 });
+  await writeFile(path, text);
+}
+
+/** Asks a running daemon to load `config.yaml` again; undefined if none is running. */
+async function reloadProviders(home: string): Promise<ProvidersResponse | undefined> {
+  if (!(await runningDaemon(home))) return undefined;
+  const { client } = await discover(home);
+  return client.reloadProviders();
+}
+
+/** What the daemon says after a change to `config.yaml`. */
+function reloadLines(
+  reloaded: ProvidersResponse | undefined,
+  id: string,
+  keyEnv?: string,
+): string[] {
+  if (!reloaded) {
+    return [
+      'The daemon loads it when it starts.',
+      ...(keyEnv ? [`Set ${keyEnv} in the environment you start the daemon from.`] : []),
+    ];
+  }
+  if (reloaded.problem) return [`The daemon could not load the file: ${reloaded.problem}`];
+  const info = reloaded.data.find((p) => p.id === id);
+  if (info && !info.keySet) {
+    return [
+      `The daemon loaded it, but ${info.apiKeyEnv} is not set in its environment: set it and restart the daemon.`,
+    ];
+  }
+  return [info ? 'The daemon loaded it.' : 'The daemon has dropped it.'];
+}
+
+async function providerAdd(ctx: Context): Promise<number> {
+  const id = ctx.args[0] as string;
+  const v = ctx.values as {
+    'base-url'?: string;
+    'api-key-env'?: string;
+    'requests-per-minute'?: string;
+  };
+  if (!v['base-url']) throw new UsageError('Missing --base-url <url>');
+  const rpm = integerOption(v['requests-per-minute'], 'requests-per-minute', undefined);
+  const entry = {
+    kind: 'openai-compatible',
+    base_url: v['base-url'],
+    ...(v['api-key-env'] ? { api_key_env: v['api-key-env'] } : {}),
+    ...(rpm !== undefined ? { requests_per_minute: rpm } : {}),
+  };
+  const { path, text, config } = await readInstallConfig(ctx.home);
+  const existed = config.providers[id] !== undefined;
+  try {
+    await writeInstallConfig(ctx.home, path, setYamlIn(text, ['providers', id], entry));
+  } catch (error) {
+    throw new Error(`Cannot add provider "${id}": ${(error as Error).message}`);
+  }
+  const reloaded = await reloadProviders(ctx.home);
+  if (ctx.json) {
+    ctx.print({ id, ...entry, added: !existed, daemon: reloaded ?? null });
+    return 0;
+  }
+  ctx.out(
+    [
+      `${existed ? 'Updated' : 'Added'} provider ${id} (${entry.base_url}) in ${path}`,
+      ...reloadLines(reloaded, id, entry.api_key_env),
+      `Try it with: directorate provider test ${id} --model <model>`,
+    ].join('\n'),
+  );
+  return 0;
+}
+
+async function providerList(ctx: Context): Promise<number> {
+  let providers: ProviderInfo[];
+  let note: string | null = null;
+  if (await runningDaemon(ctx.home)) {
+    const { client } = await discover(ctx.home);
+    const listed = await client.providers();
+    providers = listed.data;
+    if (listed.problem)
+      note = `The daemon could not load config.yaml as it is now: ${listed.problem}`;
+  } else {
+    const { config } = await readInstallConfig(ctx.home);
+    providers = [
+      {
+        id: 'mock',
+        kind: 'built-in',
+        baseUrl: null,
+        apiKeyEnv: null,
+        keySet: true,
+        requestsPerMinute: null,
+      },
+      ...Object.entries(config.providers).map(([id, p]) => ({
+        id,
+        kind: p.kind,
+        baseUrl: p.base_url,
+        apiKeyEnv: p.api_key_env ?? null,
+        keySet: !p.api_key_env || Boolean(ctx.io.env[p.api_key_env]?.trim()),
+        requestsPerMinute: p.requests_per_minute ?? null,
+      })),
+    ];
+    note = 'The daemon is not running: this is config.yaml, with keys checked in this shell.';
+  }
+  if (ctx.json) {
+    ctx.print(providers);
+    return 0;
+  }
+  const rows = providers.map((p) => [
+    p.id,
+    p.kind,
+    p.baseUrl ?? '(offline demo)',
+    p.apiKeyEnv ? `${p.apiKeyEnv} (${p.keySet ? 'set' : 'not set'})` : '-',
+    p.requestsPerMinute === null ? '-' : String(p.requestsPerMinute),
+  ]);
+  ctx.out(
+    [
+      table(['id', 'kind', 'base url', 'api key', 'per minute'], rows),
+      ...(note ? ['', note] : []),
+    ].join('\n'),
+  );
+  return 0;
+}
+
+async function providerRemove(ctx: Context): Promise<number> {
+  const id = ctx.args[0] as string;
+  const { path, text, config } = await readInstallConfig(ctx.home);
+  if (config.providers[id] === undefined) {
+    throw new Error(
+      id === 'mock' ? 'The mock provider is built in' : `There is no provider "${id}" in ${path}`,
+    );
+  }
+  const last = Object.keys(config.providers).length === 1;
+  await writeInstallConfig(
+    ctx.home,
+    path,
+    setYamlIn(text, last ? ['providers'] : ['providers', id], undefined),
+  );
+  const reloaded = await reloadProviders(ctx.home);
+  if (ctx.json) ctx.print({ id, removed: true, daemon: reloaded ?? null });
+  else
+    ctx.out(
+      [
+        `Removed provider ${id} from ${path}`,
+        ...(reloaded ? reloadLines(reloaded, id) : []),
+        'Agents whose model it served fail their wakes until they get another model.',
+      ].join('\n'),
+    );
+  return 0;
+}
+
+async function providerTest(ctx: Context): Promise<number> {
+  const id = ctx.args[0] as string;
+  const model = ctx.values.model as string | undefined;
+  if (!model) throw new UsageError('Missing --model <model>');
+  const { client } = await discover(ctx.home);
+  const result = await client.testProvider(id, { model });
+  if (ctx.json) ctx.print(result);
+  else if (result.ok) {
+    const retried = result.attempts > 1 ? `, after ${result.attempts} attempts` : '';
+    ctx.out(
+      [
+        `${result.model} answered in ${result.latencyMs.toLocaleString('en-US')} ms${retried}: ${JSON.stringify(result.answer)}`,
+        `It used ${result.inputTokens} input and ${result.outputTokens} output tokens.`,
+      ].join('\n'),
+    );
+  } else ctx.io.stderr(`error: ${result.model} failed: ${result.reason}\n`);
+  return result.ok ? 0 : 1;
+}
+
+async function companyModel(ctx: Context): Promise<number> {
+  const [slug, model] = ctx.args as [string, string];
+  const { tier, agent } = ctx.values as { tier?: string; agent?: string };
+  if (tier !== undefined && !(MODEL_TIERS as readonly string[]).includes(tier)) {
+    throw new UsageError(`--tier must be one of: ${MODEL_TIERS.join(', ')}`);
+  }
+  if (tier !== undefined && agent !== undefined)
+    throw new UsageError('Give --tier or --agent, not both');
+  const { client } = await discover(ctx.home);
+  const { data, changed } = await client.setModel(slug, {
+    model,
+    ...(tier ? { tier: tier as ModelTier } : {}),
+    ...(agent ? { agent } : {}),
+  });
+  if (ctx.json) {
+    ctx.print({ ...data, changed });
+    return 0;
+  }
+  const handle = agent?.replace(/^@/, '');
+  const subject = agent
+    ? `@${data.agents.find((a) => a.handle === handle || a.id === agent)?.handle ?? handle}`
+    : tier
+      ? `The ${tier}`
+      : `${data.name}'s agents`;
+  const verb = agent
+    ? changed
+      ? 'now uses'
+      : 'already used'
+    : changed
+      ? 'now use'
+      : 'already used';
+  const lines = [`${subject} ${verb} ${model}`];
+  if (!agent) {
+    const own = data.agents.filter((a) => a.status !== 'archived' && a.model !== model);
+    if (own.length > 0 && !tier) {
+      lines.push(
+        `Keeping their own model: ${own.map((a) => `@${a.handle} (${a.model})`).join(', ')}`,
+      );
+    }
+  }
+  ctx.out(lines.join('\n'));
   return 0;
 }
 

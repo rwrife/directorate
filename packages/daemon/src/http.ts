@@ -19,6 +19,7 @@ import {
   MESSAGES_PAGE_DEFAULT,
   MESSAGES_PAGE_MAX,
   offboardRequestSchema,
+  type ProvidersResponse,
   policyRuleRequestSchema,
   postMessageRequestSchema,
   rejectCandidatesRequestSchema,
@@ -28,10 +29,13 @@ import {
   type Schema,
   SEARCH_RESULTS_DEFAULT,
   SEARCH_RESULTS_MAX,
+  type SetModelResponse,
   type ShutdownResponse,
   setBudgetRequestSchema,
   setGoalRequestSchema,
+  setModelRequestSchema,
   signOffGoalRequestSchema,
+  testProviderRequestSchema,
   updateCompanyRequestSchema,
 } from '@directorate/shared';
 import { approvalDetail, decideApproval, listApprovals } from './approvals.js';
@@ -51,6 +55,7 @@ import type { Logger } from './logger.js';
 import { agentInbox, channelMessages, listChannels, postBoardMessage } from './messages.js';
 import { type Office, officeInfo } from './office.js';
 import { addPolicyRule, listPolicyRules, removePolicyRule } from './policy.js';
+import type { ProviderHost } from './providers.js';
 import { answerQuestion, listQuestions, questionDetail } from './questions.js';
 import type { TemplateLibrary } from './templates.js';
 import { wakeAgent } from './wakes.js';
@@ -84,6 +89,8 @@ export interface ApiContext {
   readonly office: Office;
   readonly companies: CompanyService;
   readonly templates: TemplateLibrary;
+  /** The providers from `config.yaml`; absent when the daemon was given its provider. */
+  readonly providers?: ProviderHost | undefined;
   readonly token: string;
   readonly logger: Logger;
   /** `Host` header values the API answers to; anything else is refused (DNS rebinding guard). */
@@ -136,6 +143,19 @@ export function createApiHandler(
   context: ApiContext,
 ): (req: IncomingMessage, res: ServerResponse) => void {
   const { companies, templates } = context;
+  const providers = (): ProviderHost => {
+    if (!context.providers) {
+      throw new ApiError(
+        'conflict',
+        'This daemon was given its model provider; config.yaml is not used',
+      );
+    }
+    return context.providers;
+  };
+  const providerList = (host: ProviderHost): ProvidersResponse => ({
+    data: host.list(),
+    problem: host.problem,
+  });
   const routes: Route[] = [
     route(
       '/health',
@@ -160,6 +180,20 @@ export function createApiHandler(
       }),
     }),
     route('/templates', { GET: async () => ok({ data: await templates.list() }) }),
+    route('/providers', { GET: () => ok(providerList(providers())) }),
+    route('/providers/reload', {
+      POST: async () => {
+        const host = providers();
+        await host.reload();
+        return ok(providerList(host));
+      },
+    }),
+    route('/providers/:id/test', {
+      POST: async (request) => {
+        const input = request.body(testProviderRequestSchema);
+        return ok({ data: await providers().test(request.params.id as string, input.model) });
+      },
+    }),
     route('/companies', {
       GET: () => ok({ data: companies.list().map(summarize) }),
       POST: async (request) => {
@@ -181,6 +215,13 @@ export function createApiHandler(
           input.autonomy,
         );
         return ok({ data: describe(company), events });
+      },
+    }),
+    route('/companies/:slug/model', {
+      POST: async (request) => {
+        const input = request.body(setModelRequestSchema);
+        const { company, changed } = await companies.setModel(request.params.slug as string, input);
+        return ok({ data: describe(company), changed } satisfies SetModelResponse);
       },
     }),
     route('/companies/:slug/budget', {

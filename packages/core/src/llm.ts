@@ -139,6 +139,11 @@ export class ModelRouter implements ModelProvider {
     this.#providers.set(provider.id, provider);
   }
 
+  /** Removes a provider; requests already sent to it finish. Returns whether it was registered. */
+  unregister(id: string): boolean {
+    return this.#providers.delete(id);
+  }
+
   get providers(): string[] {
     return [...this.#providers.keys()];
   }

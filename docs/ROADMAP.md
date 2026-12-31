@@ -111,7 +111,7 @@ Design: [ADR-0028](adr/0028-v0-1-release-real-providers-scenario-and-packaging.m
 
 1. Design: ADR-0028.
 2. Resilient model calls: adapter retries, `requests_per_minute` pacing, and retried failed wakes. ✅ (#106)
-3. First-run commands: `provider add|list|remove|test` with config reload, and `company model`.
+3. First-run commands: `provider add|list|remove|test` with config reload, and `company model`. ✅ (#107)
 4. The scenario: `apps/scenario`, its report and reuse measures, and its CI run on the demo model.
 5. The real-provider run: `scenario.yml` on GitHub Models, and the fixes it shows are needed.
 6. Packaging and release: the bundled `directorate` package, the template lookup and the release workflow.

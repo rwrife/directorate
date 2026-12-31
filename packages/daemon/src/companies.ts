@@ -28,6 +28,7 @@ import {
   openCompany,
   orgSeedDrafts,
   ProjectionRunner,
+  parseModelRef,
   renderAgentFile,
 } from '@directorate/core';
 import { Scheduler } from '@directorate/runtime';
@@ -46,9 +47,11 @@ import {
   knowledgeSettings,
   type OffboardRequest,
   runtimeLimits,
+  type SetModelRequest,
   type SignedEvent,
   SLUG_REGEX,
   slugify,
+  splitFrontmatter,
   systemIdSource,
 } from '@directorate/shared';
 import { SqliteEventStore, SqliteTextIndex, SqliteVectorStore } from '@directorate/storage-sqlite';
@@ -95,6 +98,8 @@ export interface CompanyServiceOptions {
   git?: GitVersioning | undefined;
   /** Serves every model agents use. */
   provider: ModelProvider;
+  /** The provider ids `provider` serves, to refuse models nothing serves. */
+  knownProviders?: () => readonly string[];
   /** Wake agents for messages and mentions; when false only the Board wakes them. Default true. */
   agents?: boolean | undefined;
 }
@@ -271,6 +276,78 @@ export class CompanyService {
     await company.runner.idle();
     await this.writeConfig(company, { autonomy }, `Set autonomy to ${autonomy}`, events[0]?.id);
     return { company, events };
+  }
+
+  /**
+   * The Board sets the model agents use (ADR-0028): that of every agent with no model of its own,
+   * of one tier, or of one agent. It writes `company.yaml` or the agent's file, reloads the
+   * definition and commits the file as the Board. A model whose provider this daemon does not serve
+   * is refused.
+   */
+  async setModel(
+    slug: string,
+    request: SetModelRequest,
+  ): Promise<{ company: HostedCompany; changed: boolean }> {
+    const company = this.require(slug);
+    await company.runner.idle();
+    const { provider } = parseModelRef(request.model);
+    const known = this.#options.knownProviders?.() ?? [this.#options.provider.id];
+    if (!known.includes(provider)) {
+      throw new ApiError(
+        'bad_request',
+        `This daemon has no provider "${provider}"; add one with: directorate provider add ${provider} --base-url <url>`,
+      );
+    }
+    let write: () => Promise<void>;
+    if (request.agent) {
+      const entry = findAgent(company, request.agent);
+      const file = company.definition.agents.find((a) => a.frontmatter.id === entry.id);
+      if (!file) {
+        throw new ApiError('conflict', `@${entry.handle} has no file in the company repo yet`);
+      }
+      if (file.frontmatter.model === request.model) return { company, changed: false };
+      write = async () => {
+        const path = join(company.dir, file.path);
+        const parts = splitFrontmatter(await readFile(path, 'utf8'));
+        if (!parts) throw new Error(`${file.path} has no frontmatter`);
+        const frontmatter = insertYamlKeys(
+          parts.frontmatter,
+          { model: request.model },
+          Number.MAX_SAFE_INTEGER,
+        );
+        await writeFile(path, `---\n${frontmatter.trimEnd()}\n---\n${parts.body}`);
+        await this.#reloadDefinition(company, 'The company files are invalid after a model change');
+        await this.#commit(
+          company,
+          `Set @${entry.handle}'s model to ${request.model}`,
+          undefined,
+          BOARD_IDENTITY,
+          [file.path],
+        );
+      };
+    } else {
+      const models = company.definition.config.models;
+      const next = request.tier
+        ? { ...models, [request.tier]: request.model }
+        : { default: request.model };
+      if (JSON.stringify(next) === JSON.stringify(models)) return { company, changed: false };
+      write = () =>
+        this.writeConfig(
+          company,
+          { models: next },
+          request.tier
+            ? `Set the ${request.tier}' model to ${request.model}`
+            : `Set the company's model to ${request.model}`,
+        );
+    }
+    let failure: unknown;
+    await this.#queueFiles(company, () =>
+      write().catch((error: unknown) => {
+        failure = error;
+      }),
+    );
+    if (failure) throw failure;
+    return { company, changed: true };
   }
 
   /**

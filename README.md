@@ -156,7 +156,23 @@ node apps/cli/dist/main.js goal show acme-studio <goal-id>      # finished in mo
 
 ### Use a real model
 
-Agents can use any server with the OpenAI chat completions API: OpenAI itself, or a local one such as Ollama, LM Studio, llama.cpp or vLLM. List your providers in `config.yaml` in the Directorate home (`~/.directorate/config.yaml` by default). API keys never go in the file: name the environment variable that holds the key, and set it wherever the daemon starts.
+Agents can use any server with the OpenAI chat completions API: OpenAI itself, GitHub Models, or a local one such as Ollama, LM Studio, llama.cpp or vLLM. Add a provider, check that it answers, and point the company at one of its models as `<provider>/<model>`:
+
+```text
+node apps/cli/dist/main.js provider add ollama --base-url http://127.0.0.1:11434/v1
+node apps/cli/dist/main.js provider test ollama --model llama3.1
+node apps/cli/dist/main.js company model acme-studio ollama/llama3.1
+```
+
+API keys never go in a file: name the environment variable that holds the key with `--api-key-env`, and set it wherever the daemon starts. For example, GitHub Models takes a GitHub token that may read models, and its free tier allows about 15 requests a minute on smaller models (so its model names have a slash of their own: `github/openai/gpt-4.1-mini`):
+
+```text
+node apps/cli/dist/main.js provider add github --base-url https://models.github.ai/inference --api-key-env GITHUB_TOKEN --requests-per-minute 15
+node apps/cli/dist/main.js provider test github --model openai/gpt-4.1-mini
+node apps/cli/dist/main.js company model acme-studio github/openai/gpt-4.1-mini
+```
+
+`provider add` and `provider remove` edit `config.yaml` in the Directorate home (`~/.directorate/config.yaml` by default), and a running daemon picks the change up at once; you can also edit the file yourself. `provider list` shows what the daemon loaded and whether it has each key. The file looks like this:
 
 ```yaml
 schema: 1
@@ -173,7 +189,7 @@ providers:
 
 Requests that fail for a moment (rate limits, server errors, dropped connections) are retried with backoff for up to a minute, waiting as long as the server's `Retry-After` asks. On a provider with a low rate limit, such as a hosted free tier, set `requests_per_minute` so requests are spaced out instead of refused.
 
-Then point the company at a model as `<provider>/<model>`: edit `models` in `companies/<slug>/company.yaml` (for example `default: ollama/llama3.1`), or set `model:` in an agent's file, and restart the daemon. The daemon logs the providers it loaded. To search by meaning as well as by keyword, set an embedding model in `company.yaml`, such as `knowledge: { embedding_model: ollama/nomic-embed-text }`; only what everyone in the company may read is sent to it unless you also set `embed_restricted: true`. An agent whose model cannot be reached ends its wake as `failed`, with the reason in the daemon log and in the output of `agent wake`. If the provider was rate limited or unavailable, the agent is woken again for what it has not read after 30 seconds, then after a wait that doubles up to 15 minutes; a failure that waiting cannot fix, such as an unknown model or a missing key, waits for the next message or work instead. Agents use the tools their files grant them: they plan, assign, review and audit work, and search, write and curate the wiki. Results are text for now; workspaces for real deliverables come later.
+`company model` sets the model of every agent that has none of its own; add `--tier directors` (or `heads`, `ics`) for one tier, or `--agent <handle>` for one agent. It writes `models` in `companies/<slug>/company.yaml` or `model:` in the agent's file, commits the change as the Board, and takes effect at the next wake. To search by meaning as well as by keyword, set an embedding model in `company.yaml`, such as `knowledge: { embedding_model: ollama/nomic-embed-text }`; only what everyone in the company may read is sent to it unless you also set `embed_restricted: true`. An agent whose model cannot be reached ends its wake as `failed`, with the reason in the daemon log and in the output of `agent wake`. If the provider was rate limited or unavailable, the agent is woken again for what it has not read after 30 seconds, then after a wait that doubles up to 15 minutes; a failure that waiting cannot fix, such as an unknown model or a missing key, waits for the next message or work instead. Agents use the tools their files grant them: they plan, assign, review and audit work, and search, write and curate the wiki. Results are text for now; workspaces for real deliverables come later.
 
 ## What it might look like
 

@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { type Clock, type ModelProvider, systemClock } from '@directorate/core';
+import { type Clock, type ModelProvider, ModelRouter, systemClock } from '@directorate/core';
 import { type DaemonInfo, DEFAULT_DAEMON_PORT, daemonInfoSchema } from '@directorate/shared';
 import { CompanyService } from './companies.js';
 import { GitVersioning } from './git.js';
@@ -10,7 +10,7 @@ import { createApiHandler } from './http.js';
 import { createLogger, type Logger } from './logger.js';
 import { loadOrCreateOffice, type Office } from './office.js';
 import { type HomePaths, homePaths, resolveHome } from './paths.js';
-import { createModelRouter, loadInstallConfig } from './providers.js';
+import { ProviderHost } from './providers.js';
 import { EventStream } from './stream.js';
 import { DEFAULT_TEMPLATES_DIR, TemplateLibrary } from './templates.js';
 import { VERSION } from './version.js';
@@ -34,9 +34,11 @@ export interface DaemonOptions {
   agents?: boolean;
   /**
    * Serves the models agents use. Defaults to the offline demo model plus the providers in
-   * `<home>/config.yaml`.
+   * `<home>/config.yaml`, reloaded when the file changes.
    */
   provider?: ModelProvider;
+  /** How often to check `config.yaml` for changes, in milliseconds. Default one second. */
+  configCheckMs?: number;
   clock?: Clock;
   logger?: Logger;
 }
@@ -48,6 +50,8 @@ export interface RunningDaemon {
   readonly office: Office;
   readonly paths: HomePaths;
   readonly companies: CompanyService;
+  /** The providers from `config.yaml`; absent when the daemon was given its provider. */
+  readonly providers: ProviderHost | undefined;
   /** Settles once the daemon has fully stopped, whether through `close()` or the API. */
   readonly closed: Promise<void>;
   close(): Promise<void>;
@@ -77,11 +81,14 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
   if (running && isAlive(running.pid)) throw new DaemonAlreadyRunningError(running);
 
   let provider = options.provider;
+  let providers: ProviderHost | undefined;
   if (!provider) {
-    const router = createModelRouter(await loadInstallConfig(paths.config), { logger });
-    logger.info('Model providers', { providers: router.providers });
-    provider = router;
+    providers = await ProviderHost.open(paths.config, { logger });
+    logger.info('Model providers', { providers: providers.router.providers });
+    provider = providers.router;
   }
+  const served = provider;
+  const knownProviders = () => (served instanceof ModelRouter ? served.providers : [served.id]);
   const office = await loadOrCreateOffice(paths, {
     ...(options.officeName ? { name: options.officeName } : {}),
     clock,
@@ -108,9 +115,11 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     logger,
     git,
     provider,
+    knownProviders,
     agents: options.agents,
   });
   await companies.openAll();
+  providers?.watch(options.configCheckMs);
 
   const token = randomBytes(32).toString('base64url');
   let hosts: ReadonlySet<string> = new Set();
@@ -126,6 +135,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       office,
       companies,
       templates,
+      providers,
       token,
       logger,
       allowedHosts: () => hosts,
@@ -155,6 +165,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       });
     });
   } catch (error) {
+    providers?.close();
     await companies.close();
     throw error;
   }
@@ -185,6 +196,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
         server.close(() => resolve());
         server.closeAllConnections();
       });
+      providers?.close();
       await companies.close();
       const current = await readDaemonInfo(paths.daemonInfo);
       if (current?.token === token) await rm(paths.daemonInfo, { force: true });
@@ -194,7 +206,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     return closing;
   }
 
-  return { url, port, token, office, paths, companies, closed, close };
+  return { url, port, token, office, paths, companies, providers, closed, close };
 }
 
 /** Reads `daemon.json`, or undefined if it is missing or unreadable. */
