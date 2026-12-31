@@ -12,6 +12,8 @@ import type { SimulatedNetwork } from './network.js';
  * 6. A revoked office's entries beyond its revocation's frontier, the newest of its entries the
  *    revocation had in its causal past, never take effect, however early they sort (ADR-0030).
  *    Trust facts are exempt: they take effect in fold order.
+ * 7. A forked office's entries from the first sequence number it signed twice never take effect,
+ *    on any branch, trust facts included (ADR-0030).
  *
  * The others join as the features they guard land (ADR-0029, ADR-0030).
  */
@@ -31,6 +33,18 @@ export async function meshViolations(network: SimulatedNetwork): Promise<string[
       if (!record) violations.push(`${where(event)} took effect from an office it does not trust`);
       else if (!verifyEventSignature(event, record.publicKey)) {
         violations.push(`${where(event)} took effect without a valid signature`);
+      }
+    }
+
+    for (const [forked, fork] of await office.store.forks()) {
+      for (const event of events) {
+        if (
+          event.office === forked &&
+          event.officeSeq >= fork.forkedAt &&
+          !rejected.has(event.id)
+        ) {
+          violations.push(`${where(event)} took effect after its office forked`);
+        }
       }
     }
 

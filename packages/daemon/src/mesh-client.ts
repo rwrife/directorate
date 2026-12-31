@@ -124,7 +124,17 @@ export function httpMeshPeer(options: HttpMeshPeerOptions): MeshPeer {
 
   return {
     frontier: () => call(MESH_PATHS.frontier(company), {}, meshFrontierSchema),
-    read: (from, limit) => call(MESH_PATHS.read(company), { from, limit }, meshPageSchema),
+    read: (from, limit, scope = {}) =>
+      call(
+        MESH_PATHS.read(company),
+        {
+          from,
+          limit,
+          ...(scope.offices && { offices: scope.offices }),
+          ...(scope.afterIds && { afterIds: scope.afterIds }),
+        },
+        meshPageSchema,
+      ),
     write: (entries) => call(MESH_PATHS.write(company), { entries }, meshWriteResultSchema),
   };
 }

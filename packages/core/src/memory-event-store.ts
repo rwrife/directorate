@@ -1,8 +1,11 @@
 import type { SignedEvent } from '@directorate/shared';
 import {
   type AppendResult,
+  compareBranchOrder,
   type EventStore,
   EventStoreConflictError,
+  type ForkInfo,
+  isAfterBranchPosition,
   type OfficeHead,
   type OrderCursor,
   type StoredEvent,
@@ -13,6 +16,7 @@ import { compareEventOrder } from './events.js';
 export class MemoryEventStore implements EventStore {
   readonly #byId = new Map<string, StoredEvent>();
   readonly #byOffice = new Map<string, SignedEvent[]>();
+  readonly #evidence = new Map<string, SignedEvent[]>();
   readonly #log: StoredEvent[] = [];
   #ordered: SignedEvent[] | null = null;
 
@@ -49,6 +53,48 @@ export class MemoryEventStore implements EventStore {
     }
     if (appended.length > 0) this.#ordered = null;
     return { appended, duplicates };
+  }
+
+  async appendEvidence(events: readonly SignedEvent[]): Promise<AppendResult> {
+    const appended: SignedEvent[] = [];
+    const duplicates: string[] = [];
+    for (const event of events) {
+      if (this.#byId.has(event.id)) {
+        duplicates.push(event.id);
+        continue;
+      }
+      const stored = { localSeq: this.#log.length + 1, event };
+      this.#log.push(stored);
+      this.#byId.set(event.id, stored);
+      const branch = this.#evidence.get(event.office) ?? [];
+      branch.push(event);
+      this.#evidence.set(event.office, branch);
+      appended.push(event);
+    }
+    if (appended.length > 0) this.#ordered = null;
+    return { appended, duplicates };
+  }
+
+  async forks(): Promise<Map<string, ForkInfo>> {
+    const forks = new Map<string, ForkInfo>();
+    for (const [office, evidence] of this.#evidence) {
+      const seqs = evidence.map((event) => event.officeSeq);
+      const head = this.#byOffice.get(office)?.length ?? 0;
+      forks.set(office, { forkedAt: Math.min(...seqs), highest: Math.max(head, ...seqs) });
+    }
+    return forks;
+  }
+
+  async readBranches(
+    office: string,
+    afterSeq: number,
+    limit: number,
+    afterId?: string,
+  ): Promise<SignedEvent[]> {
+    return [...(this.#byOffice.get(office) ?? []), ...(this.#evidence.get(office) ?? [])]
+      .filter((event) => isAfterBranchPosition(event, afterSeq, afterId))
+      .sort(compareBranchOrder)
+      .slice(0, limit);
   }
 
   async get(id: string): Promise<SignedEvent | undefined> {

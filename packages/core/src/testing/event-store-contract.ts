@@ -1,7 +1,8 @@
+import type { SignedEvent } from '@directorate/shared';
 import { describe, expect, it } from 'vitest';
-import { type EventStore, EventStoreConflictError } from '../event-store.js';
+import { compareBranchOrder, type EventStore, EventStoreConflictError } from '../event-store.js';
 import { compareEventOrder } from '../events.js';
-import { buildChain, testOfficeKeys } from './fixtures.js';
+import { buildChain, TEST_EPOCH_MS, testOfficeKeys } from './fixtures.js';
 
 /**
  * Behavior every EventStore adapter must have. Run it from each adapter's tests:
@@ -101,10 +102,77 @@ export function describeEventStoreContract(
         const last = first.at(-1);
         if (!last) throw new Error('expected a page');
         const rest = await store.readOrdered(
-          { hlc: last.hlc, office: last.office, officeSeq: last.officeSeq },
+          { hlc: last.hlc, office: last.office, officeSeq: last.officeSeq, id: last.id },
           10,
         );
         expect([...first, ...rest].map((e) => e.id)).toEqual(expected);
+      }));
+
+    it('keeps a forked office’s other branch beside its chain', () =>
+      withStore(async (store) => {
+        const chain = buildChain(a, 3);
+        await store.append(chain);
+        expect(await store.forks()).toEqual(new Map());
+        // Another branch from the first entry, sequence numbers 2 to 4, signed at the same moments
+        // as the chain's: the global order falls back to ids.
+        const branch = buildChain(a, 3, {
+          after: chain[0],
+          startMs: TEST_EPOCH_MS + 1,
+          type: 'test.branched',
+        });
+        expect(branch[0]?.hlc).toBe(chain[1]?.hlc);
+        expect((await store.appendEvidence(branch)).appended).toEqual(branch);
+        const head = chain[2];
+        if (!head) throw new Error('expected a chain');
+        expect((await store.appendEvidence([...branch, head])).duplicates).toEqual(
+          [...branch, head].map((e) => e.id),
+        );
+
+        // The chain is what it was; reads by id and in order include the branch.
+        expect(await store.frontier()).toEqual(
+          new Map([[a.officeId, { officeSeq: 3, id: head?.id, hlc: head?.hlc }]]),
+        );
+        expect(await store.readOffice(a.officeId, 0, 10)).toEqual(chain);
+        expect(await store.get(branch[1]?.id ?? '')).toEqual(branch[1]);
+        expect((await store.getMany(branch.map((e) => e.id))).size).toBe(3);
+        expect(await store.count()).toBe(6);
+        const all = [...chain, ...branch];
+        const ordered = [...all].sort(compareEventOrder).map((e) => e.id);
+        expect((await store.readOrdered(null, 10)).map((e) => e.id)).toEqual(ordered);
+        const stepped: string[] = [];
+        for (let after = null as SignedEvent | null; ; ) {
+          const [next] = await store.readOrdered(after, 1);
+          if (!next) break;
+          stepped.push(next.id);
+          after = next;
+        }
+        expect(stepped).toEqual(ordered);
+        expect((await store.readSince(0, 10)).map((s) => s.event.id)).toEqual(all.map((e) => e.id));
+        expect(await store.forks()).toEqual(new Map([[a.officeId, { forkedAt: 2, highest: 4 }]]));
+
+        // Every branch, by sequence number then id, a page at a time.
+        const ids = (events: readonly { id: string }[]) => events.map((e) => e.id);
+        const after1 = [...all.slice(1)].sort(compareBranchOrder);
+        expect(ids(await store.readBranches(a.officeId, 1, 10))).toEqual(ids(after1));
+        expect(ids(await store.readBranches(a.officeId, 3, 10))).toEqual(ids(after1.slice(4)));
+        const paged: string[] = [];
+        let position: { officeSeq: number; id?: string } = { officeSeq: 1 };
+        for (;;) {
+          const page = await store.readBranches(a.officeId, position.officeSeq, 1, position.id);
+          const [last] = page;
+          if (!last) break;
+          expect(page).toHaveLength(1);
+          paged.push(last.id);
+          position = { officeSeq: last.officeSeq, id: last.id };
+        }
+        expect(paged).toEqual(ids(after1));
+        expect(await store.readBranches(b.officeId, 0, 10)).toEqual([]);
+
+        // The chain grows on, and evidence is not appended to it again.
+        expect((await store.append(branch.slice(0, 1))).duplicates).toEqual([branch[0]?.id]);
+        const next = buildChain(a, 1, { after: head });
+        expect((await store.append(next)).appended).toEqual(next);
+        expect((await store.frontier()).get(a.officeId)?.id).toBe(next[0]?.id);
       }));
 
     it('reads many by id, ignoring unknown ids', () =>

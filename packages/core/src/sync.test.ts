@@ -75,26 +75,64 @@ describe('syncWith', () => {
     expect([again.reads, again.writes]).toEqual([0, 0]);
   });
 
-  it('finds a fork below or at the peer’s head and stops before taking anything', async () => {
-    const ours = buildChain(C, 3);
-    const theirs = buildChain(C, 3, { startMs: TEST_EPOCH_MS + 500 });
-    const a = await office(A, ...ours);
-    for (const length of [2, 3]) {
-      const b = await office(B, ...theirs.slice(0, length));
+  it('exchanges both branches of a forked office, wherever the logs part', async () => {
+    // C wrote 1 to 6; a restored backup of C wrote on from its second entry.
+    const ours = buildChain(C, 6);
+    const branch = buildChain(C, 4, { after: ours[1], startMs: TEST_EPOCH_MS + 500 });
+    const all = new Set([...ours, ...branch].map((e) => e.id));
+    // The peer's head below, at and above this office's, on the other branch.
+    for (const [mineLength, theirsLength] of [
+      [6, 4],
+      [5, 5],
+      [3, 6],
+    ] as const) {
+      const a = await office(A, ...ours.slice(0, mineLength));
+      const b = await office(B, ...ours.slice(0, 2), ...branch.slice(0, theirsLength - 2));
       await b.append(noted(1));
-      const report = await syncWith(a, ledgerPeer(b));
-      expect(report.forks).toEqual([
-        {
-          office: C.officeId,
-          officeSeq: length,
-          ours: ours[length - 1]?.id,
-          theirs: theirs[length - 1]?.id,
-        },
-      ]);
-      expect(report.stopped).toBe(`Fork in ${C.officeId}'s log`);
-      expect(a.frontier().has(B.officeId)).toBe(false);
-      expect(b.frontier().has(A.officeId)).toBe(false);
+      const report = await syncWith(a, ledgerPeer(b), { pageSize: 2 });
+      expect(report.stopped).toBeNull();
+      expect(report.forked).toEqual([C.officeId]);
+      for (const ledger of [a, b]) {
+        const held = (await ledger.store.readBranches(C.officeId, 0, 100)).map((e) => e.id);
+        const expected = [...ours.slice(0, mineLength), ...branch.slice(0, theirsLength - 2)];
+        expect(new Set(held)).toEqual(new Set(expected.map((e) => e.id)));
+        expect(held.every((id) => all.has(id))).toBe(true);
+        expect([...(await ledger.forks()).values()]).toMatchObject([{ forkedAt: 3 }]);
+      }
+      expect(a.frontier().get(B.officeId)?.officeSeq).toBe(1);
+      expect(b.pendingCount + a.pendingCount).toBe(0);
+
+      // Holding the same branches, they exchange nothing more.
+      const again = counting(ledgerPeer(b));
+      const quiet = await syncWith(a, again);
+      expect(quiet.forked).toEqual([C.officeId]);
+      expect([again.reads, again.writes]).toEqual([0, 0]);
     }
+  });
+
+  it('writes a forked office from further back when the peer lacks the branch point', async () => {
+    const ours = buildChain(C, 8);
+    const branch = buildChain(C, 2, { after: ours[1], startMs: TEST_EPOCH_MS + 500 });
+    const a = await office(A, ...ours, ...branch);
+    // The peer claims C's entries up to 7 but holds only the first, so a starts at the fork.
+    const b = await office(B, ...ours.slice(0, 1));
+    const inner = ledgerPeer(b);
+    const writes: number[] = [];
+    const peer: MeshPeer = {
+      ...inner,
+      frontier: async () => ({ [C.officeId]: { officeSeq: 7, id: ours[6]?.id ?? '' } }),
+      write: async (entries) => {
+        writes.push(Math.min(...entries.map((e) => e.officeSeq)));
+        return inner.write(entries);
+      },
+    };
+    const report = await syncWith(a, peer, { pull: false });
+    expect(report).toMatchObject({ stopped: null, forked: [C.officeId] });
+    expect(writes).toEqual([3, 2]);
+    expect((await b.forks()).get(C.officeId)?.tips).toEqual(
+      (await a.forks()).get(C.officeId)?.tips,
+    );
+    expect(b.pendingCount).toBe(0);
   });
 
   it('stops when the peer sends a forged entry', async () => {
@@ -150,6 +188,33 @@ describe('syncWith', () => {
     expect(report.pulled.accepted).toBe(5);
     expect(report.pulled.deferred).toBeGreaterThan(0);
     expect(a.pendingCount).toBe(0);
+  });
+
+  it('reads and writes past entries that wait on another office, in one round', async () => {
+    // a and b take turns, so each entry cites the other office's newest: logs that span pages.
+    const a = await office(A);
+    const b = await office(B);
+    for (let n = 0; n < 20; n++) {
+      await a.append(noted(n));
+      await syncWith(b, ledgerPeer(a), { push: false });
+      await b.append(noted(n));
+      await syncWith(a, ledgerPeer(b), { push: false });
+    }
+
+    const pulling = await office(C);
+    const source = counting(ledgerPeer(b));
+    const pulled = await syncWith(pulling, source, { pageSize: 4, push: false });
+    expect(pulled).toMatchObject({ stopped: null, pulled: { accepted: 40 } });
+    expect(toFrontier(pulling.frontier())).toEqual(toFrontier(b.frontier()));
+    expect(source.reads).toBe(10);
+
+    const pushed = await office(C);
+    const target = counting(ledgerPeer(pushed));
+    const report = await syncWith(b, target, { pageSize: 4, pull: false });
+    expect(report).toMatchObject({ stopped: null, pushed: { accepted: 40, duplicates: 0 } });
+    expect(toFrontier(pushed.frontier())).toEqual(toFrontier(b.frontier()));
+    expect(target.writes).toBe(10);
+    expect(pulling.pendingCount + pushed.pendingCount).toBe(0);
   });
 
   it('refuses a malformed frontier', async () => {

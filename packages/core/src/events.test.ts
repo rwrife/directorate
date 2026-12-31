@@ -93,18 +93,26 @@ describe('signed events', () => {
     expect(result.ok).toBe(false);
   });
 
-  it('orders by HLC, then office, then sequence', () => {
-    const e = (hlc: string, office: string, officeSeq: number) => ({ hlc, office, officeSeq });
+  it('orders by HLC, then office, then sequence, then id', () => {
+    const e = (hlc: string, office: string, officeSeq: number, id = 'evt_1') => ({
+      hlc,
+      office,
+      officeSeq,
+      id,
+    });
     const events = [
       e('001767225600001-000000', 'ofc_B', 1),
       e('001767225600000-000001', 'ofc_A', 2),
-      e('001767225600001-000000', 'ofc_A', 3),
+      e('001767225600001-000000', 'ofc_A', 3, 'evt_2'),
       e('001767225600000-000001', 'ofc_A', 1),
+      // A forked office's two entries at one sequence number, signed at the same moment.
+      e('001767225600001-000000', 'ofc_A', 3, 'evt_1'),
     ];
     expect(events.sort(compareEventOrder)).toEqual([
       e('001767225600000-000001', 'ofc_A', 1),
       e('001767225600000-000001', 'ofc_A', 2),
-      e('001767225600001-000000', 'ofc_A', 3),
+      e('001767225600001-000000', 'ofc_A', 3, 'evt_1'),
+      e('001767225600001-000000', 'ofc_A', 3, 'evt_2'),
       e('001767225600001-000000', 'ofc_B', 1),
     ]);
   });

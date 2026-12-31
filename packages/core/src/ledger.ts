@@ -6,7 +6,7 @@ import {
   type UnsignedEvent,
 } from '@directorate/shared';
 import type { Clock } from './clock.js';
-import type { EventStore, OfficeHead } from './event-store.js';
+import type { EventStore, ForkInfo, OfficeHead } from './event-store.js';
 import { checkEventIntegrity, signEvent, verifyEventSignature } from './events.js';
 import { compareHlc, decodeHlc, encodeHlc, type Hlc, HybridClock } from './hlc.js';
 import type { OfficeKeys } from './keys.js';
@@ -37,18 +37,36 @@ export type EventOrigin = 'local' | 'remote';
 export type LedgerListener = (events: readonly SignedEvent[], origin: EventOrigin) => void;
 
 export interface IngestReport {
+  /** Everything stored, including `forked` entries. */
   accepted: SignedEvent[];
+  /**
+   * Entries stored beside their office's chain because the office signed another entry at that
+   * sequence number, or descend from one that did (ADR-0030). Every office keeps both branches.
+   */
+  forked: string[];
   duplicates: string[];
-  /** Not accepted yet but may be later (missing predecessors, unknown office, clock drift). */
-  deferred: { id: string; reason: string }[];
-  /** Never acceptable. `security` marks forgery or equivocation that the Board should see. */
+  /**
+   * Not accepted yet but may be later (missing predecessors, unknown office, clock drift).
+   * `needsPrevious` marks an entry waiting for an earlier entry of its own office that this office
+   * does not hold, not even among those waiting with it: whoever sent it holds that office's log
+   * further back, or on a branch this office lacks. An entry whose previous entry merely waits for
+   * another office's entry is not marked.
+   */
+  deferred: { id: string; reason: string; needsPrevious?: true }[];
+  /** Never acceptable. `security` marks forgery that the Board should see. */
   rejected: { id: string | null; reason: string; security: boolean }[];
 }
 
+/** A forked office's log as this office holds it (ADR-0030). */
+export interface LedgerFork extends ForkInfo {
+  /** The newest entry of each branch, sorted. Offices with the same tips hold the same entries. */
+  readonly tips: readonly string[];
+}
+
 type Outcome =
-  | { status: 'accepted' }
+  | { status: 'accepted'; forked: boolean }
   | { status: 'duplicate' }
-  | { status: 'deferred'; reason: string }
+  | { status: 'deferred'; reason: string; needsPrevious?: true }
   | { status: 'rejected'; reason: string; security: boolean };
 
 /**
@@ -56,8 +74,13 @@ type Outcome =
  *
  * Local writes are signed and appended to this office's own log, linking to its previous entry and
  * to the newest heads of other offices it has seen. Entries from other offices are verified before
- * they are stored: integrity, company, trust list signature, per-office chain continuity,
- * equivocation, causal parents and clock drift. Writes and ingests are serialized.
+ * they are stored: integrity, company, trust list signature, per-office chain continuity, causal
+ * parents and clock drift. Writes and ingests are serialized.
+ *
+ * An entry that follows its office's previous entry but not the office's chain, because the office
+ * signed another entry at that position or one before it, is a fork. It is kept beside the chain
+ * as evidence, so entries that name it as a parent can still be accepted and every office ends up
+ * with every branch; the office's entries from the fork on are void (ADR-0030).
  */
 export class Ledger {
   readonly company: string;
@@ -73,6 +96,8 @@ export class Ledger {
   readonly #heads: Map<string, OfficeHead>;
   readonly #lastReferenced: Map<string, string>;
   readonly #pending = new Map<string, SignedEvent>();
+  /** Branch tips of forked offices, dropped whenever that office's log changes. */
+  readonly #tips = new Map<string, { forkedAt: number; tips: string[] }>();
   readonly #listeners = new Set<LedgerListener>();
   #queue: Promise<unknown> = Promise.resolve();
 
@@ -129,6 +154,25 @@ export class Ledger {
     return this.#pending.size;
   }
 
+  /**
+   * Every office whose log this office holds two entries of at one sequence number (ADR-0030):
+   * where it forked and the newest entry of each branch.
+   */
+  forks(): Promise<Map<string, LedgerFork>> {
+    return this.#exclusive(async () => {
+      const forks = new Map<string, LedgerFork>();
+      for (const [office, info] of await this.#store.forks()) {
+        let known = this.#tips.get(office);
+        if (known?.forkedAt !== info.forkedAt) {
+          known = { forkedAt: info.forkedAt, tips: await branchTips(this.#store, office, info) };
+          this.#tips.set(office, known);
+        }
+        forks.set(office, { ...info, tips: known.tips });
+      }
+      return forks;
+    });
+  }
+
   subscribe(listener: LedgerListener): () => void {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
@@ -167,6 +211,7 @@ export class Ledger {
       }
       await this.#store.append(events);
       this.#heads.set(this.officeId, head as OfficeHead);
+      this.#tips.delete(this.officeId);
       for (const [office, id] of otherParents) this.#lastReferenced.set(office, id);
       for (const event of events) this.#trust.observe?.(event);
       this.#emit(events, 'local');
@@ -180,7 +225,13 @@ export class Ledger {
    */
   ingest(inputs: readonly unknown[]): Promise<IngestReport> {
     return this.#exclusive(async () => {
-      const report: IngestReport = { accepted: [], duplicates: [], deferred: [], rejected: [] };
+      const report: IngestReport = {
+        accepted: [],
+        forked: [],
+        duplicates: [],
+        deferred: [],
+        rejected: [],
+      };
       const candidates = new Map(this.#pending);
       this.#pending.clear();
 
@@ -190,7 +241,7 @@ export class Ledger {
         else if (!candidates.has(checked.id)) candidates.set(checked.id, checked);
       }
 
-      const deferredReasons = new Map<string, string>();
+      const deferredReasons = new Map<string, { reason: string; needsPrevious?: true }>();
       let progress = true;
       while (progress && candidates.size > 0) {
         progress = false;
@@ -200,13 +251,15 @@ export class Ledger {
         for (const event of ordered) {
           const outcome = await this.#tryAccept(event);
           if (outcome.status === 'deferred') {
-            deferredReasons.set(event.id, outcome.reason);
+            const { status: _, ...why } = outcome;
+            deferredReasons.set(event.id, why);
             continue;
           }
           candidates.delete(event.id);
           deferredReasons.delete(event.id);
           if (outcome.status === 'accepted') {
             report.accepted.push(event);
+            if (outcome.forked) report.forked.push(event.id);
             progress = true;
           } else if (outcome.status === 'duplicate') {
             report.duplicates.push(event.id);
@@ -220,8 +273,14 @@ export class Ledger {
         }
       }
 
+      const needsPrevious = lacksPrevious(candidates, deferredReasons);
       for (const event of candidates.values()) {
-        report.deferred.push({ id: event.id, reason: deferredReasons.get(event.id) ?? 'deferred' });
+        const { reason } = deferredReasons.get(event.id) ?? { reason: 'deferred' };
+        report.deferred.push({
+          id: event.id,
+          reason,
+          ...(needsPrevious.has(event.id) && { needsPrevious: true as const }),
+        });
         if (this.#pending.size < this.#maxPending) this.#pending.set(event.id, event);
       }
       if (report.accepted.length > 0) this.#emit(report.accepted, 'remote');
@@ -253,32 +312,38 @@ export class Ledger {
     if (!verifyEventSignature(event, publicKey)) {
       return { status: 'rejected', reason: 'Invalid signature', security: true };
     }
+    if (await this.#store.get(event.id)) return { status: 'duplicate' };
 
-    const head = this.#heads.get(event.office);
-    const headSeq = head?.officeSeq ?? 0;
-    if (event.officeSeq <= headSeq) {
-      if (await this.#store.get(event.id)) return { status: 'duplicate' };
-      return {
-        status: 'rejected',
-        reason: `Equivocation: ${event.office} signed a different entry at sequence ${event.officeSeq}`,
-        security: true,
-      };
-    }
-    if (event.officeSeq > headSeq + 1) {
-      return { status: 'deferred', reason: `Waiting for ${event.office} sequence ${headSeq + 1}` };
-    }
-
-    const [first, ...rest] = event.parents;
-    if (head && first !== head.id) {
+    // An office's first entry has no previous entry; every later one names it first.
+    const seq = event.officeSeq;
+    const own = seq > 1 ? event.parents[0] : undefined;
+    const crossParents = seq > 1 ? event.parents.slice(1) : event.parents;
+    if (seq > 1 && own === undefined) {
       return {
         status: 'rejected',
         reason: 'First parent must be the previous entry of the same office',
         security: true,
       };
     }
-    const crossParents = head ? rest : event.parents;
     const parents = await this.#store.getMany(event.parents);
-    const missing = event.parents.filter((id) => !parents.has(id));
+    if (own !== undefined) {
+      const previous = parents.get(own);
+      if (!previous) {
+        return {
+          status: 'deferred',
+          reason: `Waiting for ${event.office} sequence ${seq - 1}`,
+          needsPrevious: true,
+        };
+      }
+      if (previous.office !== event.office || previous.officeSeq !== seq - 1) {
+        return {
+          status: 'rejected',
+          reason: 'First parent must be the previous entry of the same office',
+          security: true,
+        };
+      }
+    }
+    const missing = crossParents.filter((id) => !parents.has(id));
     if (missing.length > 0) {
       return { status: 'deferred', reason: `Missing ${missing.length} parent entries` };
     }
@@ -306,11 +371,19 @@ export class Ledger {
       return { status: 'deferred', reason: 'Timestamp is too far in the future' };
     }
 
-    await this.#store.append([event]);
-    this.#heads.set(event.office, { officeSeq: event.officeSeq, id: event.id, hlc: event.hlc });
+    const head = this.#heads.get(event.office);
+    const headSeq = head?.officeSeq ?? 0;
+    const continues = seq === headSeq + 1 && (own === undefined || own === head?.id);
+    if (continues) {
+      await this.#store.append([event]);
+      this.#heads.set(event.office, { officeSeq: seq, id: event.id, hlc: event.hlc });
+    } else {
+      await this.#store.appendEvidence([event]);
+    }
+    this.#tips.delete(event.office);
     this.#hlc.receive(remote);
     this.#trust.observe?.(event);
-    return { status: 'accepted' };
+    return { status: 'accepted', forked: !continues };
   }
 
   #unreferencedHeads(): [string, string][] {
@@ -365,4 +438,56 @@ async function findLastReferenced(
     cursor = event.officeSeq > 1 ? event.parents[0] : undefined;
   }
   return found;
+}
+
+/** The entries of a forked office that no later entry of it follows, one per branch. */
+async function branchTips(store: EventStore, office: string, fork: ForkInfo): Promise<string[]> {
+  const tips = new Set<string>();
+  let position: { seq: number; id?: string } = { seq: fork.forkedAt - 1 };
+  for (;;) {
+    const page = await store.readBranches(office, position.seq, 1000, position.id);
+    for (const event of page) {
+      tips.add(event.id);
+      if (event.officeSeq > 1) tips.delete(event.parents[0] as string);
+    }
+    const last = page.at(-1);
+    if (!last) break;
+    position = { seq: last.officeSeq, id: last.id };
+  }
+  return [...tips].sort();
+}
+
+/**
+ * The waiting entries that lack an earlier entry of their own office: those whose chain of
+ * previous entries, followed through the other waiting entries, ends at one missing its previous
+ * entry. A chain that ends at an entry waiting on another office's entry lacks nothing of its own.
+ */
+function lacksPrevious(
+  waiting: ReadonlyMap<string, SignedEvent>,
+  reasons: ReadonlyMap<string, { needsPrevious?: true }>,
+): Set<string> {
+  const known = new Map<string, boolean>();
+  for (const start of waiting.values()) {
+    const chain: string[] = [];
+    let event: SignedEvent | undefined = start;
+    let lacks = false;
+    while (event) {
+      const settled = known.get(event.id);
+      if (settled !== undefined) {
+        lacks = settled;
+        break;
+      }
+      chain.push(event.id);
+      const id: string | undefined = event.officeSeq > 1 ? event.parents[0] : undefined;
+      const previous: SignedEvent | undefined = id === undefined ? undefined : waiting.get(id);
+      // Sequence numbers fall along the chain, so it ends.
+      if (previous?.office !== event.office || previous.officeSeq !== event.officeSeq - 1) {
+        lacks = reasons.get(event.id)?.needsPrevious === true;
+        break;
+      }
+      event = previous;
+    }
+    for (const id of chain) known.set(id, lacks);
+  }
+  return new Set([...known].filter(([, lacks]) => lacks).map(([id]) => id));
 }

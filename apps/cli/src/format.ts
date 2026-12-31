@@ -659,7 +659,7 @@ export function meshLines(mesh: MeshView): string {
       mesh.offices.map((o) => [
         o.name,
         o.id,
-        o.self ? 'this office' : o.status,
+        `${o.self ? 'this office' : o.status}${o.forkedAt === null ? '' : ', forked'}`,
         String(o.agents),
         o.self ? '-' : o.lastSynced ? minute(o.lastSynced) : 'never',
         o.self
@@ -670,6 +670,12 @@ export function meshLines(mesh: MeshView): string {
       ]),
     ),
   );
+  for (const o of mesh.offices.filter((office) => office.forkedAt !== null)) {
+    lines.push(
+      '',
+      `${o.name} signed two different entries at position ${o.forkedAt} of its log, as when a backup of it is restored while it still runs. None of its entries from there count; revoke it and join that machine again.`,
+    );
+  }
   if (mesh.deferred > 0) {
     const entries = mesh.deferred === 1 ? 'entry' : 'entries';
     lines.push('', `${mesh.deferred.toLocaleString('en-US')} ${entries} waiting for earlier ones`);

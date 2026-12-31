@@ -79,14 +79,18 @@ export function verifyEventSignature(event: SignedEvent, publicKey: string): boo
   return verifyBytes(publicKey, signatureMessage(event.id), event.sig);
 }
 
-/** The global total order: hybrid logical clock, then office id, then per-office sequence. */
+/**
+ * The global total order: hybrid logical clock, then office id, then per-office sequence, then
+ * entry id, which only a forked office's branches can need (ADR-0030).
+ */
 export function compareEventOrder(
-  a: Pick<SignedEvent, 'hlc' | 'office' | 'officeSeq'>,
-  b: Pick<SignedEvent, 'hlc' | 'office' | 'officeSeq'>,
+  a: Pick<SignedEvent, 'hlc' | 'office' | 'officeSeq' | 'id'>,
+  b: Pick<SignedEvent, 'hlc' | 'office' | 'officeSeq' | 'id'>,
 ): number {
   if (a.hlc !== b.hlc) return a.hlc < b.hlc ? -1 : 1;
   if (a.office !== b.office) return a.office < b.office ? -1 : 1;
-  return a.officeSeq - b.officeSeq;
+  if (a.officeSeq !== b.officeSeq) return a.officeSeq - b.officeSeq;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
 function describeIssue(issue: { path: PropertyKey[]; message: string } | undefined): string {

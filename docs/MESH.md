@@ -158,13 +158,15 @@ Event envelope (extends the [single-office envelope](ARCHITECTURE.md#6-event-sto
 
 This keeps ADR-0004's goals (append-only, tamper-evident, replayable) while allowing concurrent writers. It is still tamper-**evident**, not tamper-proof.
 
+An office that signs two different entries at one `office_seq` has **forked**, as when a backup of it is restored while it still runs. Each office keeps the other branch beside the chain as evidence, so entries that name it as a parent are still accepted, and every office ends up holding both branches. None of the forked office's entries from the fork on count, on either branch, and `office list` shows it as forked so the Board can revoke it ([ADR-0030](adr/0030-roaming-part-2-trust-between-offices.md)). To keep an honest office from forking itself, a daemon that starts takes back any of its own entries that a reachable office holds and it lacks, before it writes.
+
 ### 6.2 Ordering
 
-Offices order events by **hybrid logical clock**: physical time, a logical counter and the office id as the tiebreaker. This gives a total order consistent with causality even with imperfect clocks. An event whose HLC is further ahead of the receiver's clock than a configured tolerance is held and flagged rather than accepted blindly **(proposed: tolerance and default in [open questions](#17-open-questions))**.
+Offices order events by **hybrid logical clock**: physical time, a logical counter and the office id as the tiebreaker, then the office's sequence number and, for a forked office's branches, the entry id. This gives a total order consistent with causality even with imperfect clocks. An event whose HLC is further ahead of the receiver's clock than a configured tolerance is held and flagged rather than accepted blindly **(proposed: tolerance and default in [open questions](#17-open-questions))**.
 
 ### 6.3 Deterministic merge and projections
 
-Current state is a deterministic fold over the merged DAG in `(hlc, office id)` order. Two consequences:
+Current state is a deterministic fold over the merged DAG in `(hlc, office id, office_seq, id)` order. Two consequences:
 
 - **A late event can sort before events already applied.** Projections must be **rewindable to the last checkpoint** and replayed. The cost of a rewind is therefore bounded by checkpoint cadence.
 - **Validation happens at apply time.** Each event is checked against policy, the trust list, lease fencing, the task state machine and budget allowances in the state it reaches. An event that is invalid in that state stays in the ledger (history is never edited) but is marked `rejected` in projections, and a [conflict record](#10-conflicts) is opened where a person or agent should look at it.
@@ -420,7 +422,7 @@ Agents produce real artifacts, and these move in two ways:
 
 ### Anti-entropy
 
-Sync is **transport-agnostic**. Two peers exchange **frontiers** (for each office, the highest `office_seq` and its head), request what they are missing, and receive **bundles** of signed entries and referenced blobs. It is idempotent, resumable and order-independent. Every entry is validated (signature, per-office chain, trust list, key epoch, protocol version) **before** it is accepted into the local store.
+Sync is **transport-agnostic**. Two peers exchange **frontiers** (for each office, the highest `office_seq` and its head), request what they are missing, and receive **bundles** of signed entries and referenced blobs. It is idempotent, resumable and order-independent. For a forked office the frontier also says where it forked and lists the newest entry of each branch: peers holding the same branches exchange nothing for it, and otherwise read and write it on every branch from before the fork, by sequence number and id, going further back while entries still lack an earlier entry of their own office (an entry waiting behind one that waits for another office's entry lacks nothing, and the next page brings it). Every entry is validated (signature, per-office chain, trust list, key epoch, protocol version) **before** it is accepted into the local store.
 
 ### v1 transports
 
@@ -496,6 +498,7 @@ A mesh is only trustworthy if its failure modes are testable offline, so the tes
   4. Spend never exceeds allowances plus in-flight reservations.
   5. After a merge, at most one claim per `(scope, epoch)` is effective.
   6. A revoked office's post-frontier entries are never applied.
+  7. A forked office's entries from its fork on, on any branch, are never applied.
 - **Record/replay** of real model calls still applies, so mesh scenarios run offline in CI.
 
 ## 17. Open questions

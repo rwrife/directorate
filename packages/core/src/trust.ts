@@ -24,6 +24,8 @@ export interface OfficeRange {
   readonly from: number;
   /** Its last entry within the frontier of its removal; Infinity while it is not removed. */
   readonly through: number;
+  /** Its lowest sequence number with two entries, from which none count; Infinity unless forked. */
+  readonly forkedAt: number;
   readonly removal: 'revoked' | 'retired' | null;
 }
 
@@ -39,6 +41,9 @@ const PAGE = 1000;
  * 2. Every other entry, against the accepted facts wherever they sort. An office's entries count
  *    from its first one with its enrollment in its past through the last one its remover had seen
  *    (the removal's frontier is its causal past), however their timestamps sort.
+ *
+ * An office that signed two entries at one sequence number has forked: none of its entries from
+ * there on count, on any branch, trust facts included.
  */
 export class TrustJudge implements Judge {
   readonly #store: EventStore;
@@ -47,6 +52,7 @@ export class TrustJudge implements Judge {
   #ordered: SignedEvent[] = [];
   #voids: ReadonlyMap<string, string> = new Map();
   #ranges: ReadonlyMap<string, OfficeRange> = new Map();
+  #forkedAt: ReadonlyMap<string, number> = new Map();
   readonly #inPast = new Map<string, boolean>();
   readonly #frontiers = new Map<string, number>();
   readonly #firsts = new Map<string, number>();
@@ -75,8 +81,18 @@ export class TrustJudge implements Judge {
     } else {
       for (const event of stored) factsChanged = this.#learn(event) || factsChanged;
     }
+    let forksChanged = false;
+    if (stored.length > 0 || factsChanged) {
+      const forkedAt = new Map(
+        [...(await this.#store.forks())].map(([office, fork]) => [office, fork.forkedAt]),
+      );
+      forksChanged =
+        forkedAt.size !== this.#forkedAt.size ||
+        [...forkedAt].some(([office, seq]) => this.#forkedAt.get(office) !== seq);
+      this.#forkedAt = forkedAt;
+    }
     const waiting = stored.some((event) => this.#ranges.get(event.office)?.from === Infinity);
-    if (!factsChanged && !waiting) return null;
+    if (!factsChanged && !forksChanged && !waiting) return null;
     if (factsChanged) this.#ordered = [...this.#facts.values()].sort(compareEventOrder);
 
     const voids = this.#voids;
@@ -89,6 +105,7 @@ export class TrustJudge implements Judge {
     if (isTrustFact(event)) return this.#voids.get(event.id) ?? null;
     const range = this.#ranges.get(event.office);
     if (!range) return null;
+    if (event.officeSeq >= range.forkedAt) return `Written by ${range.name} after it forked`;
     if (event.officeSeq < range.from) return `Written by ${range.name} before it was enrolled`;
     if (event.officeSeq > range.through)
       return `Written by ${range.name} after it was ${range.removal}`;
@@ -106,6 +123,10 @@ export class TrustJudge implements Judge {
     const voids = new Map<string, string>();
     for (const fact of this.#ordered) {
       const author = state.offices[fact.office];
+      if (fact.officeSeq >= (this.#forkedAt.get(fact.office) ?? Infinity)) {
+        voids.set(fact.id, `Written by ${author?.name ?? fact.office} after it forked`);
+        continue;
+      }
       const enrollment = author ? this.#facts.get(author.enrolledBy) : undefined;
       if (author && enrollment && !(await this.#past(enrollment, fact))) {
         voids.set(fact.id, `Written by ${author.name} before it was enrolled`);
@@ -123,6 +144,7 @@ export class TrustJudge implements Judge {
         name: office.name,
         from: await this.#first(office.id, enrollment),
         through: removal ? await this.#frontier(removal, office.id, enrollment) : Infinity,
+        forkedAt: this.#forkedAt.get(office.id) ?? Infinity,
         removal: office.status === 'enrolled' ? null : office.status,
       });
     }
@@ -184,9 +206,28 @@ export class TrustJudge implements Judge {
     }
     for (const office of new Set([...ranges.keys(), ...this.#ranges.keys()])) {
       const seq = firstAffected(ranges.get(office), this.#ranges.get(office));
-      if (seq !== null) consider((await this.#store.readOffice(office, seq - 1, 1))[0]);
+      if (seq !== null) consider(await this.#earliestAt(office, seq));
     }
     return earliest;
+  }
+
+  /**
+   * The earliest of an office's entries at a sequence number on any branch. Every later entry of
+   * the office descends from one of them, so sorts after it.
+   */
+  async #earliestAt(office: string, seq: number): Promise<SignedEvent | undefined> {
+    let earliest: SignedEvent | undefined;
+    let position: { seq: number; id?: string } = { seq: seq - 1 };
+    for (;;) {
+      const page = await this.#store.readBranches(office, position.seq, PAGE, position.id);
+      for (const entry of page) {
+        if (entry.officeSeq !== seq) return earliest;
+        if (!earliest || compareEventOrder(entry, earliest) < 0) earliest = entry;
+      }
+      const last = page.at(-1);
+      if (!last) return earliest;
+      position = { seq: last.officeSeq, id: last.id };
+    }
   }
 }
 
@@ -197,5 +238,6 @@ function firstAffected(before: OfficeRange | undefined, after: OfficeRange | und
   if (before.from !== after.from) seq = Math.min(seq, before.from, after.from);
   if (before.through !== after.through || before.removal !== after.removal)
     seq = Math.min(seq, before.through + 1, after.through + 1);
+  if (before.forkedAt !== after.forkedAt) seq = Math.min(seq, before.forkedAt, after.forkedAt);
   return seq === Infinity ? null : seq;
 }

@@ -24,6 +24,8 @@ const PEER_RECHECK_MS = 10 * 60_000;
 const PEER_RETRY_MS = 30_000;
 /** Asking which office listens at an address should be quick. */
 const IDENTIFY_TIMEOUT_MS = 5000;
+/** At start, how long an office may take to say how far its log goes before it is skipped. */
+export const CATCH_UP_TIMEOUT_MS = 3000;
 
 /**
  * The addresses in `mesh.peers`, identified by asking each which office listens there. That
@@ -180,6 +182,45 @@ export class MeshSync {
     await this.#run(true);
   }
 
+  /**
+   * Run once after the daemon starts, before this office writes: pulls from every office that
+   * answers quickly and holds more of this office's own log than it does, as after it was
+   * restored from a backup, so it does not sign a second entry at a sequence number it already
+   * used and fork its log (ADR-0030). Returns how many of its own entries it took.
+   */
+  async catchUp(): Promise<number> {
+    const { company, keys, peers, logger } = this.#options;
+    const self = keys.officeId;
+    const head = () => company.ledger.frontier().get(self)?.officeSeq ?? 0;
+    const before = head();
+    if (peers.configured) await peers.refresh();
+    await company.idle();
+    await Promise.all(
+      this.#others().map(async (office) => {
+        for (const url of this.#addresses(office.id)) {
+          if (this.#closed) return;
+          try {
+            const theirs = (await this.#peer(url, office.id, CATCH_UP_TIMEOUT_MS).frontier())[self];
+            if (theirs && theirs.officeSeq > head()) {
+              await syncWith(company.ledger, this.#peer(url, office.id), { push: false });
+            }
+            return;
+          } catch {
+            // Skipped: the regular rounds try it again.
+          }
+        }
+      }),
+    );
+    const taken = head() - before;
+    if (taken > 0) {
+      logger.warn('Took entries this office wrote that it no longer had, as after a restore', {
+        slug: company.slug,
+        entries: taken,
+      });
+    }
+    return taken;
+  }
+
   status(): OfficeLinkStatus[] {
     return [...this.#links].map(([office, link]) => ({
       office,
@@ -326,8 +367,23 @@ export class MeshSync {
     return round;
   }
 
+  #peer(url: string, office: string, timeoutMs = this.#options.timeoutMs) {
+    const { company, key, keys, publicKeyFor, clock } = this.#options;
+    return httpMeshPeer({
+      url,
+      company: company.id,
+      office,
+      key,
+      keys,
+      publicKeyFor,
+      clock,
+      signal: this.#stop.signal,
+      ...(timeoutMs ? { timeoutMs } : {}),
+    });
+  }
+
   async #syncWith(office: OfficeRecord): Promise<void> {
-    const { company, key, keys, publicKeyFor, clock, logger, syncSeconds, peers } = this.#options;
+    const { company, clock, logger, syncSeconds, peers } = this.#options;
     const link = this.#link(office.id);
     const started = clock.now();
     link.lastAttempt = started;
@@ -336,20 +392,7 @@ export class MeshSync {
       if (this.#closed) return;
       let report: SyncReport;
       try {
-        report = await syncWith(
-          company.ledger,
-          httpMeshPeer({
-            url,
-            company: company.id,
-            office: office.id,
-            key,
-            keys,
-            publicKeyFor,
-            clock,
-            signal: this.#stop.signal,
-            ...(this.#options.timeoutMs ? { timeoutMs: this.#options.timeoutMs } : {}),
-          }),
-        );
+        report = await syncWith(company.ledger, this.#peer(url, office.id));
       } catch (error) {
         failure = error instanceof Error ? error.message : String(error);
         if (error instanceof MeshRequestError && error.security) {

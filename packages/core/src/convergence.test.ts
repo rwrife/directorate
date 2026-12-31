@@ -1,4 +1,9 @@
-import { AUTONOMY_LEVELS, EVENT_TYPES, type EventDraft } from '@directorate/shared';
+import {
+  AUTONOMY_LEVELS,
+  EVENT_TYPES,
+  type EventDraft,
+  type SignedEvent,
+} from '@directorate/shared';
 import { describe, expect, it } from 'vitest';
 import { companyModelRunner } from './company-model.js';
 import { contentHash, fileContent } from './files.js';
@@ -70,12 +75,15 @@ describe('mesh convergence (simulated)', () => {
   let conflicts = 0;
   let revocations = 0;
   let voided = 0;
+  let forks = 0;
+  let voidedByForks = 0;
 
   it.each(Array.from({ length: 24 }, (_, i) => i + 1))(
-    'seed %i: any delivery order, loss, duplication, interruption, partition, skew and revocation converges',
+    'seed %i: any delivery order, loss, duplication, interruption, partition, skew, revocation and fork converges',
     async (seed) => {
       const network = await SimulatedNetwork.create({ offices: 3, seed, skewMs: [0, 1500, -2000] });
       const random = network.random;
+      const backups = new Map<number, SignedEvent[]>();
       for (let step = 0; step < 80; step++) {
         const roll = random();
         const index = Math.floor(random() * network.offices.length);
@@ -110,6 +118,15 @@ describe('mesh convergence (simulated)', () => {
             payload: { office: target, reason: 'simulated loss' },
           });
           revocations++;
+        } else if (roll < 0.6) {
+          // A device restored from an older backup writes on beside the original: a fork.
+          const [saved] = backups;
+          if (saved && random() < 0.6 && network.offices.length < 6) {
+            await network.restore(...saved);
+            backups.delete(saved[0]);
+          } else {
+            backups.set(index % 3, await network.backup(index % 3));
+          }
         } else {
           const report = await network.gossip({
             dropRate: 0.2,
@@ -141,9 +158,10 @@ describe('mesh convergence (simulated)', () => {
           e.type.startsWith('file.') && (e.payload as { resolves?: unknown[] }).resolves?.length,
       ).length;
       conflicts += files.conflicts.length;
-      voided += network
-        .office(0)
-        .runner.state.rejected.filter((r) => r.reason.endsWith('after it was revoked')).length;
+      const { rejected } = network.office(0).runner.state;
+      voided += rejected.filter((r) => r.reason.endsWith('after it was revoked')).length;
+      voidedByForks += rejected.filter((r) => r.reason.endsWith('after it forked')).length;
+      forks += (await network.office(0).ledger.forks()).size;
     },
   );
 
@@ -151,6 +169,8 @@ describe('mesh convergence (simulated)', () => {
     expect(rewinds).toBeGreaterThan(0);
     expect(revocations).toBeGreaterThan(0);
     expect(voided).toBeGreaterThan(0);
+    expect(forks).toBeGreaterThan(0);
+    expect(voidedByForks).toBeGreaterThan(0);
     expect(duplicates).toBeGreaterThan(0);
     expect(interruptions).toBeGreaterThan(0);
   });

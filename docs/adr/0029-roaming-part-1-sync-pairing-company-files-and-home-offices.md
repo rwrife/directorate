@@ -41,7 +41,7 @@ interface MeshPeer {
 ```
 
 - `syncWith(ledger, peer)` reads the peer's frontier, pulls what it lacks in pages and ingests them, then pushes what the peer lacks in pages. Either side can start a sync, so an office that others cannot reach, such as a laptop behind NAT, still sends and receives.
-- **Forks.** A frontier names each office's head by `officeSeq` and event id. Where the two sides hold different lengths of an office's log, the shorter head is compared with the longer log's entry at the same position, so a fork is found at any height. A fork is equivocation: the entries are refused and the sync with that peer stops with a security error.
+- **Forks.** A frontier names each office's head by `officeSeq` and event id. Where the two sides hold different lengths of an office's log, the shorter head is compared with the longer log's entry at the same position, so a fork is found at any height. A fork is equivocation: the entries are refused and the sync with that peer stops with a security error. [ADR-0030](0030-roaming-part-2-trust-between-offices.md) replaces this: both branches are kept and exchanged, and the office is cut off at the fork.
 - **Paging and progress.** A page advances the sync's own cursor, not the frontier: entries the ledger defers (an unknown office, a gap, a missing parent) wait in its pending set and are retried as later entries arrive. A sync ends when both sides have no more to send. Deferred entries never stop it, and they are reported in the sync status.
 - Every step is idempotent. An interrupted sync loses nothing, and the next one continues from the frontiers.
 

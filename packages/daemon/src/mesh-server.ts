@@ -141,8 +141,10 @@ async function handle(
     body = await peer.frontier();
   } else if (operation === 'read') {
     const parsed = meshReadRequestSchema.safeParse(opened.body);
-    if (parsed.success) body = await peer.read(parsed.data.from, parsed.data.limit);
-    else [status, body] = [400, refusal('bad_request', 'The read request is malformed')];
+    if (parsed.success) {
+      const { from, limit, offices, afterIds } = parsed.data;
+      body = await peer.read(from, limit, { offices, afterIds });
+    } else [status, body] = [400, refusal('bad_request', 'The read request is malformed')];
   } else {
     const parsed = meshWriteRequestSchema.safeParse(opened.body);
     if (parsed.success) {

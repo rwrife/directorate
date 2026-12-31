@@ -257,7 +257,8 @@ export class CompanyService {
   }
 
   /** How the company syncs with its other offices. */
-  meshView(company: HostedCompany): MeshView {
+  async meshView(company: HostedCompany): Promise<MeshView> {
+    const forks = await company.ledger.forks();
     const state = company.runner.state;
     const self = this.officeId;
     const links = new Map((company.sync?.status() ?? []).map((link) => [link.office, link]));
@@ -279,6 +280,7 @@ export class CompanyService {
           addresses: [...office.addresses],
           protocol: office.protocol,
           agents: agents.filter((a) => a.homeOffice === office.id).length,
+          forkedAt: forks.get(office.id)?.forkedAt ?? null,
           address: link?.address ?? null,
           lastSynced: time(link?.lastSynced ?? company.lastSynced.get(office.id)),
           lastAttempt: time(link?.lastAttempt),
@@ -1307,10 +1309,13 @@ export class CompanyService {
       });
       company = await this.#host(slug, paths.dir, store, opened, definition.value);
       company.definitionProblem = problem;
-      await this.#seedOrg(company);
       company.companyKey = await this.#companyKey(company);
-      await this.#advertise(company);
       this.#startSync(company);
+      // Take back anything this office wrote that its copy lacks before writing more (ADR-0030).
+      await company.sync?.catchUp();
+      await company.runner.idle();
+      await this.#seedOrg(company);
+      await this.#advertise(company);
       const hosted = company;
       // Record edits made while the daemon was down, including to the budget and autonomy, and
       // write what other offices changed (ADR-0029).
