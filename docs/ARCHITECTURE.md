@@ -206,6 +206,8 @@ sequenceDiagram
 - **Context assembly** is token-budgeted and ordered: role and charter excerpt, department standards, current tasks and their definitions of done, unread inbox, then retrieved memory (private, department, company, project) via keyword and vector search. The first cut, its drop order under budget pressure and the loop guards are set in [ADR-0023](adr/0023-native-agent-loop-org-records-and-messaging.md).
 - **Provider routing:** each agent definition names a model, so a CEO can use a large model and workers a cheaper one.
 
+**Built so far** (Phase 2, `packages/runtime`): direct messages, mentions and the Board's manual wake are the triggers. The scheduler keeps one wake per agent on its home office, coalesces triggers that arrive during a wake into one more, caps concurrent wakes, drops triggers over the hop or hourly rate limit (recording `trigger.dropped`), and on startup closes wakes a crash left open. Each wake assembles its context, calls the model and runs `message.send` within the per-wake limits, recording `agent.woke`, `model.called`, `tool.called` or `tool.denied`, `wake.limit_reached` and `agent.slept` with usage but never prompts. Policy evaluation, budget checks, private notes and the other triggers come with Phases 3 to 5.
+
 ### Hybrid runtime
 
 The `AgentRuntime` port has two kinds of implementation:

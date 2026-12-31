@@ -1,6 +1,6 @@
 # Roadmap
 
-Directorate is in **early development**: the design is written down and Phase 1, the walking skeleton, is built. This roadmap is a plan, not a promise; phases may be reordered as the design firms up.
+Directorate is in **early development**: the design is written down, Phase 1 (the walking skeleton) is built, and so is Phase 2: agents wake for direct messages and mentions and answer them, on the offline demo model or any OpenAI-compatible server. This roadmap is a plan, not a promise; phases may be reordered as the design firms up.
 
 ## Phases
 
@@ -21,22 +21,28 @@ Directorate is in **early development**: the design is written down and Phase 1,
 
 Deferred from Phase 1 to the phase that needs them:
 
-- Automatic git commits of the company repo ([ADR-0006](adr/0006-markdown-company-repo-versioned-with-git.md)): Phase 2, alongside loading agents from the repo.
+- Automatic git commits of the company repo ([ADR-0006](adr/0006-markdown-company-repo-versioned-with-git.md)): Phase 2. ✅ (#62)
 - Office key in the OS keychain (today a file readable only by the user): Phase 7, with the rest of key management.
-- Record/replay provider: Phase 6, with the first real provider.
+- Record/replay provider: Phase 6, to replay the v0.1 scenario against a real provider in CI. The first real provider landed in Phase 2.
 
-### Phase 2: Org and agent runtime (in progress)
+### Phase 2: Org and agent runtime ✅
 
-Design: [ADR-0023](adr/0023-native-agent-loop-org-records-and-messaging.md) and [ADR-0024](adr/0024-openai-compatible-provider-and-install-config.md). Planned pull requests, in order:
+Design: [ADR-0023](adr/0023-native-agent-loop-org-records-and-messaging.md) and [ADR-0024](adr/0024-openai-compatible-provider-and-install-config.md). The org lives in the ledger, the Board and agents message each other, and agents wake for direct messages and mentions, answer within per-wake limits, and run on the offline demo model or any OpenAI-compatible server.
 
-1. Automatic git versioning of the company repo ([ADR-0006](adr/0006-markdown-company-repo-versioned-with-git.md)), deferred from Phase 1.
-2. Org records: `department.config_loaded` and `agent.hired` at company creation, the org projection and index, and agent commands in the API and CLI.
-3. Messaging: deterministic channels, `message.posted`, mentions, inboxes, and posting and reading from the API and CLI.
-4. Native agent loop: context assembly, the `message.send` tool, the wake events and per-wake limits, in a new `runtime` package.
-5. Scheduler: triggers, coalescing, concurrency cap, hop and rate limits, wired into the daemon with the demo mock script and a manual wake.
-6. OpenAI-compatible provider and `<home>/config.yaml`.
+1. Automatic git versioning of the company repo ([ADR-0006](adr/0006-markdown-company-repo-versioned-with-git.md)), deferred from Phase 1. ✅ (#62)
+2. Org records: `department.config_loaded` and `agent.hired` at company creation, the org projection and index, and agent commands in the API and CLI. ✅ (#63)
+3. Messaging: deterministic channels, `message.posted`, mentions, inboxes, and posting and reading from the API and CLI. ✅ (#64)
+4. Native agent loop: context assembly, the `message.send` tool, the wake events and per-wake limits, in a new `runtime` package. ✅ (#65)
+5. Scheduler: triggers, coalescing, concurrency cap, hop and rate limits (recorded as `trigger.dropped`), crash recovery, the demo mock script and a manual wake. ✅ (#66)
+6. OpenAI-compatible provider and `<home>/config.yaml`. ✅ (#67)
 
-Threads attached to work items move to Phase 3 with tasks; fenced wake leases stay in Phase 7.
+Deferred from Phase 2 to the phase that needs them:
+
+- Threads attached to work items, and every tool beyond `message.send`: Phase 3 onward, with the work they serve.
+- Checking the budget before a wake (today only per-wake limits apply): Phase 5, with budgets.
+- Hiring, pausing and firing agents after founding (today the template's org is recorded once): Phase 5, with the hiring flow.
+- Fenced wake leases across offices: Phase 7. Today each office wakes only the agents homed on it.
+- API keys in the OS keychain (today environment variables): Phase 7, with key management.
 
 ### Phase 3: Work engine
 
@@ -97,7 +103,7 @@ Builds the [mesh](MESH.md) on the Phase 1 foundations. Order approximate:
 
 The remaining design work, in the order we plan to tackle it:
 
-1. **Agent loop and context assembly:** what an agent sees on each wake, token budgeting, retrieval strategy, planning and reflection. *First cut in [ADR-0023](adr/0023-native-agent-loop-org-records-and-messaging.md); retrieval, planning and reflection remain.*
+1. **Agent loop and context assembly:** what an agent sees on each wake, token budgeting, retrieval strategy, planning and reflection. *First cut in [ADR-0023](adr/0023-native-agent-loop-org-records-and-messaging.md), built in Phase 2; retrieval, planning and reflection remain.*
 2. **Policy and gate language:** how review gates, approval rules and CISO policies are expressed in config.
 3. **Event schemas and API contract:** concrete payloads, versioning and the first set of endpoints. *Started:* the Phase 1 envelope, company events and `/v1` endpoints are in `packages/shared`; each phase extends them.
 4. **Company template format:** structure, parameters, distribution and the `software-studio` content. *Done for v1 of the format:* see [templates/README.md](../templates/README.md); parameters and distribution remain open.
@@ -113,9 +119,9 @@ These are open on purpose. Raise answers or alternatives in issues and discussio
 
 **Runtime and agents**
 
-1. Which **real LLM provider** ships first in v0.1? *An OpenAI-compatible adapter, which also covers local servers ([ADR-0024](adr/0024-openai-compatible-provider-and-install-config.md)).*
+1. Which **real LLM provider** ships first in v0.1? *An OpenAI-compatible adapter, which also covers local servers ([ADR-0024](adr/0024-openai-compatible-provider-and-install-config.md)); shipped in #67.*
 2. What does an agent see on a wake, and how do we budget its context across standards, tasks, inbox and retrieved memory? *First cut in [ADR-0023](adr/0023-native-agent-loop-org-records-and-messaging.md); tasks and retrieved memory join it in Phases 3 and 4.*
-3. How are **runaway loops and thrash** (work bouncing between agents) detected beyond turn and token caps? *Messages carry a hop count and agents have a wake rate limit ([ADR-0023](adr/0023-native-agent-loop-org-records-and-messaging.md)); thrash over tasks is still open.*
+3. How are **runaway loops and thrash** (work bouncing between agents) detected beyond turn and token caps? *Messages carry a hop count and agents have a wake rate limit ([ADR-0023](adr/0023-native-agent-loop-org-records-and-messaging.md), built in #66); thrash over tasks is still open.*
 4. How do **external workers** receive scoped workspaces and report structured results?
 5. What is the **sandbox** per OS (Docker vs. OS-level)? What is the Windows story?
 
