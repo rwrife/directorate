@@ -70,7 +70,7 @@ node apps/cli/dist/main.js company create "Test Co" --home .directorate-dev
 | `packages/shared` | Schemas and types shared by everything: ids, the signed event envelope, event payloads, company file formats and the `/v1` API contract. |
 | `packages/core` | Domain logic with no I/O: hybrid logical clock, office keys, the ledger, projections (company, org, messaging, wakes), company definitions and the LLM port. Test helpers live in `@directorate/core/testing`. |
 | `packages/storage-sqlite` | The SQLite event store (`better-sqlite3`). |
-| `packages/providers` | LLM provider adapters; currently the deterministic mock and the offline demo script. |
+| `packages/providers` | LLM provider adapters: the deterministic mock, the offline demo script and OpenAI-compatible servers. |
 | `packages/runtime` | The native agent loop: context assembly, tools, the bounded wake and the scheduler that decides who wakes. |
 | `packages/daemon` | `directoratd`: the composition root, HTTP and WebSocket API. |
 | `apps/cli` | `directorate`: the command-line client and a typed API client. |

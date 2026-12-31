@@ -1,0 +1,294 @@
+import {
+  type ChatMessage,
+  estimateRequestTokens,
+  estimateTokens,
+  type ModelProvider,
+  ModelProviderError,
+  type ModelRequest,
+  type ModelResponse,
+  parseModelRef,
+  type StopReason,
+  type ToolCall,
+} from '@directorate/core';
+import type { JsonValue } from '@directorate/shared';
+
+/**
+ * Talks to any server with the OpenAI chat completions API (ADR-0024): OpenAI itself, and local or
+ * self-hosted servers such as Ollama, LM Studio, llama.cpp and vLLM. Servers differ, so parsing is
+ * tolerant: missing usage is estimated, and a server without tool support simply answers in text.
+ */
+
+export interface OpenAICompatibleOptions {
+  /** Provider id used in model references, such as `openai` in `openai/gpt-4o-mini`. */
+  readonly id: string;
+  /** Up to and including the API version, such as `https://api.openai.com/v1`. */
+  readonly baseUrl: string;
+  readonly apiKey?: string | undefined;
+  /** For tests. */
+  readonly fetch?: typeof fetch;
+}
+
+/** Function names may only use letters, digits, `_` and `-`, up to 64 characters. */
+const FUNCTION_NAME_MAX = 64;
+
+export class OpenAICompatibleProvider implements ModelProvider {
+  readonly id: string;
+  readonly #endpoint: string;
+  readonly #apiKey: string | undefined;
+  readonly #fetch: typeof fetch;
+
+  constructor(options: OpenAICompatibleOptions) {
+    this.id = options.id;
+    this.#endpoint = `${options.baseUrl.replace(/\/+$/, '')}/chat/completions`;
+    this.#apiKey = options.apiKey;
+    this.#fetch = options.fetch ?? fetch;
+  }
+
+  async complete(request: ModelRequest): Promise<ModelResponse> {
+    if (request.signal?.aborted) throw new ModelProviderError('aborted', 'The request was aborted');
+    const { provider, model } = parseModelRef(request.model);
+    if (provider !== this.id) {
+      throw new ModelProviderError(
+        'unknown_model',
+        `Provider "${this.id}" cannot serve "${request.model}"`,
+      );
+    }
+    const names = functionNames(request);
+    const body = {
+      model,
+      messages: request.messages.map((m) => toWire(m, names.encode)),
+      ...(request.tools && request.tools.length > 0
+        ? {
+            tools: request.tools.map((tool) => ({
+              type: 'function',
+              function: {
+                name: names.encode(tool.name),
+                description: tool.description,
+                parameters: tool.parameters,
+              },
+            })),
+          }
+        : {}),
+      ...(request.maxOutputTokens === undefined ? {} : { max_tokens: request.maxOutputTokens }),
+      ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
+    };
+
+    const started = performance.now();
+    let response: Response;
+    try {
+      response = await this.#fetch(this.#endpoint, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json',
+          ...(this.#apiKey ? { authorization: `Bearer ${this.#apiKey}` } : {}),
+        },
+        body: JSON.stringify(body),
+        ...(request.signal ? { signal: request.signal } : {}),
+      });
+    } catch (error) {
+      if (request.signal?.aborted)
+        throw new ModelProviderError('aborted', 'The request was aborted');
+      throw new ModelProviderError(
+        'unavailable',
+        `Could not reach ${this.#endpoint}: ${networkReason(error)}`,
+      );
+    }
+    let text: string;
+    try {
+      text = await response.text();
+    } catch (error) {
+      if (request.signal?.aborted)
+        throw new ModelProviderError('aborted', 'The request was aborted');
+      throw new ModelProviderError(
+        'unavailable',
+        `The answer was cut off: ${(error as Error).message}`,
+      );
+    }
+    const latencyMs = performance.now() - started;
+    if (!response.ok) throw httpError(response.status, text, request.model);
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new ModelProviderError('unavailable', 'The server answered with something not JSON');
+    }
+    const choice = (parsed as { choices?: unknown[] }).choices?.[0] as WireChoice | undefined;
+    const message = choice?.message;
+    if (!message || typeof message !== 'object') {
+      throw new ModelProviderError('unavailable', 'The server answered without a message');
+    }
+    const content = contentText(message.content);
+    const toolCalls: ToolCall[] = (Array.isArray(message.tool_calls) ? message.tool_calls : [])
+      .filter((call) => typeof call?.function?.name === 'string')
+      .map((call, i) => ({
+        id: typeof call.id === 'string' && call.id ? call.id : `call_${i}`,
+        name: names.decode(call.function?.name as string),
+        arguments: parseArguments(call.function?.arguments),
+      }));
+    const usage = (parsed as { usage?: WireUsage }).usage;
+    const outputEstimate =
+      estimateTokens(content) +
+      (toolCalls.length > 0 ? estimateTokens(JSON.stringify(toolCalls)) : 0);
+    return {
+      model: request.model,
+      message: { content, toolCalls },
+      stopReason: stopReason(choice?.finish_reason, toolCalls.length > 0),
+      usage: {
+        inputTokens: count(usage?.prompt_tokens) ?? estimateRequestTokens(request),
+        outputTokens: count(usage?.completion_tokens) ?? outputEstimate,
+      },
+      latencyMs,
+    };
+  }
+}
+
+interface WireToolCall {
+  id?: unknown;
+  function?: { name?: unknown; arguments?: unknown };
+}
+
+interface WireChoice {
+  finish_reason?: unknown;
+  message?: { content?: unknown; tool_calls?: WireToolCall[] };
+}
+
+interface WireUsage {
+  prompt_tokens?: unknown;
+  completion_tokens?: unknown;
+}
+
+function toWire(message: ChatMessage, encode: (name: string) => string): Record<string, unknown> {
+  switch (message.role) {
+    case 'system':
+    case 'user':
+      return { role: message.role, content: message.content };
+    case 'assistant':
+      return {
+        role: 'assistant',
+        content: message.content,
+        ...(message.toolCalls && message.toolCalls.length > 0
+          ? {
+              tool_calls: message.toolCalls.map((call) => ({
+                id: call.id,
+                type: 'function',
+                function: { name: encode(call.name), arguments: JSON.stringify(call.arguments) },
+              })),
+            }
+          : {}),
+      };
+    case 'tool':
+      return { role: 'tool', tool_call_id: message.toolCallId, content: message.content };
+  }
+}
+
+/**
+ * Maps tool names to function names and back for one request: `message.send` is sent as
+ * `message_send`. Names that would collide get a numeric suffix.
+ */
+export function functionNames(request: Pick<ModelRequest, 'tools' | 'messages'>): {
+  encode: (name: string) => string;
+  decode: (name: string) => string;
+} {
+  const encoded = new Map<string, string>();
+  const decoded = new Map<string, string>();
+  const add = (name: string) => {
+    if (encoded.has(name)) return;
+    const base = name.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, FUNCTION_NAME_MAX) || 'tool';
+    let candidate = base;
+    for (let n = 2; decoded.has(candidate); n++) {
+      const suffix = `_${n}`;
+      candidate = `${base.slice(0, FUNCTION_NAME_MAX - suffix.length)}${suffix}`;
+    }
+    encoded.set(name, candidate);
+    decoded.set(candidate, name);
+  };
+  for (const tool of request.tools ?? []) add(tool.name);
+  for (const message of request.messages) {
+    if (message.role === 'assistant') for (const call of message.toolCalls ?? []) add(call.name);
+  }
+  return {
+    encode: (name) => {
+      add(name);
+      return encoded.get(name) as string;
+    },
+    decode: (name) => decoded.get(name) ?? name,
+  };
+}
+
+/** Node's fetch says only "fetch failed"; the reason, such as ECONNREFUSED, is in its cause. */
+function networkReason(error: unknown): string {
+  const cause = (error as { cause?: { code?: unknown; message?: unknown } }).cause;
+  if (typeof cause?.code === 'string') return cause.code;
+  if (typeof cause?.message === 'string' && cause.message) return cause.message;
+  return error instanceof Error ? error.message : String(error);
+}
+
+function contentText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  // Some servers answer with content parts.
+  if (Array.isArray(content)) {
+    return content
+      .map((part) =>
+        typeof part === 'string' ? part : typeof part?.text === 'string' ? part.text : '',
+      )
+      .join('');
+  }
+  return '';
+}
+
+/** Arguments arrive as a JSON string (or, from some servers, as an object). */
+function parseArguments(raw: unknown): JsonValue {
+  if (raw === undefined || raw === null || raw === '') return {};
+  if (typeof raw !== 'string') return raw as JsonValue;
+  try {
+    return JSON.parse(raw) as JsonValue;
+  } catch {
+    // Passed on as is, so the tool reports the bad arguments to the model.
+    return raw;
+  }
+}
+
+function stopReason(finish: unknown, hasToolCalls: boolean): StopReason {
+  if (hasToolCalls) return 'tool_calls';
+  if (finish === 'length') return 'max_tokens';
+  if (finish === 'content_filter') return 'refused';
+  return 'end';
+}
+
+function count(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? Math.round(value)
+    : undefined;
+}
+
+function httpError(status: number, text: string, model: string): ModelProviderError {
+  let detail = text.trim().slice(0, 300);
+  try {
+    const error = (JSON.parse(text) as { error?: { message?: unknown } | string }).error;
+    const message = typeof error === 'string' ? error : error?.message;
+    if (typeof message === 'string') detail = message.slice(0, 300);
+  } catch {
+    // Not JSON: keep the raw text.
+  }
+  const suffix = detail ? `: ${detail}` : '';
+  if (status === 401 || status === 403) {
+    return new ModelProviderError(
+      'invalid_request',
+      `The server refused the credentials (HTTP ${status}); check the provider's api_key_env${suffix}`,
+    );
+  }
+  if (status === 404) {
+    return new ModelProviderError('unknown_model', `${model} was not found (HTTP 404)${suffix}`);
+  }
+  if (status === 429)
+    return new ModelProviderError('rate_limited', `Rate limited (HTTP 429)${suffix}`);
+  if (status === 408 || status >= 500) {
+    return new ModelProviderError('unavailable', `The server failed (HTTP ${status})${suffix}`);
+  }
+  return new ModelProviderError(
+    'invalid_request',
+    `The server refused the request (HTTP ${status})${suffix}`,
+  );
+}

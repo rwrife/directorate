@@ -4,6 +4,7 @@ import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { foundCompany, instantiateTemplate, systemClock } from '@directorate/core';
+import { chatCompletion, functionCall, startFakeChatServer } from '@directorate/providers/testing';
 import type {
   AgentDetail,
   AgentsPage,
@@ -32,6 +33,7 @@ import {
 import { silentLogger } from './logger.js';
 import { loadOrCreateOffice } from './office.js';
 import { companyPaths, homePaths } from './paths.js';
+import { createModelRouter } from './providers.js';
 import { DEFAULT_TEMPLATES_DIR, readTree } from './templates.js';
 
 let home: string;
@@ -781,6 +783,97 @@ describe('agents at work', () => {
     // Replies mention no one, so nobody else woke.
     const cto = await api<DataResponse<AgentDetail>>(daemon, '/v1/companies/acme/agents/cto');
     expect(cto.body.data.activity.wakes).toBe(0);
+  });
+});
+
+describe('model providers', () => {
+  it('runs agents on a provider configured in config.yaml', async () => {
+    const fake = await startFakeChatServer();
+    try {
+      await writeFile(
+        join(home, 'config.yaml'),
+        `schema: 1\nproviders:\n  local:\n    kind: openai-compatible\n    base_url: ${fake.url}\n`,
+      );
+      const first = await start();
+      await createCompany(first, { name: 'Acme' });
+      await stop(first);
+      // Point the company at the local model, as the Board would by editing company.yaml.
+      const file = join(home, 'companies', 'acme', 'company.yaml');
+      await writeFile(
+        file,
+        (await readFile(file, 'utf8')).replaceAll('mock/scripted', 'local/tiny'),
+      );
+      const daemon = await start();
+
+      fake.reply(
+        {
+          body: chatCompletion({
+            tool_calls: [
+              functionCall('message_send', { to: 'board', body: 'Ready when you are.' }),
+            ],
+          }),
+        },
+        { body: chatCompletion({ content: 'Done.' }) },
+      );
+      const woke = await api<MutationResponse<WakeSummary>>(
+        daemon,
+        '/v1/companies/acme/agents/ceo/wake',
+        { method: 'POST' },
+      );
+      expect(woke.body.data).toMatchObject({
+        outcome: 'completed',
+        modelCalls: 2,
+        inputTokens: 240,
+        outputTokens: 24,
+        posted: [{ authorName: '@ceo', body: 'Ready when you are.' }],
+      });
+      expect(fake.requests.map((r) => r.body.model)).toEqual(['tiny', 'tiny']);
+      expect(JSON.stringify(fake.requests[0]?.body.tools)).toContain('"name":"message_send"');
+    } finally {
+      await fake.close();
+    }
+  });
+
+  it('refuses to start with an invalid config.yaml', async () => {
+    await writeFile(join(home, 'config.yaml'), 'schema: 1\nproviders:\n  mock:\n    kind: x\n');
+    await expect(start()).rejects.toThrow(/config\.yaml is invalid: providers\.mock\.kind: /);
+  });
+
+  it('reads API keys from the environment and warns when one is missing', () => {
+    const warnings: unknown[] = [];
+    const logger = { ...silentLogger, warn: (...args: unknown[]) => warnings.push(args) };
+    const router = createModelRouter(
+      {
+        schema: 1,
+        providers: {
+          openai: {
+            kind: 'openai-compatible',
+            base_url: 'https://api.openai.com/v1',
+            api_key_env: 'TEST_OPENAI_KEY',
+          },
+          ollama: { kind: 'openai-compatible', base_url: 'http://127.0.0.1:11434/v1' },
+        },
+      },
+      { logger, env: {} },
+    );
+    expect(router.providers).toEqual(['mock', 'openai', 'ollama']);
+    expect(warnings).toEqual([
+      [
+        'A model provider has no API key: its environment variable is not set',
+        { provider: 'openai', env: 'TEST_OPENAI_KEY' },
+      ],
+    ]);
+    warnings.length = 0;
+    createModelRouter(
+      {
+        schema: 1,
+        providers: {
+          openai: { kind: 'openai-compatible', base_url: 'https://x.test/v1', api_key_env: 'K' },
+        },
+      },
+      { logger, env: { K: 'sk-1' } },
+    );
+    expect(warnings).toEqual([]);
   });
 });
 
