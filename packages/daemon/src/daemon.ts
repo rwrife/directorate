@@ -181,6 +181,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       meshServer = createServer(
         createMeshHandler({
           keys: office.keys,
+          box: office.boxKeys,
           clock,
           logger,
           company: (id) => companies.meshCompany(id),

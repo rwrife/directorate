@@ -12,6 +12,8 @@ export interface HomePaths {
   readonly officeKey: string;
   /** The office's Board key, which acts for the Board once the company enrolls it (ADR-0030). */
   readonly boardKey: string;
+  /** The X25519 key other offices seal their requests to (ADR-0030). */
+  readonly boxKey: string;
   readonly officeInfo: string;
   /** The key of each company this office belongs to, as `<company id>.key` (ADR-0029). */
   readonly companyKeysDir: string;
@@ -39,6 +41,7 @@ export function homePaths(home: string): HomePaths {
     officeDir,
     officeKey: join(officeDir, 'office.key'),
     boardKey: join(officeDir, 'board.key'),
+    boxKey: join(officeDir, 'box.key'),
     officeInfo: join(officeDir, 'office.json'),
     companyKeysDir: join(officeDir, 'companies'),
     companiesDir: join(home, 'companies'),

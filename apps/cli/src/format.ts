@@ -731,7 +731,6 @@ export function meshLines(mesh: MeshView): string {
       ? `Listening at ${mesh.listening}, reached at ${mesh.advertised.join(', ') || '-'}; syncs every ${mesh.syncSeconds}s`
       : `The mesh listener is off; syncs every ${mesh.syncSeconds}s with offices it can reach`,
   ];
-  if (!mesh.canSync) lines.push('This office has no key for the company, so it cannot sync it');
   lines.push(
     '',
     table(

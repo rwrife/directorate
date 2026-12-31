@@ -1,17 +1,18 @@
 import {
   type Clock,
-  type CompanyKey,
   type MeshPeer,
   meshRequestHeader,
   type OfficeKeys,
   openMeshMessage,
-  sealMeshMessage,
+  sealMeshRequest,
+  verifiedBoxKey,
 } from '@directorate/core';
 import {
   type JoinRequest,
   MESH_BODY_MAX,
   MESH_PAIR_PATH,
   MESH_PATHS,
+  MESH_PROTOCOL,
   type MeshOfficeInfo,
   meshErrorSchema,
   meshFrontierSchema,
@@ -47,11 +48,15 @@ export interface HttpMeshPeerOptions {
   readonly company: string;
   /** The other office's id. */
   readonly office: string;
-  readonly key: CompanyKey;
   /** This office's keys, which sign its requests. */
   readonly keys: OfficeKeys;
   /** The public key of an enrolled office; see `openMeshMessage`. */
   readonly publicKeyFor: (office: string) => string | undefined;
+  /**
+   * Box keys of other offices, checked against their office keys, by office id. Pass one map to
+   * every peer of a company so each office's key is fetched once; a refused request forgets it.
+   */
+  readonly boxKeys?: Map<string, string>;
   readonly clock: Clock;
   readonly timeoutMs?: number;
   /** Cancels requests in flight, as when the daemon stops. */
@@ -61,25 +66,49 @@ export interface HttpMeshPeerOptions {
 export const MESH_TIMEOUT_MS = 30_000;
 const ANSWER_MAX = MESH_BODY_MAX + 64 * 1024;
 
-/** Another office's ledger, reached through its mesh listener with sealed, signed messages. */
+/**
+ * Another office's ledger, reached through its mesh listener with messages sealed to its box key
+ * and signed (ADR-0030).
+ */
 export function httpMeshPeer(options: HttpMeshPeerOptions): MeshPeer {
-  const { url, company, office, key, keys, publicKeyFor, clock } = options;
+  const { url, company, office, keys, publicKeyFor, clock } = options;
   const timeoutMs = options.timeoutMs ?? MESH_TIMEOUT_MS;
+  const boxKeys = options.boxKeys ?? new Map<string, string>();
 
   async function call<T>(path: string, body: unknown, schema: Schema<T>): Promise<T> {
-    const header = meshRequestHeader({
+    let boxKey = boxKeys.get(office);
+    if (!boxKey) {
+      boxKey = await fetchBoxKey(url, office, publicKeyFor, timeoutMs, options.signal);
+      boxKeys.set(office, boxKey);
+    }
+    try {
+      return await exchangeSealed(path, body, schema, boxKey);
+    } catch (error) {
+      // The office may have a new box key; ask for it again next time.
+      if (error instanceof MeshRequestError && error.security) boxKeys.delete(office);
+      throw error;
+    }
+  }
+
+  async function exchangeSealed<T>(
+    path: string,
+    body: unknown,
+    schema: Schema<T>,
+    boxKey: string,
+  ): Promise<T> {
+    const draft = meshRequestHeader({
       company,
       from: keys.officeId,
       to: office,
-      epoch: key.epoch,
       method: 'POST',
       path,
       now: clock.now(),
     });
+    const { envelope, secret } = sealMeshRequest(draft, body, boxKey, keys);
     const { status, answer } = await exchange(url, path, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(sealMeshMessage(header, body, key, keys)),
+      body: JSON.stringify(envelope),
       signal: withTimeout(timeoutMs, options.signal),
     });
     const plain = meshErrorSchema.safeParse(answer);
@@ -93,10 +122,9 @@ export function httpMeshPeer(options: HttpMeshPeerOptions): MeshPeer {
     const opened = openMeshMessage(answer, {
       company,
       self: keys.officeId,
-      key,
       publicKeyFor,
       now: clock.now(),
-      expect: { kind: 'response', request: header },
+      expect: { kind: 'response', request: envelope.header, secret },
     });
     if (!opened.ok) {
       throw new MeshRequestError(
@@ -139,7 +167,41 @@ export function httpMeshPeer(options: HttpMeshPeerOptions): MeshPeer {
   };
 }
 
-/** Which office listens at an address, as it says; unsigned, so only a hint until a sealed request succeeds. */
+/**
+ * The box key of the office listening at an address, checked against the office key the company
+ * enrolled for `office` (ADR-0030).
+ */
+export async function fetchBoxKey(
+  url: string,
+  office: string,
+  publicKeyFor: (office: string) => string | undefined,
+  timeoutMs: number = MESH_TIMEOUT_MS,
+  signal?: AbortSignal,
+): Promise<string> {
+  const info = await fetchOfficeInfo(url, timeoutMs, signal);
+  if (info.office !== office) {
+    throw new MeshRequestError(`${url} is office ${info.office}, not ${office}`, null, false);
+  }
+  if (info.protocol !== MESH_PROTOCOL) {
+    throw new MeshRequestError(
+      `${url} speaks mesh protocol ${info.protocol}; this office speaks version ${MESH_PROTOCOL}`,
+      null,
+      false,
+    );
+  }
+  const publicKey = publicKeyFor(office);
+  if (!publicKey) throw new MeshRequestError(`${office} is not an enrolled office`, null, true);
+  const boxKey = verifiedBoxKey(info, publicKey);
+  if (!boxKey) {
+    throw new MeshRequestError(`${url} sent a box key that ${office} did not sign`, null, true);
+  }
+  return boxKey;
+}
+
+/**
+ * Which office listens at an address, as it says, and its box key; unsigned, so only a hint until
+ * the box key is checked against the office's key.
+ */
 export async function fetchOfficeInfo(
   url: string,
   timeoutMs: number = MESH_TIMEOUT_MS,
