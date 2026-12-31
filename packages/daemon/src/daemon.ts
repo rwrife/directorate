@@ -52,6 +52,11 @@ export interface DaemonOptions {
   mesh?: MeshConfig;
   clock?: Clock;
   logger?: Logger;
+  /**
+   * The protocol this office says it speaks in its companies' ledgers, for tests that stand in for
+   * an office that was upgraded or rolled back (ADR-0030). Its mesh messages use `MESH_PROTOCOL`.
+   */
+  protocol?: number;
 }
 
 export interface RunningDaemon {
@@ -107,6 +112,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
   const knownProviders = () => (served instanceof ModelRouter ? served.providers : [served.id]);
   const office = await loadOrCreateOffice(paths, {
     ...(options.officeName ? { name: options.officeName } : {}),
+    ...(options.protocol ? { protocol: options.protocol } : {}),
     clock,
   });
   const templates = new TemplateLibrary(

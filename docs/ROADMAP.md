@@ -154,7 +154,7 @@ Builds the [mesh](MESH.md) on the Phase 1 foundations, in parts, each with its o
 4. Board keys, in three pull requests: Board signatures in the ledger, with `board.enrolled` and `board.revoked` judged like offices (✅ #128); then the daemon's Board keys, offices without Board authority, `office invite --board`, and `board grant`, `board revoke` and `board list` (✅ #129); then `board adopt` for companies made before Board keys (✅ #130).
 5. Sealing: box keys served signed from `/mesh/v1/office`, and each request sealed to the receiving office. ✅ (#131)
 6. The protocol floor: protocol 2, `protocol.raised`, entries judged by the floor in their past, and read-only offices. ✅ (#132)
-7. Tests across offices: Board authority, backdating, sealing, forks and the floor across daemons in CI.
+7. Tests across offices: Board authority, backdating, sealing, forks and the floor across daemons in CI. ✅ (#133)
 
 Later parts: the Overseer (capabilities, task leases, failover, placement); repair and money (settled history, checkpoints, conflict records, contributions, allowances); reach and views (the git relay and rotating the company key, LAN discovery, the mesh views).
 

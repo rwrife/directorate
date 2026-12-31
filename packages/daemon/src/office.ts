@@ -15,7 +15,7 @@ import {
   importPrivateKey,
   type OfficeKeys,
 } from '@directorate/core';
-import type { OfficeInfo } from '@directorate/shared';
+import { MESH_PROTOCOL, type OfficeInfo } from '@directorate/shared';
 import type { HomePaths } from './paths.js';
 
 export interface Office {
@@ -29,6 +29,12 @@ export interface Office {
   readonly boxKeys: BoxKeys;
   readonly name: string;
   readonly createdAt: string;
+  /**
+   * The Directorate protocol this office speaks in its companies' ledgers (ADR-0030): what it
+   * advertises, and what it compares a company's protocol floor with. `MESH_PROTOCOL`, unless a test
+   * stands in for an office that was upgraded or rolled back.
+   */
+  readonly protocol: number;
   /** Where the key of each company this office belongs to is kept (ADR-0029). */
   readonly companyKeysDir: string;
 }
@@ -43,8 +49,9 @@ export function officeInfo(office: Office): OfficeInfo {
  */
 export async function loadOrCreateOffice(
   paths: HomePaths,
-  options: { name?: string; clock: Clock },
+  options: { name?: string; clock: Clock; protocol?: number },
 ): Promise<Office> {
+  const protocol = options.protocol ?? MESH_PROTOCOL;
   const existing = await readIfExists(paths.officeKey);
   if (existing !== undefined) {
     const keys = importPrivateKey(existing.trim());
@@ -62,6 +69,7 @@ export async function loadOrCreateOffice(
       boxKeys: await loadOrCreateBoxKeys(paths),
       name: info.name ?? defaultName(),
       createdAt: info.createdAt ?? new Date(0).toISOString(),
+      protocol,
       companyKeysDir: paths.companyKeysDir,
     };
   }
@@ -74,6 +82,7 @@ export async function loadOrCreateOffice(
     boxKeys: await loadOrCreateBoxKeys(paths),
     name: (options.name ?? defaultName()).trim().slice(0, 120) || 'office',
     createdAt: new Date(options.clock.now()).toISOString(),
+    protocol,
     companyKeysDir: paths.companyKeysDir,
   };
   // `wx` fails if another process created the key first, rather than overwriting it.

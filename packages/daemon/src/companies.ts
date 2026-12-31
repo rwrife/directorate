@@ -69,7 +69,6 @@ import {
   type JoinCompanyRequest,
   type JoinResponse,
   knowledgeSettings,
-  MESH_PROTOCOL,
   type MeshView,
   needsBoardSignature,
   type OffboardRequest,
@@ -280,9 +279,9 @@ export class CompanyService {
       listening: this.#meshUrl,
       advertised: [...(this.#meshAddresses ?? [])],
       syncSeconds: this.syncSeconds,
-      protocol: MESH_PROTOCOL,
+      protocol: this.#options.office.protocol,
       floor,
-      readOnly: floorRefusal(state),
+      readOnly: floorRefusal(state, this.#options.office),
       offices: Object.values(state.offices).map((office) => {
         const link = links.get(office.id);
         return {
@@ -501,7 +500,7 @@ export class CompanyService {
         name: office.name,
         addresses: this.#meshAddresses ?? [],
         boardKey: office.boardKeys.publicKey,
-        protocol: MESH_PROTOCOL,
+        protocol: office.protocol,
       });
       let answered: { url: string; answer: unknown };
       try {
@@ -689,7 +688,7 @@ export class CompanyService {
     const { addresses, boardKey } = draft.payload as { addresses: string[]; boardKey: string };
     if (
       recorded?.status !== 'enrolled' ||
-      (recorded.protocol === MESH_PROTOCOL &&
+      (recorded.protocol === this.#options.office.protocol &&
         recorded.boardKey === boardKey &&
         recorded.addresses.length === addresses.length &&
         recorded.addresses.every((address, i) => address === addresses[i]))
@@ -713,7 +712,7 @@ export class CompanyService {
       payload: {
         office: self,
         addresses: [...(this.#meshAddresses ?? recorded)],
-        protocol: MESH_PROTOCOL,
+        protocol: this.#options.office.protocol,
         boardKey: this.#options.office.boardKeys.publicKey,
       },
     };
@@ -786,7 +785,7 @@ export class CompanyService {
             type: EVENT_TYPES.protocolRaised,
             actor: 'board',
             subject: founded.company,
-            payload: { floor: MESH_PROTOCOL },
+            payload: { floor: this.#options.office.protocol },
             causationId: founded.genesis.id,
           },
           ...orgSeedDrafts(instance.value.company, {
@@ -1793,7 +1792,7 @@ export class CompanyService {
       provider,
       clock,
       automatic: agents !== false,
-      halted: (model) => floorRefusal(model),
+      halted: (model) => floorRefusal(model, office),
       onWake: (agent, result) => {
         if (result.status === 'skipped') {
           logger.info('Wake skipped', { slug, agent: handle(agent), reason: result.reason });
@@ -1969,7 +1968,7 @@ export class CompanyService {
       hosted: null as HostedCompany | null,
       authorize: (drafts: readonly EventDraft[]) => {
         if (!gate.hosted) return;
-        const below = floorRefusal(gate.hosted.runner.state);
+        const below = floorRefusal(gate.hosted.runner.state, this.#options.office);
         if (below && drafts.some((draft) => draft.type !== EVENT_TYPES.officeAdvertised)) {
           throw new ApiError('forbidden', below);
         }
@@ -1990,7 +1989,7 @@ export class CompanyService {
  */
 export function boardRefusal(state: CompanyModel, office: Office, slug: string): string | null {
   if (!state.company) return null;
-  const below = floorRefusal(state);
+  const below = floorRefusal(state, office);
   if (below) return below;
   const { boardSince, foundingOffice } = state.company;
   if (!boardSince) {
@@ -2008,9 +2007,9 @@ export function boardRefusal(state: CompanyModel, office: Office, slug: string):
  * Why this office only reads a company, its protocol floor being above the protocol it speaks
  * (ADR-0030); null when it may write.
  */
-export function floorRefusal(state: CompanyModel): string | null {
+export function floorRefusal(state: CompanyModel, office: Office): string | null {
   const floor = state.company?.floor ?? null;
-  return floor !== null && floor > MESH_PROTOCOL ? needsProtocol(floor) : null;
+  return floor !== null && floor > office.protocol ? needsProtocol(floor) : null;
 }
 
 function needsProtocol(floor: number): string {
