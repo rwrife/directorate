@@ -2,13 +2,14 @@
   "name": "@directorate/providers",
   "version": "0.0.0",
   "private": true,
-  "description": "LLM provider adapters, starting with the deterministic mock provider.",
+  "description": "LLM provider adapters: the deterministic mock, the offline demo and OpenAI-compatible servers.",
   "type": "module",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
-    }
+    },
+    "./testing": "./src/testing/index.ts"
   },
   "files": [
     "dist"

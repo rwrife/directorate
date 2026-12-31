@@ -2,8 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { type Clock, type ModelProvider, ModelRouter, systemClock } from '@directorate/core';
-import { createDemoProvider } from '@directorate/providers';
+import { type Clock, type ModelProvider, systemClock } from '@directorate/core';
 import { type DaemonInfo, DEFAULT_DAEMON_PORT, daemonInfoSchema } from '@directorate/shared';
 import { CompanyService } from './companies.js';
 import { GitVersioning } from './git.js';
@@ -11,6 +10,7 @@ import { createApiHandler } from './http.js';
 import { createLogger, type Logger } from './logger.js';
 import { loadOrCreateOffice, type Office } from './office.js';
 import { type HomePaths, homePaths, resolveHome } from './paths.js';
+import { createModelRouter, loadInstallConfig } from './providers.js';
 import { EventStream } from './stream.js';
 import { DEFAULT_TEMPLATES_DIR, TemplateLibrary } from './templates.js';
 import { VERSION } from './version.js';
@@ -32,7 +32,10 @@ export interface DaemonOptions {
   git?: boolean;
   /** Wake agents for messages and mentions (ADR-0023). Defaults to true; the Board can always wake them. */
   agents?: boolean;
-  /** Serves the models agents use. Defaults to the offline demo model. */
+  /**
+   * Serves the models agents use. Defaults to the offline demo model plus the providers in
+   * `<home>/config.yaml`.
+   */
   provider?: ModelProvider;
   clock?: Clock;
   logger?: Logger;
@@ -73,6 +76,12 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
   const running = await readDaemonInfo(paths.daemonInfo);
   if (running && isAlive(running.pid)) throw new DaemonAlreadyRunningError(running);
 
+  let provider = options.provider;
+  if (!provider) {
+    const router = createModelRouter(await loadInstallConfig(paths.config), { logger });
+    logger.info('Model providers', { providers: router.providers });
+    provider = router;
+  }
   const office = await loadOrCreateOffice(paths, {
     ...(options.officeName ? { name: options.officeName } : {}),
     clock,
@@ -98,7 +107,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     templates,
     logger,
     git,
-    provider: options.provider ?? new ModelRouter([createDemoProvider()]),
+    provider,
     agents: options.agents,
   });
   await companies.openAll();

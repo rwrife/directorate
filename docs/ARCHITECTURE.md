@@ -123,7 +123,7 @@ Each company is a directory. Human-readable artifacts are git-versioned; runtime
 
 ```text
 ~/.directorate/
-  config.yaml                 install-level: providers, defaults, daemon settings
+  config.yaml                 install-level: model providers (ADR-0024), later defaults and daemon settings
   companies/
     acme/                     ← company repo (git)
       company.yaml            name, template, autonomy dial, budgets, model defaults

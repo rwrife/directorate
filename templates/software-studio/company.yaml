@@ -4,8 +4,9 @@ schema: 1
 # hires, standards changes, spending above budget and anything irreversible.
 autonomy: balanced
 
-# Models are <provider>/<model>. The mock provider runs everything offline with scripted replies;
-# point these at a real provider when one is configured.
+# Models are <provider>/<model>. The built-in mock provider runs offline: mock/scripted is a demo
+# that answers with a short scripted note. To use a real model, add a provider to config.yaml in
+# your Directorate home and name it here, for example ollama/llama3.1 or openai/gpt-4o-mini.
 models:
   default: mock/scripted
   directors: mock/scripted

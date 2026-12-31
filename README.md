@@ -5,7 +5,7 @@
 ![Status: early development](https://img.shields.io/badge/status-early%20development-orange)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 
-**Status: early development.** Phase 1, the walking skeleton, is done: a local daemon and CLI that create a company from the starter template and record its history in a signed, per-office ledger. Phase 2 is under way: **agents now wake and answer direct messages and mentions**, though until real model providers arrive they answer with a scripted offline demo model. Most of this README describes what Directorate *will* be; [Try it](#try-it) shows what works today, and the [roadmap](docs/ROADMAP.md) shows what comes next.
+**Status: early development.** Phase 1, the walking skeleton, is done: a local daemon and CLI that create a company from the starter template and record its history in a signed, per-office ledger. Phase 2 is under way: **agents now wake and answer direct messages and mentions**, using the offline demo model or any OpenAI-compatible server you configure, local ones included. Most of this README describes what Directorate *will* be; [Try it](#try-it) shows what works today, and the [roadmap](docs/ROADMAP.md) shows what comes next.
 
 ## What is Directorate?
 
@@ -92,7 +92,7 @@ A company on a single machine is simply a mesh of one. See [MESH](docs/MESH.md) 
 
 ## Try it
 
-What works today: run the daemon, create a company from the `software-studio` template (its files are versioned with git and its org is recorded in the ledger), inspect its departments and agents, post messages as the Board and read channels and agent inboxes, change its autonomy level, and watch its event log. Agents wake by themselves when they get a direct message or are mentioned, and the Board can wake one with `agent wake`; start the daemon with `--no-agents` to leave them asleep until you do. Until real model providers land (next), every agent uses the offline demo model `mock/scripted`, which answers with a short scripted note. You need **Node.js 24 or later** and **pnpm** (`npm install -g pnpm`).
+What works today: run the daemon, create a company from the `software-studio` template (its files are versioned with git and its org is recorded in the ledger), inspect its departments and agents, post messages as the Board and read channels and agent inboxes, change its autonomy level, and watch its event log. Agents wake by themselves when they get a direct message or are mentioned, and the Board can wake one with `agent wake`; start the daemon with `--no-agents` to leave them asleep until you do. Out of the box every agent uses the offline demo model `mock/scripted`, which answers with a short scripted note; [use a real model](#use-a-real-model) to put them to work. You need **Node.js 24 or later** and **pnpm** (`npm install -g pnpm`).
 
 ```text
 git clone https://github.com/rwrife/directorate.git
@@ -118,6 +118,24 @@ node apps/cli/dist/main.js daemon stop
 State lives in `~/.directorate` (or `$DIRECTORATE_HOME`); add `--home <dir>` to any command to use a throwaway folder instead. Each company is a folder of plain files under `companies/<slug>/`, with its ledger in `.directorate/state.db`. Run `node apps/cli/dist/main.js --help` for every command, and add `--json` for machine-readable output. To post to a channel, quote it (`"#engineering"`): an unquoted `#` starts a comment in bash, and `@` splats variables in PowerShell, which is why the examples use bare handles.
 
 The daemon listens only on `127.0.0.1` (port 7357 by default) and requires a bearer token, which it writes to `daemon.json` in the home folder for the CLI to find.
+
+### Use a real model
+
+Agents can use any server with the OpenAI chat completions API: OpenAI itself, or a local one such as Ollama, LM Studio, llama.cpp or vLLM. List your providers in `config.yaml` in the Directorate home (`~/.directorate/config.yaml` by default). API keys never go in the file: name the environment variable that holds the key, and set it wherever the daemon starts.
+
+```yaml
+schema: 1
+providers:
+  ollama:
+    kind: openai-compatible
+    base_url: http://127.0.0.1:11434/v1
+  openai:
+    kind: openai-compatible
+    base_url: https://api.openai.com/v1
+    api_key_env: OPENAI_API_KEY
+```
+
+Then point the company at a model as `<provider>/<model>`: edit `models` in `companies/<slug>/company.yaml` (for example `default: ollama/llama3.1`), or set `model:` in an agent's file, and restart the daemon. The daemon logs the providers it loaded. An agent whose model cannot be reached ends its wake as `failed`, with the reason in the daemon log and in the output of `agent wake`. Only the `message.send` tool works so far, so agents can talk but not yet act.
 
 ## What it might look like
 
