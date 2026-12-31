@@ -504,6 +504,8 @@ Delivery order: **CLI, TUI, web UI, Electron desktop, chat gateways** (TUI's exa
 
 A single-office local company is a mesh of one, so the roaming design is not a separate mode to migrate to.
 
+Locally, Directorate installs as one npm package, `directorate` ([ADR-0028](adr/0028-v0-1-release-real-providers-scenario-and-packaging.md)): a Rolldown bundle of the CLI and `directoratd` with every workspace package inlined, the templates beside it, and `better-sqlite3`, `ws`, `yaml` and `zod` as its only dependencies. The daemon looks for templates in `DIRECTORATE_TEMPLATES`, then in `templates/` beside its bundle, then in the repository's, and the CLI starts the `directoratd.js` beside it. Each release attaches the packed tarball to a GitHub Release.
+
 Choosing raw `better-sqlite3` instead of an ORM means the storage ports must be designed carefully now; a Postgres adapter is a reimplementation of the ports, not a config switch. Keep ports coarse-grained and query-shaped to make that feasible.
 
 **Portability rules to keep server mode possible:** no filesystem or clock access in `core`, opaque IDs (ULID/UUIDv7), async-first interfaces, no assumption of in-process shared memory between the API and the scheduler.

@@ -114,7 +114,7 @@ Design: [ADR-0028](adr/0028-v0-1-release-real-providers-scenario-and-packaging.m
 3. First-run commands: `provider add|list|remove|test` with config reload, and `company model`. ✅ (#107)
 4. The scenario: `apps/scenario`, its report and reuse measures, and its CI run on the demo model. ✅ (#108)
 5. The real-provider run: `scenario.yml` on GitHub Models, and the fixes it shows are needed.
-6. Packaging and release: the bundled `directorate` package, the template lookup and the release workflow.
+6. Packaging and release: the bundled `directorate` package, the template lookup and the release workflow. ✅ (#110)
 7. v0.1.0: `CHANGELOG.md`, README install and quickstart, the version bump and the tag.
 
 **Definition of done for v0.1:**

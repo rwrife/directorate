@@ -53,10 +53,10 @@ The v0.1 scenario is code, not a test: `apps/scenario`, a private workspace pack
 
 ### Packaging and release
 
-- **One package.** The CLI is published as one package, `directorate`. esbuild bundles the CLI, the daemon and every workspace package into its `dist`. Its public dependencies (`better-sqlite3`, `ws`, `yaml`, `zod` and the like) stay as dependencies, so the native module installs as usual. The templates are copied into the package.
+- **One package.** The CLI is published as one package, `directorate`. Rolldown, already in the toolchain through Vitest, bundles the CLI, the daemon and every workspace package into its `dist`. Its public dependencies (`better-sqlite3`, `ws`, `yaml`, `zod` and the like) stay as dependencies, so the native module installs as usual. The templates are copied into the package.
 - **Finding templates.** The daemon looks in `DIRECTORATE_TEMPLATES`, then in `templates/` beside the bundle, then in the repository's.
 - **The release workflow.** Pushing a `v*` tag runs the checks and the scenario on the demo model, packs the package, smoke-tests the tarball, and attaches it to a GitHub Release. The smoke test installs the tarball into a clean prefix, starts the daemon, creates a company and stops. The release notes come from that version's section of `CHANGELOG.md`.
-- **Installing.** You install with `npm install -g <tarball URL>`. Publishing to the npm registry waits until the maintainers own the name and set up a token.
+- **Installing.** You install with `npm install -g --ignore-scripts <tarball URL>`. `better-sqlite3` ships prebuilt binaries for Linux, macOS and Windows on x64 and arm64, but its published manifest still runs a native build on install, which needs a C++ toolchain; the flag skips it. Publishing to the npm registry waits until the maintainers own the name and set up a token.
 - **Versions.** Every package moves to `0.1.0` together. `CHANGELOG.md` follows Keep a Changelog.
 
 ### Phase 6 plan
@@ -81,7 +81,7 @@ The v0.1 scenario is code, not a test: `apps/scenario`, a private workspace pack
 - The definition of done becomes checkable: anyone can run the scenario on their own provider, and CI shows it on the demo model at every change.
 - A real model will find weaknesses the demo model cannot, in prompts, context and tool descriptions. Step 5 is open-ended on purpose, and v0.1 ships once the scenario passes on one real provider, not on every model.
 - Retries and pacing slow a wake down rather than failing it, so a busy provider shows up as longer wakes and fewer escalations. The wake deadline still bounds every wake.
-- Bundling adds esbuild as a build-time dependency. The workspace packages stay unbundled for development and tests, and only the release package is bundled.
+- Bundling makes Rolldown a direct build-time dependency; it was already installed through Vitest, so the lockfile gains no packages. The workspace packages stay unbundled for development and tests, and only the release package is bundled.
 - GitHub Models' free tier limits how often the real-provider run can go: a few runs a day on a small model. That is enough for releases, not for every change.
 
 ## Related
