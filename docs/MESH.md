@@ -446,7 +446,7 @@ Offices prefer a direct connection and fall back to the git remote.
 ### Git remote as a relay
 
 - Each office pushes **encrypted bundle files** under its own path or ref (for example `refs/directorate/offices/<office-id>`), so offices never write to the same ref and **never conflict**.
-- Bundles are **end-to-end encrypted** under the company key epoch and signed, so the remote and anyone with access to it see **only ciphertext**.
+- Bundles are **end-to-end encrypted** and signed, so the remote and anyone with access to it see **only ciphertext**. They are sealed to the box keys of the offices they are for rather than the company key, so revoking an office needs no key rotation ([ADR-0034](adr/0034-roaming-part-6-the-git-relay.md)).
 - Offices pull everyone else's refs and ingest bundles through the normal validation path.
 - Bundle layout, compaction and size limits are [open questions](#17-open-questions).
 

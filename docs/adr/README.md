@@ -38,7 +38,7 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by ADR-N
 | [0019](0019-offline-authority-failover-and-budget-allowances.md) | Offline authority, failover and budget allowances | Accepted (refined by 0033) |
 | [0020](0020-conflict-resolution-ladder.md) | Conflict resolution ladder | Accepted (amended by 0026, 0029) |
 | [0021](0021-office-trust-enrollment-keys-and-revocation.md) | Office trust: enrollment, keys and revocation | Accepted (amended by 0029, 0030) |
-| [0022](0022-sync-transports-workspaces-and-version-skew.md) | Sync, transports, workspaces and version skew | Accepted (amended by 0030) |
+| [0022](0022-sync-transports-workspaces-and-version-skew.md) | Sync, transports, workspaces and version skew | Accepted (amended by 0030, refined by 0034) |
 | [0023](0023-native-agent-loop-org-records-and-messaging.md) | Native agent loop, org records and messaging | Accepted |
 | [0024](0024-openai-compatible-provider-and-install-config.md) | OpenAI-compatible provider and install configuration | Accepted |
 | [0025](0025-work-engine-goals-tasks-review-gates-and-stalls.md) | Work engine: goals, tasks, review gates and stalls | Accepted |
@@ -50,3 +50,4 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by ADR-N
 | [0031](0031-roaming-part-3-the-overseer-presence-and-placement.md) | Roaming, part 3: the Overseer, presence and placement | Accepted |
 | [0032](0032-roaming-part-4-conflicts-and-the-resolution-ladder.md) | Roaming, part 4: conflicts and the resolution ladder | Accepted |
 | [0033](0033-roaming-part-5-spending-while-apart.md) | Roaming, part 5: spending while apart | Accepted |
+| [0034](0034-roaming-part-6-the-git-relay.md) | Roaming, part 6: the git relay | Accepted |

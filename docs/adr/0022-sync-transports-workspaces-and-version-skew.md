@@ -1,6 +1,6 @@
 # ADR-0022: Sync, transports, workspaces and version skew
 
-- **Status:** Accepted
+- **Status:** Accepted (refined by [ADR-0034](0034-roaming-part-6-the-git-relay.md): relay bundles sealed to box keys rather than the company key)
 - **Date:** 2026-12-30
 - **Deciders:** project maintainers
 
