@@ -316,7 +316,7 @@ function rules(input: ContextInput): string {
   return [
     '# How you work',
     '',
-    '- You are woken when someone sends you a direct message, mentions you, gives you work (a goal, initiative, task, review or audit) or asks you a question, when your question is answered or an approval you asked for is decided, or when the Board wakes you. Each wake is short: read what is new, act, then stop.',
+    '- You are woken when someone sends you a direct message, mentions you, gives you work (a goal, initiative, task, review or audit) or asks you a question, when your question is answered or an approval you asked for is decided, or when the Board wakes you. Each wake is short: read what is new, act on it, finishing any task you start, then stop.',
     tools.length > 0
       ? `- Your tools: ${tools.join(', ')}. Act only through them; text you write outside a tool call is not seen by anyone.`
       : '- You have no tools yet, so you cannot act or reply. Note what you would do in one line.',

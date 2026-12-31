@@ -78,17 +78,18 @@ const stripped = (prefix: string) =>
   z
     .string()
     .trim()
-    .transform((s) => (s.startsWith(prefix) ? s.slice(1) : s))
+    .transform((s) => (s.startsWith(prefix) ? s.slice(1) : s).toLowerCase())
     .pipe(handle);
 
 /**
  * A hire, as `org.propose_hire` and the Board ask for it (ADR-0027): an individual contributor in
  * a department, either `like` a colleague whose role, tools, skills, model and persona it copies,
- * or with its own `role`, `tools` and `persona`. Unknown keys are ignored: models add them.
+ * or with its own `role`, `tools` and `persona`. Without a handle, one is made from `like`, `role`
+ * or the name. Unknown keys are ignored: models add them.
  */
 export const hireRequestSchema = z
   .object({
-    handle: stripped('@'),
+    handle: stripped('@').optional(),
     name: displayName,
     department: stripped('#'),
     reason: z.string().trim().min(1).max(HIRE_REASON_MAX),
@@ -102,19 +103,28 @@ export const hireRequestSchema = z
     persona: z.string().trim().min(1).max(HIRE_PERSONA_MAX).optional(),
     model: modelRef.optional(),
   })
-  .refine((r) => r.like === undefined || (r.role === undefined && r.tools === undefined), {
-    message: 'Give like to copy a colleague, or role and tools for a new role, not both',
-    path: ['like'],
-  })
-  .refine(
-    (r) =>
-      r.like !== undefined ||
-      (r.role !== undefined && r.tools !== undefined && r.persona !== undefined),
-    {
-      message: 'Give like (a colleague to copy), or role, tools and persona for a new role',
-      path: ['role'],
-    },
-  );
+  .superRefine((r, ctx) => {
+    if (r.like !== undefined) {
+      if (r.role !== undefined || r.tools !== undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['like'],
+          message: 'Give like to copy a colleague, or role and tools for a new role, not both',
+        });
+      }
+      return;
+    }
+    const missing = (['role', 'tools', 'persona'] as const).filter((key) => r[key] === undefined);
+    if (missing.length === 0) return;
+    ctx.addIssue({
+      code: 'custom',
+      path: [missing[0] as string],
+      message:
+        missing.length === 3
+          ? 'Give like (the @handle of a colleague whose role to copy), or role, tools and persona for a new role'
+          : `For a new role, give ${missing.join(' and ')} too; or give only like (the @handle of a colleague to copy)`,
+    });
+  });
 export type HireRequest = z.infer<typeof hireRequestSchema>;
 export type HireRequestInput = z.input<typeof hireRequestSchema>;
 

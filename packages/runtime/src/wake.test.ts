@@ -217,7 +217,12 @@ describe('a wake', () => {
     expect(tools.map((e) => [e.type, e.payload])).toEqual([
       [
         EVENT_TYPES.toolCalled,
-        { wake: result.wake, tool: 'message.send', ok: false, error: 'There is no agent @ghost' },
+        {
+          wake: result.wake,
+          tool: 'message.send',
+          ok: false,
+          error: 'There is no agent @ghost. The agents are @ceo, @dev, @eng-head.',
+        },
       ],
       [
         EVENT_TYPES.toolDenied,
@@ -235,7 +240,7 @@ describe('a wake', () => {
       .filter((m) => m.role === 'tool')
       .map((m) => m.content);
     expect(results).toEqual([
-      'Error: There is no agent @ghost',
+      'Error: There is no agent @ghost. The agents are @ceo, @dev, @eng-head.',
       'Error: shell.run is not one of your tools.',
       expect.stringContaining('Error: Invalid arguments'),
     ]);

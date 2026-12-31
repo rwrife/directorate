@@ -159,7 +159,7 @@ describe('context assembly', () => {
     expect(user.content).toContain('Definition of done:\n- Returns 201\n</work>');
     // Dev lacks task.update here, so it is told to ask its manager.
     expect(user.content).toContain(
-      'What to do: Start it with task.update, do the work, then submit it for review with review.request. You do not have task.update, so tell @eng-head what is needed.',
+      'What to do: Do it now, in this wake: start it with task.update, do the work, then submit what you produced for review with review.request. Nothing wakes you for it again until someone answers. You do not have task.update, so tell @eng-head what is needed.',
     );
     expect(user.content).toContain(
       `# Your open work\n\nTasks assigned to you:\n- ${task} "Build the sign-up API" (ready)`,

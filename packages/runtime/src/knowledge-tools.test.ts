@@ -287,6 +287,16 @@ describe('knowledge tools', () => {
       },
       { name: 'wiki.write', arguments: { title: 'Missing kind' } },
       { name: 'wiki.write', arguments: { title: 'X', kind: 'faq', body: 'x', sources: [task] } },
+      // A path that names no page yet is a new page, unless a base says it was read.
+      {
+        name: 'wiki.write',
+        arguments: { page: 'wiki/deploys.md', title: 'Deploys', kind: 'faq', body: 'Ask QA.' },
+      },
+      { name: 'wiki.write', arguments: { page: 'wiki/none.md', base: 'abcdef12', body: 'x' } },
+      {
+        name: 'wiki.write',
+        arguments: { page: 'pag_nothing', title: 'T', kind: 'faq', body: 'x' },
+      },
     ]);
     expect(replies[0]).toMatchObject({
       ok: true,
@@ -296,6 +306,9 @@ describe('knowledge tools', () => {
     });
     expect(replies[1]).toBe('Error: A new page needs kind, body');
     expect(replies[2]).toBe(`Error: There is no ${task}`);
+    expect(replies[3]).toMatchObject({ ok: true, path: 'wiki/faq/deploys.md', version: 1 });
+    expect(replies[4]).toBe('Error: There is no page "wiki/none.md"');
+    expect(replies[5]).toBe('Error: There is no page "pag_nothing"');
     const page = (await test.model()).knowledge.pages[replies[0].page];
     expect(page).toMatchObject({
       title: 'Release schedule',

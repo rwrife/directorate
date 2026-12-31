@@ -21,7 +21,7 @@ export const ORG_PROPOSE_HIRE: ToolSpec = {
       handle: {
         type: 'string',
         description:
-          'The new agent\'s handle, e.g. "dev-2": lowercase letters, digits and single hyphens.',
+          'Optional: the new agent\'s handle, e.g. "dev-2": lowercase letters, digits and single hyphens. Left out, one is made from like, role or name.',
         maxLength: 64,
       },
       name: { type: 'string', description: 'Their display name.', maxLength: 120 },
@@ -64,7 +64,7 @@ export const ORG_PROPOSE_HIRE: ToolSpec = {
         description: 'What they know, added to the skills copied with like.',
       },
     },
-    required: ['handle', 'name', 'department', 'reason'],
+    required: ['name', 'department', 'reason'],
     additionalProperties: false,
   },
 };
@@ -105,7 +105,8 @@ export const orgProposeHire: Tool = {
     const args = parsePayload(hireRequestSchema, raw);
     if (!args.ok) return 'Hire an individual contributor';
     const { handle, name, department, like, role } = args.value;
-    return `Hire @${handle} (${name}) into #${department}, ${like ? `like @${like}` : `as ${role}`}`;
+    const who = handle ? `@${handle} (${name})` : name;
+    return `Hire ${who} into #${department}, ${like ? `like @${like}` : `as ${role}`}`;
   },
 };
 

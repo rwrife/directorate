@@ -89,7 +89,7 @@ describe('posting', () => {
       '@dev is not part of this conversation',
     );
     expect(attempt({ author: ids.head, to: '#company', body: 'Ask @nobody' })).toBe(
-      'Unknown mention: @nobody',
+      'Unknown mention: @nobody. The agents are @ceo, @dev, @eng-head.',
     );
     expect(attempt({ author: ids.dev, to: '#company', body: '   ' })).toContain('body');
     expect(attempt({ author: 'board', to: '@dev', body: 'Hi', replyTo: 'f'.repeat(64) })).toBe(
@@ -165,10 +165,28 @@ describe('recipients', () => {
     expect(resolveRecipient(org, ids.dev, '@dev')).toMatchObject({ ok: false });
     expect(resolveRecipient(org, 'board', '@ghost')).toMatchObject({
       ok: false,
-      reason: 'There is no agent @ghost',
+      reason: 'There is no agent @ghost. The agents are @ceo, @dev, @eng-head.',
     });
     expect(resolveRecipient(org, 'board', '#sales')).toMatchObject({ ok: false });
     expect(resolveRecipient(org, 'board', 'random')).toMatchObject({ ok: false });
+    // Models write names loosely: the Board by any common name, and any case.
+    for (const board of ['@board', 'Board', 'the board', '@Board']) {
+      expect(resolveRecipient(org, ids.dev, board)).toEqual({
+        ok: true,
+        channel: dmChannel('board', ids.dev),
+      });
+    }
+    expect(resolveRecipient(org, ids.dev, '@CEO')).toEqual({
+      ok: true,
+      channel: dmChannel(ids.ceo, ids.dev),
+    });
+    expect(resolveRecipient(org, ids.dev, '#Eng')).toEqual({ ok: true, channel: 'dept:eng' });
+    expect(resolveRecipient(org, ids.dev, '#engineering')).toMatchObject({
+      reason: 'There is no department "engineering". Did you mean #eng?',
+    });
+    expect(resolveRecipient(org, ids.dev, '@head')).toMatchObject({
+      reason: 'There is no agent @head. Did you mean @eng-head?',
+    });
   });
 });
 

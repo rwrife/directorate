@@ -86,13 +86,14 @@ export const WIKI_READ: ToolSpec = {
 export const WIKI_WRITE: ToolSpec = {
   name: 'wiki.write',
   description:
-    'Write a wiki page, or a new revision of one. The curator publishes it; anyone else proposes it, and the curator reviews the proposal. To revise a page, give it with the revision you read as base (wiki.read shows it); fields you leave out keep their values.',
+    'Write a wiki page, or a new revision of one. The curator publishes it; anyone else proposes it, and the curator reviews the proposal. For a new page, give title, kind and body. To revise a page, give it with the revision you read as base (wiki.read shows it); fields you leave out keep their values.',
   parameters: {
     type: 'object',
     properties: {
       page: {
         type: 'string',
-        description: 'To revise a page: its ref or path. Leave it out for a new page.',
+        description:
+          'To revise a page: its ref or path. Leave it out for a new page; a new page gets its path from its kind and title.',
       },
       base: {
         type: 'string',
@@ -281,9 +282,12 @@ export const wikiWrite: Tool = {
 
     let page: PageRecord | null = null;
     let base: string | null = null;
-    if (a.page) {
-      const found = resolvePageRef(knowledge, a.page);
-      if (!found.ok) return { error: found.reason };
+    // A path that names no page yet, given without a base, is written as a new page.
+    const found = a.page ? resolvePageRef(knowledge, a.page) : null;
+    if (found && !found.ok && (a.base || found.ambiguous || !/^wiki\//i.test(a.page ?? ''))) {
+      return { error: found.reason };
+    }
+    if (found?.ok) {
       page = found.page;
       if (!canSee(org, actor, aclAudience(org, page.acl))) {
         return { error: `${a.page} is ${RESTRICTED} you may not read` };
@@ -301,7 +305,7 @@ export const wikiWrite: Tool = {
       base = revision.entry;
       if (a.kind && a.kind !== page.kind) return { error: "A page's kind cannot change" };
     } else {
-      if (a.base) return { error: 'A base is for revising a page; name the page too' };
+      if (a.base && !a.page) return { error: 'A base is for revising a page; name the page too' };
       const missing = (['title', 'kind', 'body'] as const).filter((key) => !a[key]);
       if (missing.length > 0) return { error: `A new page needs ${missing.join(', ')}` };
     }

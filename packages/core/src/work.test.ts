@@ -642,6 +642,12 @@ describe('tool helpers', () => {
     expect(gates(['code', 'docs'])).toEqual({ ok: true, gates: ['qa'] });
     expect(gates(['docs'], ['qa', 'eng'])).toEqual({ ok: true, gates: ['eng', 'qa'] });
     expect(gates([])).toEqual({ ok: true, gates: [] });
-    expect(gates([], ['ops'])).toEqual({ ok: false, reason: 'There is no department "ops"' });
+    expect(gates([], ['ops'])).toEqual({
+      ok: false,
+      reason: 'There is no department "ops". The departments are #eng, #qa.',
+    });
+    expect(gates([], ['qa-team'])).toMatchObject({
+      reason: 'There is no department "qa-team". Did you mean #qa?',
+    });
   });
 });
