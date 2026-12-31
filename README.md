@@ -92,7 +92,7 @@ A company on a single machine is simply a mesh of one. See [MESH](docs/MESH.md) 
 
 ## Try it
 
-What works today: run the daemon, create a company from the `software-studio` template (its files are versioned with git and its org is recorded in the ledger), inspect its departments and agents, post messages as the Board and read channels and agent inboxes, change its autonomy level, and watch its event log. Agents wake by themselves when they get a direct message, are mentioned or have work waiting (a goal you set wakes the CEO), and the Board can wake one with `agent wake`; start the daemon with `--no-agents` to leave them asleep until you do. Out of the box every agent uses the offline demo model `mock/scripted`, which answers with a short scripted note; [use a real model](#use-a-real-model) to put them to work. You need **Node.js 24 or later** and **pnpm** (`npm install -g pnpm`).
+What works today: run the daemon, create a company from the `software-studio` template (its files are versioned with git and its org is recorded in the ledger), inspect its departments and agents, post messages as the Board and read channels and agent inboxes, set goals and follow them as initiatives and tasks, change its autonomy level, and watch its event log. Agents wake by themselves when they get a direct message, are mentioned or have work waiting (a goal you set wakes the CEO), and the Board can wake one with `agent wake`; start the daemon with `--no-agents` to leave them asleep until you do. With a real model, the CEO plans a goal into initiatives for department heads, who break them into tasks for their teams, who start them; reviews and audits come next. Out of the box every agent uses the offline demo model `mock/scripted`, which answers messages with a short scripted note and leaves work alone; [use a real model](#use-a-real-model) to put them to work. You need **Node.js 24 or later** and **pnpm** (`npm install -g pnpm`).
 
 ```text
 git clone https://github.com/rwrife/directorate.git
@@ -110,6 +110,9 @@ node apps/cli/dist/main.js messages acme-studio ceo         # the CEO's reply ar
 node apps/cli/dist/main.js message post acme-studio "#company" "Welcome aboard, everyone."
 node apps/cli/dist/main.js agent inbox acme-studio cfo
 node apps/cli/dist/main.js agent wake acme-studio cfo
+node apps/cli/dist/main.js goal set acme-studio "Ship the beta" --outcome "Customers can sign up." --dod "Sign-up works"
+node apps/cli/dist/main.js goal list acme-studio
+node apps/cli/dist/main.js task list acme-studio
 node apps/cli/dist/main.js company autonomy acme-studio supervised
 node apps/cli/dist/main.js events acme-studio --follow     # Ctrl+C to stop
 node apps/cli/dist/main.js daemon stop

@@ -8,6 +8,7 @@ import {
   isOpenTask,
   missedHeartbeats,
   requiredGates,
+  resolveWorkRef,
   reviewerOf,
   type TaskRecord,
   workDenial,
@@ -37,9 +38,6 @@ import { findAgent, type HostedCompany } from './companies.js';
 import { ApiError } from './errors.js';
 
 /** Goals, initiatives and tasks as the Board sees and directs them (ADR-0025). */
-
-/** A unique id prefix must be at least this long, counting the type prefix. */
-const MIN_PREFIX = 8;
 
 /** Open goals first, each group in the order the log recorded them. */
 export function listGoals(company: HostedCompany): GoalSummary[] {
@@ -249,22 +247,15 @@ function findItem(
   ref: string,
 ): GoalRecord | InitiativeRecord | TaskRecord {
   const { work } = company.runner.state;
+  const found = resolveWorkRef(work, kind, ref);
+  if (!found.ok) {
+    throw found.ambiguous
+      ? new ApiError('bad_request', found.reason)
+      : new ApiError('not_found', `No ${kind} "${ref}" in ${company.slug}`);
+  }
   const records: Readonly<Record<string, GoalRecord | InitiativeRecord | TaskRecord>> =
     kind === 'goal' ? work.goals : kind === 'initiative' ? work.initiatives : work.tasks;
-  const exact = records[ref];
-  if (exact) return exact;
-  const matches =
-    ref.length >= MIN_PREFIX ? Object.keys(records).filter((id) => id.startsWith(ref)) : [];
-  const [only] = matches;
-  if (matches.length === 1 && only)
-    return records[only] as GoalRecord | InitiativeRecord | TaskRecord;
-  if (matches.length > 1) {
-    throw new ApiError(
-      'bad_request',
-      `"${ref}" matches ${matches.length} ${kind}s; use more of the id`,
-    );
-  }
-  throw new ApiError('not_found', `No ${kind} "${ref}" in ${company.slug}`);
+  return records[found.id] as GoalRecord | InitiativeRecord | TaskRecord;
 }
 
 function goalSummary(company: HostedCompany, goal: GoalRecord): GoalSummary {

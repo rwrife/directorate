@@ -202,3 +202,72 @@ export const taskEscalatedPayloadSchema = z.strictObject({
   reason: z.enum(ESCALATION_REASONS),
 });
 export type TaskEscalatedPayload = z.infer<typeof taskEscalatedPayloadSchema>;
+
+/** Initiatives one `goal.plan` call may create. */
+export const PLAN_INITIATIVES_MAX = 10;
+
+/** A goal, initiative or task named in a tool call: its id, or a unique prefix of it. */
+const itemRef = z
+  .string()
+  .trim()
+  .min(8, 'Give the id, or at least 8 characters of it')
+  .max(30, 'Expected an id');
+/** An agent named in a tool call: "@handle" or "handle". */
+const agentRef = z
+  .string()
+  .trim()
+  .min(1)
+  .max(65)
+  .transform((ref) => ref.replace(/^@/, '').toLowerCase());
+
+/** Arguments of the `goal.plan` tool. Unknown keys are ignored: models add them. */
+export const goalPlanArgumentsSchema = z.object({
+  goal: itemRef,
+  initiatives: z
+    .array(
+      z.object({
+        title,
+        scope: text(4000),
+        dod: definitionOfDoneSchema,
+        /** A department head. */
+        owner: agentRef,
+      }),
+    )
+    .min(1)
+    .max(PLAN_INITIATIVES_MAX),
+});
+export type GoalPlanArguments = z.infer<typeof goalPlanArgumentsSchema>;
+
+/** Arguments of the `task.assign` tool. */
+export const taskAssignArgumentsSchema = z.object({
+  initiative: itemRef,
+  title,
+  description: text(8000),
+  dod: definitionOfDoneSchema,
+  assignee: agentRef,
+  kinds: z.array(z.string().trim().toLowerCase()).max(WORK_KINDS_MAX).nullish(),
+  /** Departments that must review it on top of those whose gates its kinds match. */
+  gates: z
+    .array(
+      z
+        .string()
+        .trim()
+        .toLowerCase()
+        .transform((gate) => gate.replace(/^#/, '')),
+    )
+    .max(WORK_KINDS_MAX)
+    .nullish(),
+  /** A date or date and time, such as 2026-05-01. */
+  due: z.string().trim().max(40).nullish(),
+});
+export type TaskAssignArguments = z.infer<typeof taskAssignArgumentsSchema>;
+
+/** Arguments of the `task.update` tool. */
+export const taskUpdateArgumentsSchema = z
+  .object({
+    task: itemRef,
+    status: z.enum(['in_progress', 'blocked']).nullish(),
+    note: z.string().trim().max(4000).nullish(),
+  })
+  .refine((args) => Boolean(args.status || args.note), 'Give a status, a note or both');
+export type TaskUpdateArguments = z.infer<typeof taskUpdateArgumentsSchema>;
