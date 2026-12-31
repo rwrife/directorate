@@ -1480,20 +1480,21 @@ describe('offices with a git relay', () => {
     expect(everything.stdout).not.toContain('4471');
     expect(everything.stdout).not.toContain('from the laptop');
 
-    // Each says how it syncs through the relay, and what each office has there.
+    // Each says how it syncs through the relay, and what each office has there. Rounds also run
+    // on their own soon after a change, so what one round moved depends on when it ran.
+    const view = async (office: Office) =>
+      (await api<DataResponse<MeshView>>(office, '/companies/acme/mesh')).data.relay;
+    const [deskBefore, laptopBefore] = [await view(desk), await view(laptop)];
     await post(laptop, '#company', 'One more');
     const pushed = await sync(laptop);
-    expect(pushed.relay).toMatchObject({
-      url: relay,
-      lastError: null,
-      failures: 0,
-      lastRound: { took: 0, pushed: 1 },
-    });
+    expect(pushed.relay).toMatchObject({ url: relay, lastError: null, failures: 0 });
+    expect(pushed.relay?.lastRound).not.toBeNull();
+    expect(pushed.relay?.pushed).toBeGreaterThan(laptopBefore?.pushed ?? 0);
     const took = await sync(desk);
-    expect(took.relay).toMatchObject({ lastError: null, lastRound: { took: 1, pushed: 0 } });
-    // Since it started: the laptop's two messages taken, and its own pushed.
-    expect(took.relay?.took).toBeGreaterThanOrEqual(2);
+    expect(took.relay).toMatchObject({ lastError: null, failures: 0 });
+    expect(took.relay?.took).toBeGreaterThan(deskBefore?.took ?? 0);
     expect(took.relay?.pushed).toBeGreaterThanOrEqual(1);
+    expect((await bodies(desk)).at(-1)).toBe('One more');
     expect(took.relay?.offices.map((o) => [o.name, o.self]).sort()).toEqual([
       ['Desk', true],
       ['Laptop', false],
