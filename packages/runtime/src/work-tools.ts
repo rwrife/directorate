@@ -2,8 +2,10 @@ import {
   actorName,
   blockedEscalationTarget,
   type OrgState,
+  requiredGates,
   resolveTaskGates,
   resolveWorkRef,
+  reviewerOf,
   type ToolSpec,
   workBatchDenial,
 } from '@directorate/core';
@@ -17,15 +19,21 @@ import {
   newId,
   PLAN_INITIATIVES_MAX,
   parsePayload,
+  REVIEW_FINDINGS_MAX,
+  reviewRequestArgumentsSchema,
+  reviewSubmitArgumentsSchema,
+  TASK_RESULT_MAX,
   taskAssignArgumentsSchema,
   taskUpdateArgumentsSchema,
   WORK_KINDS_MAX,
+  workAuditArgumentsSchema,
 } from '@directorate/shared';
 import { argumentsError, type Tool, type ToolPlan, type ToolRun } from './tool-types.js';
 
 /**
- * The planning and doing tools (ADR-0025): `goal.plan`, `task.assign` and `task.update`. Each
- * resolves ids and handles, then checks its entries against the work rules before writing them.
+ * The work tools (ADR-0025): planning and doing (`goal.plan`, `task.assign`, `task.update`), and
+ * reviewing and auditing (`review.request`, `review.submit`, `work.audit`). Each resolves ids and
+ * handles, then checks its entries against the work rules before writing them.
  */
 
 const dod = {
@@ -248,7 +256,198 @@ export const taskUpdate: Tool = {
   },
 };
 
-export const WORK_TOOLS: readonly Tool[] = [goalPlan, taskAssign, taskUpdate];
+export const REVIEW_REQUEST: ToolSpec = {
+  name: 'review.request',
+  description:
+    'Submit a task assigned to you for review once it meets its definition of done, with a short summary and the result itself, which the reviewers read. Each reviewer is woken; if one requests changes, address every finding and submit again.',
+  parameters: {
+    type: 'object',
+    properties: {
+      task: { type: 'string', description: 'The task id, or at least 8 characters of it.' },
+      summary: {
+        type: 'string',
+        description: 'What you did, in a few sentences.',
+        maxLength: 2000,
+      },
+      result: {
+        type: 'string',
+        description:
+          'The deliverable itself, in Markdown: the text, design, plan or code the task asked for.',
+        maxLength: TASK_RESULT_MAX,
+      },
+    },
+    required: ['task', 'summary', 'result'],
+    additionalProperties: false,
+  },
+};
+
+export const REVIEW_SUBMIT: ToolSpec = {
+  name: 'review.submit',
+  description:
+    'Record your verdict on a review gate of a task submitted to you: "passed" if the latest submission meets its definition of done and your checks, or "changes_requested" with findings that say what to fix. The task is done once every gate passes.',
+  parameters: {
+    type: 'object',
+    properties: {
+      task: { type: 'string', description: 'The task id, or at least 8 characters of it.' },
+      gate: {
+        type: 'string',
+        description:
+          'Optional: the gate you review, a department such as "#qa" or "acceptance". Needed only if you review more than one of its gates.',
+      },
+      verdict: { type: 'string', enum: ['passed', 'changes_requested'] },
+      findings: {
+        type: 'array',
+        description: 'What must change; required when requesting changes.',
+        items: { type: 'string', maxLength: 2000 },
+        maxItems: REVIEW_FINDINGS_MAX,
+      },
+    },
+    required: ['task', 'verdict'],
+    additionalProperties: false,
+  },
+};
+
+export const WORK_AUDIT: ToolSpec = {
+  name: 'work.audit',
+  description:
+    'Record your audit of an initiative or goal whose work is finished: "passed" if its definition of done is met, which closes it, or "gaps" with notes on what is missing, which sends it back to its owner.',
+  parameters: {
+    type: 'object',
+    properties: {
+      item: {
+        type: 'string',
+        description: 'The initiative or goal id, or at least 8 characters of it.',
+      },
+      verdict: { type: 'string', enum: ['passed', 'gaps'] },
+      notes: { type: 'string', description: 'What you checked and found.', maxLength: 4000 },
+    },
+    required: ['item', 'verdict', 'notes'],
+    additionalProperties: false,
+  },
+};
+
+export const reviewRequest: Tool = {
+  spec: REVIEW_REQUEST,
+  plan(raw, run) {
+    const args = parsePayload(reviewRequestArgumentsSchema, raw);
+    if (!args.ok) return argumentsError(args.reason);
+    const { work } = run.model;
+    const found = resolveWorkRef(work, 'task', args.value.task);
+    if (!found.ok) return { error: found.reason };
+    const task = work.tasks[found.id];
+    if (!task) return { error: `There is no task "${args.value.task}"` };
+    const round = task.round + 1;
+    const drafts = [
+      draft(run, EVENT_TYPES.taskSubmitted, task.id, {
+        task: task.id,
+        round,
+        summary: args.value.summary,
+        result: args.value.result,
+      }),
+    ];
+    return checked(run, drafts, (_events, after) => {
+      const submitted = after.work.tasks[task.id] ?? task;
+      return {
+        task: task.id,
+        round,
+        reviewers: requiredGates(submitted).map((gate) => {
+          const reviewer = reviewerOf(after.org, after.work, submitted, gate);
+          return { gate, reviewer: reviewer ? actorName(after.org, reviewer) : 'the Board' };
+        }),
+      };
+    });
+  },
+};
+
+export const reviewSubmit: Tool = {
+  spec: REVIEW_SUBMIT,
+  plan(raw, run) {
+    const args = parsePayload(reviewSubmitArgumentsSchema, raw);
+    if (!args.ok) return argumentsError(args.reason);
+    const { org, work } = run.model;
+    const found = resolveWorkRef(work, 'task', args.value.task);
+    if (!found.ok) return { error: found.reason };
+    const task = work.tasks[found.id];
+    if (!task) return { error: `There is no task "${args.value.task}"` };
+    let gate = args.value.gate;
+    if (!gate) {
+      if (task.status !== 'in_review') {
+        return { error: `The task is ${task.status.replaceAll('_', ' ')}, not in review` };
+      }
+      const reviewed = new Set(
+        task.reviews.filter((r) => r.round === task.round).map((r) => r.gate),
+      );
+      const mine = requiredGates(task).filter(
+        (g) => !reviewed.has(g) && reviewerOf(org, work, task, g) === run.agent.id,
+      );
+      if (mine.length !== 1) {
+        return {
+          error:
+            mine.length === 0
+              ? 'You review none of the open gates of this task'
+              : `Name the gate you review: ${mine.join(' or ')}`,
+        };
+      }
+      gate = mine[0] as string;
+    }
+    const drafts = [
+      draft(run, EVENT_TYPES.reviewSubmitted, task.id, {
+        task: task.id,
+        round: task.round,
+        gate,
+        verdict: args.value.verdict,
+        findings: args.value.findings ?? [],
+      }),
+    ];
+    const reviewedGate = gate;
+    return checked(run, drafts, (_events, after) => ({
+      task: task.id,
+      gate: reviewedGate,
+      round: task.round,
+      verdict: args.value.verdict,
+      status: after.work.tasks[task.id]?.status ?? task.status,
+    }));
+  },
+};
+
+export const workAudit: Tool = {
+  spec: WORK_AUDIT,
+  plan(raw, run) {
+    const args = parsePayload(workAuditArgumentsSchema, raw);
+    if (!args.ok) return argumentsError(args.reason);
+    const kind = args.value.item.startsWith('ini_')
+      ? 'initiative'
+      : args.value.item.startsWith('gol_')
+        ? 'goal'
+        : null;
+    if (!kind) return { error: 'Audit an initiative (ini_…) or a goal (gol_…)' };
+    const found = resolveWorkRef(run.model.work, kind, args.value.item);
+    if (!found.ok) return { error: found.reason };
+    const drafts = [
+      draft(run, EVENT_TYPES.workAudited, found.id, {
+        item: found.id,
+        verdict: args.value.verdict,
+        notes: args.value.notes,
+      }),
+    ];
+    return checked(run, drafts, (_events, after) => ({
+      item: found.id,
+      verdict: args.value.verdict,
+      status:
+        (kind === 'goal' ? after.work.goals[found.id] : after.work.initiatives[found.id])?.status ??
+        null,
+    }));
+  },
+};
+
+export const WORK_TOOLS: readonly Tool[] = [
+  goalPlan,
+  taskAssign,
+  taskUpdate,
+  reviewRequest,
+  reviewSubmit,
+  workAudit,
+];
 
 function draft(
   run: ToolRun,
@@ -263,13 +462,14 @@ function draft(
 function checked(
   run: ToolRun,
   drafts: readonly EventDraft[],
-  reply: () => ReturnType<Extract<ToolPlan, { drafts: unknown }>['reply']>,
+  reply: Extract<ToolPlan, { drafts: unknown }>['reply'],
 ): ToolPlan {
   const denied = workBatchDenial(run.model.org, run.model.work, drafts, {
     office: run.office,
     ts: run.now,
   });
-  return denied ? { error: denied } : { drafts, reply };
+  if (!denied) return { drafts, reply };
+  return denied.startsWith('Invalid payload') ? argumentsError(denied) : { error: denied };
 }
 
 function agentByHandle(

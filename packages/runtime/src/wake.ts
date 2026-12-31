@@ -357,7 +357,8 @@ class Wake {
     const events = await this.#append(...plan.drafts);
     // Another office's entries may have landed since the plan was checked.
     const written = new Set(events.map((e) => e.id));
-    const rejected = (await this.#options.state()).rejected.find((r) => written.has(r.id));
+    const after = await this.#options.state();
+    const rejected = after.rejected.find((r) => written.has(r.id));
     if (rejected) return failed(`It was recorded but rejected: ${rejected.reason}`);
     await this.#append({
       type: EVENT_TYPES.toolCalled,
@@ -366,7 +367,7 @@ class Wake {
     for (const event of events) {
       if (event.type === EVENT_TYPES.messagePosted) this.#posted.push(event.id);
     }
-    return JSON.stringify({ ok: true, ...plan.reply(events) });
+    return JSON.stringify({ ok: true, ...plan.reply(events, after) });
   }
 
   /** Appends wake entries as the agent, caused by the wake unless a draft says otherwise. */

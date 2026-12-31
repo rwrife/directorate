@@ -409,33 +409,47 @@ describe('the scheduler', () => {
     expect(await scheduler.wake(ids.dev)).toMatchObject({ status: 'slept', work: [entry] });
   });
 
-  it('carries a goal down the org as each agent acts on its work', async () => {
+  it('carries a goal from the Board to closed as each agent does its work', async () => {
     const call = (name: string, args: Record<string, JsonValue>): Answer => ({
       toolCalls: [{ id: 'call_1', name, arguments: args }],
     });
-    const item = (request: ModelRequest, kind: string) =>
-      new RegExp(`<work id="(${kind}_[0-9A-Z]+)"`).exec(request.messages[1]?.content ?? '')?.[1];
     const dod = ['It is done'];
     const { test, ids, scheduler } = await setup({
-      tools: ['message.send', 'goal.plan', 'task.assign', 'task.update'],
+      tools: [
+        'message.send',
+        'goal.plan',
+        'task.assign',
+        'task.update',
+        'review.request',
+        'review.submit',
+        'work.audit',
+      ],
       script: (agent, request) => {
-        const goal = item(request, 'gol');
-        const initiative = item(request, 'ini');
-        const task = item(request, 'tsk');
-        if (agent === 'ceo' && goal) {
+        const content = request.messages[1]?.content ?? '';
+        const item = /<work id="([a-z]{3}_[0-9A-Z]+)"/.exec(content)?.[1] ?? '';
+        const woken = (reason: string) => content.includes(`there is work for you: ${reason}`);
+        if (agent === 'ceo' && woken('the Board set a goal')) {
           const plan = { title: 'Sign-up', scope: 'Sign-up.', dod, owner: '@eng-head' };
-          return call('goal.plan', { goal, initiatives: [plan] });
+          return call('goal.plan', { goal: item, initiatives: [plan] });
         }
-        if (agent === 'eng-head' && initiative) {
+        if (agent === 'ceo' && (woken('every task') || woken('every initiative'))) {
+          return call('work.audit', { item, verdict: 'passed', notes: 'Checked.' });
+        }
+        if (agent === 'eng-head' && woken('you were made the owner')) {
           return call('task.assign', {
-            initiative,
+            initiative: item,
             title: 'Build it',
             description: 'Build sign-up.',
             dod,
             assignee: '@dev',
           });
         }
-        if (agent === 'dev' && task) return call('task.update', { task, status: 'in_progress' });
+        if (agent === 'eng-head' && woken('a task was submitted for your review')) {
+          return call('review.submit', { task: item, verdict: 'passed' });
+        }
+        if (agent === 'dev' && woken('you were assigned a task')) {
+          return call('review.request', { task: item, summary: 'Built.', result: 'It works.' });
+        }
         return null;
       },
     });
@@ -445,12 +459,17 @@ describe('the scheduler', () => {
 
     const model = await test.model();
     expect(model.rejected).toEqual([]);
+    const [goal] = Object.values(model.work.goals);
+    const [initiative] = Object.values(model.work.initiatives);
     const [task] = Object.values(model.work.tasks);
-    expect(task).toMatchObject({ assignee: ids.dev, createdBy: ids.head, status: 'in_progress' });
-    expect(Object.values(model.work.initiatives)[0]?.createdBy).toBe(ids.ceo);
-    for (const agent of [ids.ceo, ids.head, ids.dev]) {
-      expect((await wokeFor(test, agent)).map((t) => t.kind)).toEqual(['work']);
-    }
+    expect(goal?.status).toBe('closed');
+    expect(initiative).toMatchObject({ status: 'closed', createdBy: ids.ceo, owner: ids.head });
+    expect(task).toMatchObject({ status: 'done', createdBy: ids.head, assignee: ids.dev });
+    // The CEO planned, audited the initiative, then audited the goal its audit had finished.
+    const kinds = async (agent: string) => (await wokeFor(test, agent)).map((t) => t.kind);
+    expect(await kinds(ids.ceo)).toEqual(['work', 'work', 'work']);
+    expect(await kinds(ids.head)).toEqual(['work', 'work']);
+    expect(await kinds(ids.dev)).toEqual(['work']);
     expect(model.work.notices).toEqual({});
   });
 });
