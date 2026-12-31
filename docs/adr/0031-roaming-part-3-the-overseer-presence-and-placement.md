@@ -99,6 +99,12 @@ So of two moves of one agent made apart, the first in fold order takes effect an
 
 - **Following moves.** The scheduler follows every change of an agent's home in the projection, whether a new move, a rewind, or a move voided by trust, not only new `agent.rehomed` entries.
 - **Coming back.** An office that comes back syncs before it writes, as part 2 made it. It then sees its agents moved, and its scheduler drops them. Work it did while away counts where it sorts before the move. Moved agents stay where they were moved, and the CEO or the Board can move them back.
+- **As built** (#137): the rules landed before the Overseer that uses them, so step 4 is two changes.
+  - The Overseer's entries, `office.away` and its moves, name the `overseer` actor that the envelope already allows, rather than `system`, so feeds say "the Overseer".
+  - `office.away` is refused from any other actor, about the office that writes it, or about an office that is not enrolled. `lastHeard` is in milliseconds since the epoch. Every report is kept on its office, oldest first (`OfficeRecord.awayReports`), so a move may cite any of them, including one that sorts before another office's report of the same absence.
+  - A move by the CEO or the Overseer without `from` is refused ("Name the office the agent works from").
+  - The scheduler keeps each agent's home as it last saw it and compares after each batch of entries, so new hires are not woken by it and an agent that moves here is woken for what it has not read.
+  - The convergence simulation now hires a director at each office and, at random, has an office report another away and move its agent, or the Board move one, under the same faults. Invariant 10 holds on every trace.
 
 ### Compatibility
 

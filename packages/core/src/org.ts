@@ -2,6 +2,7 @@ import {
   type Actor,
   type AgentHiredPayload,
   type AgentPlacement,
+  type AgentRehomedPayload,
   type AgentStatus,
   agentHiredPayloadSchema,
   agentOffboardedPayloadSchema,
@@ -15,8 +16,9 @@ import {
   parsePayload,
   type SignedEvent,
 } from '@directorate/shared';
-import type { CompanyState } from './company.js';
+import { belowFloor, type CompanyState } from './company.js';
 import { type CompanyDefinition, modelFor } from './company-definition.js';
+import { ceoOf } from './work.js';
 
 /**
  * The org as recorded in the ledger (ADR-0023): departments and the identity and lifecycle of
@@ -209,17 +211,10 @@ export function applyOrgEvent(org: OrgState, company: CompanyState, event: Signe
     case EVENT_TYPES.agentRehomed: {
       const parsed = parsePayload(agentRehomedPayloadSchema, event.payload);
       if (!parsed.ok) return { reject: parsed.reason };
-      if (event.actor !== 'board') return { reject: 'Only the Board moves agents' };
+      const refused = moveRefusal(org, company, event.actor, parsed.value);
+      if (refused) return { reject: refused };
       const { agent, office } = parsed.value;
-      const record = org.agents[agent];
-      if (!record) return { reject: 'There is no such agent' };
-      if (record.status === 'archived') return { reject: `@${record.handle} was offboarded` };
-      if (company.offices[office]?.status !== 'enrolled') {
-        return { reject: 'The office is not enrolled' };
-      }
-      if (record.homeOffice === office) {
-        return { reject: `@${record.handle} already works from that office` };
-      }
+      const record = org.agents[agent] as AgentRecord;
       return {
         ...org,
         agents: { ...org.agents, [agent]: { ...record, homeOffice: office } },
@@ -229,6 +224,49 @@ export function applyOrgEvent(org: OrgState, company: CompanyState, event: Signe
     default:
       return org;
   }
+}
+
+/**
+ * Why a move is refused, or null (ADR-0031). The Board moves agents as it likes. The CEO and the
+ * Overseer name the office they move an agent from, and move it only to an enrolled office at the
+ * protocol floor; the Overseer moves it only from an office it reported away, or one that was
+ * revoked or retired. A move whose `from` is no longer the agent's office is stale, so of two moves
+ * made apart the first in fold order counts. Only the ledger is checked: never presence,
+ * eligibility, pins or approvals.
+ */
+function moveRefusal(
+  org: OrgState,
+  company: CompanyState,
+  actor: Actor,
+  move: AgentRehomedPayload,
+): string | null {
+  const board = actor === 'board';
+  const overseer = actor === 'overseer';
+  if (!board && !overseer && actor !== ceoOf(org)) {
+    return 'Only the Board, the CEO or the Overseer moves agents';
+  }
+  const record = org.agents[move.agent];
+  if (!record) return 'There is no such agent';
+  if (record.status === 'archived') return `@${record.handle} was offboarded`;
+  if (move.from === undefined && !board) {
+    return 'Name the office the agent works from';
+  }
+  if (move.from !== undefined && record.homeOffice !== move.from) {
+    return `@${record.handle} no longer works from ${company.offices[move.from]?.name ?? move.from}`;
+  }
+  const target = company.offices[move.office];
+  if (target?.status !== 'enrolled') return 'The office is not enrolled';
+  if (record.homeOffice === move.office) return `@${record.handle} already works from that office`;
+  if (board) return null;
+  if (belowFloor(company, move.office)) return `${target.name} is below the protocol floor`;
+  if (!overseer) return null;
+  const home = company.offices[record.homeOffice];
+  if (home && home.status !== 'enrolled') return null;
+  const away = move.away;
+  if (away === undefined || !home?.awayReports.some((report) => report.entry === away)) {
+    return `The Overseer moves @${record.handle} only once ${home?.name ?? record.homeOffice} is reported away, revoked or retired`;
+  }
+  return null;
 }
 
 /**

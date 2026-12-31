@@ -250,6 +250,7 @@ A machine in the company's mesh. Created by `office.enrolled`, which the Board a
 | `addresses[]` | where other offices reach its mesh listener, from its own `office.advertised` |
 | `boardKey` | the public half of its Board key, from its own `office.advertised` or the genesis entry; it acts for the Board once `board.enrolled` enrolls it ([ADR-0030](adr/0030-roaming-part-2-trust-between-offices.md)) |
 | `last_heard`, `away` | when any office last heard from it, as this office knows, and whether that was longer ago than `placement.away_minutes`; observations kept in memory and exchanged as offices sync, never in the ledger ([ADR-0031](adr/0031-roaming-part-3-the-overseer-presence-and-placement.md)) |
+| `awayReports[]` | the Overseer's `office.away` entries about it, oldest first: whether it was away or below the floor, when the reporting office last heard from it, which office reported it and when; the Overseer's moves of its agents cite one ([ADR-0031](adr/0031-roaming-part-3-the-overseer-presence-and-placement.md)) |
 
 A company on one machine has exactly one office.
 
@@ -310,7 +311,7 @@ Names are `<entity>.<past-tense-verb>` and are a starting point, not a contract.
 | Area | Events |
 |---|---|
 | Company | `company.created`, `company.config_changed`, `autonomy.changed` |
-| Org ([ADR-0027](adr/0027-governance-policy-approvals-budgets-and-hiring.md)) | `agent.hired`, `agent.paused`, `agent.resumed`, `agent.offboarded`, `agent.rehomed` ([ADR-0029](adr/0029-roaming-part-1-sync-pairing-company-files-and-home-offices.md)), `department.config_loaded` |
+| Org ([ADR-0027](adr/0027-governance-policy-approvals-budgets-and-hiring.md)) | `agent.hired`, `agent.paused`, `agent.resumed`, `agent.offboarded`, `agent.rehomed` ([ADR-0029](adr/0029-roaming-part-1-sync-pairing-company-files-and-home-offices.md), [ADR-0031](adr/0031-roaming-part-3-the-overseer-presence-and-placement.md)), `department.config_loaded` |
 | Work | `goal.set`, `initiative.created`, `task.created`, `task.updated`, `task.submitted`, `work.audited`, `goal.signed_off`, `work.cancelled`, `task.stalled`, `task.escalated` ([ADR-0025](adr/0025-work-engine-goals-tasks-review-gates-and-stalls.md)) |
 | Review | `review.submitted` |
 | Comms | `message.posted`, `meeting.started`, `meeting.closed`, `memo.proposed`, `memo.resolved`, `announcement.posted` |
@@ -319,7 +320,7 @@ Names are `<entity>.<past-tense-verb>` and are a starting point, not a contract.
 | Runtime | `agent.woke`, `agent.slept`, `model.called`, `tool.called`, `tool.denied`, `wake.limit_reached`, `trigger.dropped` |
 | Rituals | `standup.compiled`, `retro.completed`, `planning.completed`, `postmortem.completed` |
 | Mesh: membership | `office.enrolled`, `office.revoked`, `office.retired`, `office.advertised`, `board.enrolled`, `board.revoked`, `key_epoch.rotated`, `protocol.raised` |
-| Mesh: coordination | `lease.claimed`, `lease.renewed`, `lease.released`, `lease.expired`, `task.placed`, `task.reassignable`, `agent.rehomed`, `agent.seconded`, `checkpoint.proposed`, `checkpoint.finalized` |
+| Mesh: coordination | `office.away` ([ADR-0031](adr/0031-roaming-part-3-the-overseer-presence-and-placement.md)), `lease.claimed`, `lease.renewed`, `lease.released`, `lease.expired`, `task.placed`, `task.reassignable`, `agent.rehomed`, `agent.seconded`, `checkpoint.proposed`, `checkpoint.finalized` |
 | Mesh: sync and repair | `sync.completed`, `reconcile.started`, `reconcile.completed`, `event.rejected`, `conflict.opened`, `conflict.resolved`, `conflict.escalated`, `contribution.submitted` |
 | Mesh: workspaces and budget | `workspace.ref_updated`, `artifact.stored`, `repo.committed`, `allowance.granted`, `allowance.returned` |
 
@@ -340,3 +341,4 @@ Names are `<entity>.<past-tense-verb>` and are a starting point, not a contract.
 13. After a merge, at most one claim per `(scope, epoch)` is effective; actions under a losing claim are re-validated, and any that conflict are rejected and surfaced as conflicts.
 14. Events from a revoked office outside its revocation frontier are never applied.
 15. Secret values are never written to the ledger; only their names appear in capabilities.
+16. Only the Board, the CEO and the Overseer move agents. The CEO and the Overseer name the office the agent works from, and a move that names one it has left does not count; the Overseer moves an agent only from an office it reported away, or one that was revoked or retired.
