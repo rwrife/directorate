@@ -4,14 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   type CompanyModel,
-  companyModelProjection,
+  companyModelRunner,
   contentHash,
   fileContent,
   type Ledger,
   ledgerPeer,
   MemoryEventStore,
   openCompany,
-  ProjectionRunner,
   syncWith,
   systemClock,
 } from '@directorate/core';
@@ -99,7 +98,7 @@ async function laptop(daemon: RunningDaemon) {
     company: company.id,
     bootstrap: [{ office: daemon.office.keys.officeId, publicKey: daemon.office.keys.publicKey }],
   });
-  const runner = new ProjectionRunner(store, companyModelProjection);
+  const runner = companyModelRunner(store);
   runner.follow(ledger);
   const office = {
     keys,

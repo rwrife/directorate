@@ -9,12 +9,12 @@ import {
 import { VirtualClock } from '../clock.js';
 import { type CompanyLedger, foundCompany } from '../company.js';
 import { type CompanyDefinition, instantiateTemplate } from '../company-definition.js';
-import { type CompanyModel, companyModelProjection } from '../company-model.js';
+import { type CompanyModel, companyModelRunner } from '../company-model.js';
 import type { OfficeKeys } from '../keys.js';
 import { MemoryEventStore } from '../memory-event-store.js';
 import { draftMessage, type MessageRecord } from '../messaging.js';
 import { orgSeedDrafts } from '../org.js';
-import { ProjectionRunner } from '../projection.js';
+import type { ProjectionRunner } from '../projection.js';
 import { TEST_EPOCH_MS, testOfficeKeys } from './fixtures.js';
 import { seededRandom } from './network.js';
 
@@ -202,7 +202,7 @@ export async function foundTestCompany(
       : await founded.ledger.append(
           orgSeedDrafts(definition, { homeOffice: keys.officeId, causationId: founded.genesis.id }),
         );
-  const runner = new ProjectionRunner(store, companyModelProjection);
+  const runner = companyModelRunner(store);
   runner.follow(founded.ledger);
   const model = async () => {
     await runner.idle();

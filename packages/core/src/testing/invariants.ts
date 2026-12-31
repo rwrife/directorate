@@ -1,5 +1,7 @@
 import type { SignedEvent } from '@directorate/shared';
-import { compareEventOrder, verifyEventSignature } from '../events.js';
+import { newestInPast } from '../causal.js';
+import { verifyEventSignature } from '../events.js';
+import { isTrustFact } from '../trust.js';
 import type { SimulatedNetwork } from './network.js';
 
 /**
@@ -7,9 +9,11 @@ import type { SimulatedNetwork } from './network.js';
  * the mesh can break so far, and returns one line per violation:
  *
  * 1. No entry takes effect without a valid signature from a key in the office's trust list.
- * 6. A revoked office's entries that sort after its revocation never take effect.
+ * 6. A revoked office's entries beyond its revocation's frontier, the newest of its entries the
+ *    revocation had in its causal past, never take effect, however early they sort (ADR-0030).
+ *    Trust facts are exempt: they take effect in fold order.
  *
- * The others join as the features they guard land (ADR-0029).
+ * The others join as the features they guard land (ADR-0029, ADR-0030).
  */
 export async function meshViolations(network: SimulatedNetwork): Promise<string[]> {
   const violations: string[] = [];
@@ -34,9 +38,10 @@ export async function meshViolations(network: SimulatedNetwork): Promise<string[
       if (record.status !== 'revoked' || !record.removedBy) continue;
       const revocation = byId.get(record.removedBy);
       if (!revocation) continue;
+      const frontier = await newestInPast(office.store, revocation, record.id);
       for (const event of events) {
-        if (event.office !== record.id || rejected.has(event.id)) continue;
-        if (compareEventOrder(event, revocation) > 0) {
+        if (event.office !== record.id || rejected.has(event.id) || isTrustFact(event)) continue;
+        if (event.officeSeq > frontier) {
           violations.push(`${where(event)} took effect after its office was revoked`);
         }
       }

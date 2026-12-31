@@ -11,6 +11,26 @@ export interface Projection<S> {
   readonly name: string;
   initial(): S;
   apply(state: S, event: SignedEvent): S;
+  /**
+   * Records an entry the runner's judge found void, instead of applying it. Without it a void
+   * entry leaves the state unchanged.
+   */
+  void?(state: S, event: SignedEvent, reason: string): S;
+}
+
+/**
+ * Decides which entries are void before a projection sees them, from facts that can sort after
+ * the entry they void, such as a revocation reaching back over a revoked office's entries
+ * (ADR-0030).
+ */
+export interface Judge {
+  /**
+   * Learns from entries just stored, or from the whole store the first time. Returns the earliest
+   * entry whose verdict changed, if any, so the runner can rewind before it.
+   */
+  refresh(stored: readonly SignedEvent[]): Promise<OrderCursor | null>;
+  /** Why an entry is void, or null if it may take effect. */
+  verdict(event: SignedEvent): string | null;
 }
 
 export interface ProjectionRunnerOptions {
@@ -20,6 +40,8 @@ export interface ProjectionRunnerOptions {
   maxSnapshots?: number;
   /** Entries read from the store at a time. Default 500. */
   pageSize?: number;
+  /** Decides which entries are void. Without one every entry is applied. */
+  judge?: Judge;
 }
 
 export interface ProjectionStats {
@@ -49,6 +71,7 @@ export class ProjectionRunner<S> {
   readonly #snapshotEvery: number;
   readonly #maxSnapshots: number;
   readonly #pageSize: number;
+  readonly #judge: Judge | undefined;
   #state: S;
   #cursor: OrderCursor | null = null;
   #applied = 0;
@@ -64,6 +87,7 @@ export class ProjectionRunner<S> {
     this.#snapshotEvery = positive(options.snapshotEvery ?? 256, 'snapshotEvery');
     this.#maxSnapshots = positive(options.maxSnapshots ?? 32, 'maxSnapshots');
     this.#pageSize = positive(options.pageSize ?? 500, 'pageSize');
+    this.#judge = options.judge;
     this.#state = projection.initial();
   }
 
@@ -91,7 +115,17 @@ export class ProjectionRunner<S> {
    */
   update(stored: readonly SignedEvent[] = []): Promise<S> {
     return this.#exclusive(async () => {
-      const earliest = this.#earliestLate(stored);
+      const late = this.#earliestLate(stored);
+      const changed = this.#judge ? await this.#judge.refresh(stored) : null;
+      const cursor = this.#cursor;
+      const rejudged =
+        changed && cursor && compareEventOrder(changed, cursor) <= 0 ? changed : null;
+      const earliest =
+        late && rejudged
+          ? compareEventOrder(late, rejudged) <= 0
+            ? late
+            : rejudged
+          : (late ?? rejudged);
       if (earliest) this.#rewindBefore(earliest);
       await this.#catchUp();
       return this.#state;
@@ -101,6 +135,7 @@ export class ProjectionRunner<S> {
   /** Discards all state and folds the whole store again. */
   rebuild(): Promise<S> {
     return this.#exclusive(async () => {
+      if (this.#judge) await this.#judge.refresh([]);
       this.#reset();
       await this.#catchUp();
       return this.#state;
@@ -136,7 +171,7 @@ export class ProjectionRunner<S> {
     return earliest;
   }
 
-  #rewindBefore(event: SignedEvent): void {
+  #rewindBefore(event: OrderCursor): void {
     while (this.#snapshots.length > 0) {
       const last = this.#snapshots.at(-1) as Snapshot<S>;
       if (compareEventOrder(last.cursor, event) < 0) break;
@@ -160,7 +195,10 @@ export class ProjectionRunner<S> {
     for (;;) {
       const page = await this.#store.readOrdered(this.#cursor, this.#pageSize);
       for (const event of page) {
-        this.#state = this.projection.apply(this.#state, event);
+        const reason = this.#judge?.verdict(event) ?? null;
+        if (reason === null) this.#state = this.projection.apply(this.#state, event);
+        else if (this.projection.void)
+          this.#state = this.projection.void(this.#state, event, reason);
         this.#cursor = { hlc: event.hlc, office: event.office, officeSeq: event.officeSeq };
         this.#applied++;
         this.#remember(event.id);

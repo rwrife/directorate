@@ -45,7 +45,7 @@ interface MeshPeer {
 - **Paging and progress.** A page advances the sync's own cursor, not the frontier: entries the ledger defers (an unknown office, a gap, a missing parent) wait in its pending set and are retried as later entries arrive. A sync ends when both sides have no more to send. Deferred entries never stop it, and they are reported in the sync status.
 - Every step is idempotent. An interrupted sync loses nothing, and the next one continues from the frontiers.
 
-The simulator's offices sync through the same engine, over an in-memory `MeshPeer` that can duplicate, drop, reorder and interrupt. Every simulated trace is checked against the [mesh invariants](../MESH.md#16-testing-the-mesh) that part 1 can break: an entry is accepted only with a valid signature from a key the company trusts, a task is never counted done twice, and a revoked office's entries that sort after its revocation are never applied. The others join as their features land.
+The simulator's offices sync through the same engine, over an in-memory `MeshPeer` that can duplicate, drop, reorder and interrupt. Every simulated trace is checked against the [mesh invariants](../MESH.md#16-testing-the-mesh) that part 1 can break: an entry is accepted only with a valid signature from a key the company trusts, a task is never counted done twice, and a revoked office's entries that sort after its revocation are never applied (beyond its frontier, from part 2). The others join as their features land.
 
 ### The mesh listener
 
@@ -86,7 +86,7 @@ directorate office join <code>           # on the new machine, whose daemon is r
 - **Retrying.** If the reply is lost, the same office may retry with the same invite until it expires, and it receives the same reply without a second enrollment. Any other key is refused.
 - **Making the company.** The new office opens the company with both trust anchors. It syncs the whole ledger from the inviting office. Before hosting the company, it checks that the ledger's history enrolls both the inviting office and itself. It then writes the company files from the ledger (below) and hosts the company under the same slug. It refuses a slug it already uses unless given `--slug`. All of this happens in a staging folder that is renamed into place only once the company checks out; a join that fails leaves nothing behind, and can be tried again with a new code. The new office needs no mesh listener of its own: an office nobody can reach syncs by reaching the others. A join through any enrolled office works the same way, not only through the founder.
 - **Fingerprints.** The invite is the Board's approval: the Board created it, and the code is a bearer secret for its lifetime. `office join` prints the inviting office's id, which is a fingerprint of its key; the inviting office logs the new office's, and `office list` shows every office's, so a mistake can be revoked.
-- **Revoking.** `office revoke <company> <office>` appends `office.revoked` as the Board, with an optional `--reason`. Other offices stop accepting the office's requests and its entries that sort after the revocation, and it cannot join again. An office cannot revoke itself, and the last office cannot be revoked. The command lists the agents whose home it was, which no office wakes until the Board moves them; moving an agent away from a revoked office needs no `--force`. An office that backdates entries can still slip them in before it until part 2 records a revocation frontier ([MESH](../MESH.md#revoking-an-office)).
+- **Revoking.** `office revoke <company> <office>` appends `office.revoked` as the Board, with an optional `--reason`. Other offices stop accepting the office's requests and its entries that sort after the revocation, and it cannot join again. An office cannot revoke itself, and the last office cannot be revoked. The command lists the agents whose home it was, which no office wakes until the Board moves them; moving an agent away from a revoked office needs no `--force`. An office that backdates entries can still slip them in before it until part 2 records a revocation frontier ([MESH](../MESH.md#revoking-an-office)), which [ADR-0030](0030-roaming-part-2-trust-between-offices.md) does.
 
 ### Company files in the ledger
 
@@ -181,7 +181,7 @@ Each part gets its own ADR. The order follows the [roadmap](../ROADMAP.md), whic
 - **Trust is broad until part 2.**
   - Any enrolled office can act as the Board.
   - A revoked office keeps the company key.
-  - Revocation is ordered by HLC, so it can be dodged by backdating.
+  - Revocation is ordered by HLC, so it can be dodged by backdating. Part 2 closes this ([ADR-0030](0030-roaming-part-2-trust-between-offices.md)).
 
   Board keys, key rotation and revocation frontiers close these gaps.
 - **Contention while apart.** Without leases, two offices can both act on the same thing while apart: an agent moved by force while its old home was offline, or a budget spent on both sides. The office fence keeps each agent's wakes and work to one office in the merged ledger. Overspending is bounded by what the offices spend while apart. Parts 3 and 4 fix both.

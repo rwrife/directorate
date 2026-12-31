@@ -1,11 +1,13 @@
 import type { EventDraft, SignedEvent } from '@directorate/shared';
 import { type CompanyState, companyProjection } from './company.js';
+import type { EventStore } from './event-store.js';
 import { applyFileEvent, emptyFiles, type FilesState } from './files.js';
 import { applyGovernanceEvent, emptyGovernance, type GovernanceState } from './governance.js';
 import { applyKnowledgeEvent, emptyKnowledge, type KnowledgeState } from './knowledge.js';
 import { applyMessagingEvent, emptyMessaging, type MessagingState } from './messaging.js';
 import { applyOrgEvent, emptyOrg, type OrgState } from './org.js';
-import type { Projection } from './projection.js';
+import { type Projection, ProjectionRunner, type ProjectionRunnerOptions } from './projection.js';
+import { TrustJudge } from './trust.js';
 import { applyWakeEvent, emptyWakes, type WakeState } from './wakes.js';
 import { applyWorkEvent, emptyWork, type WorkState } from './work.js';
 
@@ -40,7 +42,22 @@ export const companyModelProjection: Projection<CompanyModel> = {
     files: emptyFiles(),
   }),
   apply: applyCompanyModelEvent,
+  void: (model, event, reason) => ({
+    ...model,
+    rejected: [...model.rejected, { id: event.id, type: event.type, office: event.office, reason }],
+  }),
 };
+
+/** A runner for the company model that judges trust between offices (ADR-0030). */
+export function companyModelRunner(
+  store: EventStore,
+  options: Omit<ProjectionRunnerOptions, 'judge'> = {},
+): ProjectionRunner<CompanyModel> {
+  return new ProjectionRunner(store, companyModelProjection, {
+    ...options,
+    judge: new TrustJudge(store),
+  });
+}
 
 function applyCompanyModelEvent(model: CompanyModel, event: SignedEvent): CompanyModel {
   const company = companyProjection.apply(model, event);

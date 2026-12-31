@@ -1,5 +1,6 @@
 export * from './approvals.js';
 export * from './budgets.js';
+export * from './causal.js';
 export * from './clock.js';
 export * from './company.js';
 export * from './company-definition.js';
@@ -31,6 +32,7 @@ export * from './search.js';
 export * from './suggest.js';
 export * from './sync.js';
 export * from './text-index.js';
+export * from './trust.js';
 export * from './vectors.js';
 export * from './wakes.js';
 export * from './work.js';

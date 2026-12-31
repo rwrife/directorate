@@ -32,7 +32,7 @@ A compromised **Board device** is the Board, and these guarantees do not hold ag
 
 Every entry names its parents: the author's previous entry and the newest entries it had seen from other offices. The ledger accepts an entry only when its parents are present and its timestamp is later than theirs. An entry's **causal past** is therefore complete and fixed when it is accepted.
 
-- **Vectors.** The ledger keeps, for every entry, the highest sequence number of each office in its causal past. It computes the vector from the parents' vectors when the entry is accepted, and rebuilds it at startup. An office's entries form a chain, so an entry of office X is in another entry's past exactly when its sequence number is at most the vector's for X. Forks are the exception, and they are handled below.
+- **The newest entry of an office in a past.** An office's entries form a chain, so an entry of office X is in another entry's past exactly when its sequence number is at most that of X's newest entry in that past. Directorate finds that entry by walking back from the later entry, newest first, and stopping at the first entry of X. An entry is later than its parents and X's entries are in timestamp order, so nothing older can lead to a newer one. Trust needs this only for trust facts and an office's first entries, so it is asked rarely and the answers are kept. Forks are the exception, and they are handled below.
 - **Trust facts** are the entries that enroll and revoke offices and Board keys: `office.enrolled`, `office.revoked`, `board.enrolled` and `board.revoked`. Only the Board records them.
 - **An office is trusted at an entry** if an accepted enrollment of it is in the entry's past, and no accepted revocation of it excludes the entry.
 - **A revocation's frontier is its causal past.** When office X is revoked by entry `r`, X's entries in `r`'s past keep their effect. X's other entries are **void**, however early their timestamps: X wrote them after the last entry the revoking device had seen. Nothing in the payload names the frontier, because the entry's parents fix it and nobody can change them. Revoking a Board key works the same way for the entries that key signed.
@@ -62,7 +62,7 @@ When new entries change either pass, the projection rewinds to before the earlie
 A **fork** is two valid signatures by one office on different entries at the same sequence number.
 
 - **Both branches are kept.** The ledger keeps an office's entries beyond its fork as evidence, beside its chain, so entries from other offices that name them as parents can still be accepted. Sync exchanges both branches instead of stopping, so every office ends up holding the same entries. Once two peers disagree about a forked office, a sequence number no longer says what each is missing, so they compare its entries by id and fetch missing ancestors. Vectors stay sequence numbers, because below the fork there is one chain.
-- **A fork removes its office at the fork.** Its entries from the forked sequence number onward, on both branches, are void, wherever they sort. Below the fork its chain is single, so vectors still decide what is in a past.
+- **A fork removes its office at the fork.** Its entries from the forked sequence number onward, on both branches, are void, wherever they sort. Below the fork its chain is single, so the newest entry still decides what is in a past.
 - **The Board is told.** `office list` shows the office as forked, and the Board should revoke it.
 - **Restoring from a backup** could fork an honest office: it would write again at sequence numbers it had already used. So after it starts, an office pulls its own entries from the peers it can reach before it writes.
 
@@ -107,7 +107,7 @@ The Board is the human. It acts through devices, and a server is not one of them
 ### Testing
 
 - **Unit tests** cover:
-  - vectors and causal trust;
+  - causal pasts and trust;
   - both passes under every arrival order, including Board devices revoking each other in pairs and in a ring;
   - forks and their evidence;
   - Board signatures, which event types need them, and adoption;
@@ -124,7 +124,7 @@ The Board is the human. It acts through devices, and a server is not one of them
 ### Phase 7, part 2 plan
 
 1. **Design:** this ADR and the roadmap.
-2. **Causal trust:** vectors, the two passes, frontiers, voiding with rewinds, Board devices revoking each other, and the simulator's backdating office.
+2. **Causal trust:** causal pasts, the two passes, frontiers, voiding with rewinds, Board devices revoking each other, and the simulator's backdating office.
 3. **Forks:** evidence beside the chain, exchanging it in sync by entry id, voiding from the fork, and pulling an office's own entries before it writes.
 4. **Board keys:** keys and their events, Board signatures checked by event type, enrolling at a Board device, offices without Board authority, `office invite --board`, and `board grant`, `board revoke`, `board list` and `board adopt`.
 5. **Sealing:** box keys, signed in `/mesh/v1/office`, and sealing each request to the receiver.
@@ -140,7 +140,7 @@ The Board is the human. It acts through devices, and a server is not one of them
   - A forking office is cut off instead of splitting the mesh.
   - Mixed versions stop instead of diverging.
 - **Negative:**
-  - The ledger keeps a vector per entry and checks a second signature on Board entries.
+  - Deciding trust walks back through history from every trust fact once, and the ledger checks a second signature on Board entries.
   - Trust facts still take effect in timestamp order among themselves, so Board devices can race each other. One Board device by default avoids it.
   - Late entries still rewind the projection without a bound, until settled history arrives.
   - A single laptop that is lost with the only Board key leaves the company without a Board until a backup is restored.
