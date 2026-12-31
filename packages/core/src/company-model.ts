@@ -64,6 +64,11 @@ function applyCompanyModelEvent(model: CompanyModel, event: SignedEvent): Compan
       { id: event.id, type: event.type, office: event.office, reason },
     ],
   });
+  // The office fence (ADR-0029): an agent's entries are written by its home office.
+  const author = model.org.agents[event.actor];
+  if (author && author.homeOffice !== event.office) {
+    return reject(`@${author.handle} works from another office`);
+  }
   const org = applyOrgEvent(model.org, company, event);
   if ('reject' in org) return reject(org.reject);
   const wakes = applyWakeEvent(model.wakes, org, event);

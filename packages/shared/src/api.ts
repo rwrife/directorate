@@ -228,6 +228,7 @@ export interface AgentSummary {
   status: AgentStatus;
   /** The office that runs this agent. */
   homeOffice: string;
+  homeOfficeName: string;
   /** In a wake right now. */
   awake: boolean;
 }

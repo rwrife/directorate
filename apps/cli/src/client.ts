@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   type AgentDetail,
+  type AgentMoveRequestInput,
   type AgentsPage,
   type AnswerQuestionRequest,
   API_PREFIX,
@@ -277,6 +278,20 @@ export class DaemonClient {
       'POST',
       `/companies/${enc(slug)}/agents/${enc(ref)}/${action}`,
       { reason },
+      randomUUID(),
+    );
+  }
+
+  /** The Board moves an agent to another office, which wakes it from then on. */
+  moveAgent(
+    slug: string,
+    ref: string,
+    request: AgentMoveRequestInput,
+  ): Promise<MutationResponse<AgentDetail>> {
+    return this.#request(
+      'POST',
+      `/companies/${enc(slug)}/agents/${enc(ref)}/move`,
+      request,
       randomUUID(),
     );
   }

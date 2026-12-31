@@ -1,5 +1,6 @@
 import {
   type AgentSleptPayload,
+  agentRehomedPayloadSchema,
   agentSleptPayloadSchema,
   agentWokePayloadSchema,
   EVENT_TYPES,
@@ -153,6 +154,14 @@ export function applyWakeEvent(state: WakeState, org: OrgState, event: SignedEve
     if (!parsed.ok) return { reject: parsed.reason };
     if (event.actor !== 'system') return { reject: 'Only the system drops triggers' };
     return state;
+  }
+
+  // A moved agent's wake at its old office ends there; what that wake writes next is fenced off.
+  if (event.type === EVENT_TYPES.agentRehomed) {
+    const parsed = parsePayload(agentRehomedPayloadSchema, event.payload);
+    if (!parsed.ok || !state.active[parsed.value.agent]) return state;
+    const { [parsed.value.agent]: _ended, ...active } = state.active;
+    return { ...state, active };
   }
 
   if (event.type === EVENT_TYPES.agentSlept) {

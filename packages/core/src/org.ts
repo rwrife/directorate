@@ -4,6 +4,7 @@ import {
   type AgentStatus,
   agentHiredPayloadSchema,
   agentOffboardedPayloadSchema,
+  agentRehomedPayloadSchema,
   agentStatusPayloadSchema,
   departmentConfigLoadedPayloadSchema,
   EVENT_TYPES,
@@ -202,6 +203,26 @@ export function applyOrgEvent(org: OrgState, company: CompanyState, event: Signe
         },
       };
       return { ...org, agents: { ...org.agents, [agent]: archived }, handles };
+    }
+
+    case EVENT_TYPES.agentRehomed: {
+      const parsed = parsePayload(agentRehomedPayloadSchema, event.payload);
+      if (!parsed.ok) return { reject: parsed.reason };
+      if (event.actor !== 'board') return { reject: 'Only the Board moves agents' };
+      const { agent, office } = parsed.value;
+      const record = org.agents[agent];
+      if (!record) return { reject: 'There is no such agent' };
+      if (record.status === 'archived') return { reject: `@${record.handle} was offboarded` };
+      if (company.offices[office]?.status !== 'enrolled') {
+        return { reject: 'The office is not enrolled' };
+      }
+      if (record.homeOffice === office) {
+        return { reject: `@${record.handle} already works from that office` };
+      }
+      return {
+        ...org,
+        agents: { ...org.agents, [agent]: { ...record, homeOffice: office } },
+      };
     }
 
     default:

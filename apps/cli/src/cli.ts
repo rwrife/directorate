@@ -627,6 +627,22 @@ const COMMANDS: readonly Command[] = [
     }),
   ),
   {
+    name: ['agent', 'move'],
+    args: ['<slug>', '<agent>', '<office>'],
+    summary: 'Move an agent to another office, which wakes it from now on',
+    options: { force: { type: 'boolean' } },
+    optionHelp: [['--force', 'Move it even if its office has not synced with this one lately']],
+    run: async (ctx) => {
+      const [slug, ref, office] = ctx.args as [string, string, string];
+      const { client } = await discover(ctx.home);
+      const force = ctx.values.force === true;
+      const { data } = await client.moveAgent(slug, ref, { office, ...(force ? { force } : {}) });
+      if (ctx.json) ctx.print(data);
+      else ctx.out(`@${data.handle} now works from ${data.homeOfficeName}`);
+      return 0;
+    },
+  },
+  {
     name: ['agent', 'offboard'],
     args: ['<slug>', '<agent>'],
     summary: 'Offboard an agent, handing its open tasks to a successor',

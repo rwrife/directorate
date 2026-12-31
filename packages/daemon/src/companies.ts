@@ -9,6 +9,7 @@ import {
   companyBudgetDraft,
   companyModelProjection,
   draftHire,
+  draftMove,
   draftOffboarding,
   draftStatusChange,
   emptyBudget,
@@ -36,6 +37,7 @@ import {
   type ActorRef,
   AGENT_ID_REGEX,
   type AgentDetail,
+  type AgentMoveRequest,
   type AgentSummary,
   type Autonomy,
   type CompanyConfig,
@@ -93,6 +95,11 @@ export interface HostedCompany {
   definitionProblem: string | null;
   /** The company repo's current commit; null if it is not versioned or has no commits. */
   head: string | null;
+  /**
+   * When this office last synced with each other office, by office id (ADR-0029). A hint about
+   * which offices are up to date, not a decision.
+   */
+  readonly lastSynced: Map<string, number>;
 }
 
 export interface CompanyServiceOptions {
@@ -110,6 +117,9 @@ export interface CompanyServiceOptions {
   /** Wake agents for messages and mentions; when false only the Board wakes them. Default true. */
   agents?: boolean | undefined;
 }
+
+/** How often offices sync, in seconds (ADR-0029); `mesh.sync_seconds` sets it once offices sync. */
+export const SYNC_SECONDS = 30;
 
 const STATE_DIRS = new Set(['.directorate', '.git']);
 /** The files of the last definition that loaded, in the state folder. */
@@ -424,6 +434,35 @@ export class CompanyService {
     const recorded = await this.#recordChange(company, drafted);
     await this.#queueFiles(company, () => this.#archiveFiles(company));
     return { company, ...recorded };
+  }
+
+  /**
+   * The Board moves an agent to another enrolled office (ADR-0029). Moving it away from another
+   * office that has not synced with this one lately is refused unless forced: that office would go
+   * on waking the agent until it heard of the move.
+   */
+  async moveAgent(
+    slug: string,
+    ref: string,
+    request: AgentMoveRequest,
+  ): Promise<{ company: HostedCompany; agent: string; events: SignedEvent[] }> {
+    const company = this.require(slug);
+    await company.runner.idle();
+    const state = company.runner.state;
+    const drafted = draftMove(state, state.org, ref, request.office);
+    const home = drafted.ok ? drafted.agent.homeOffice : this.officeId;
+    if (drafted.ok && home !== this.officeId && !request.force) {
+      const synced = company.lastSynced.get(home);
+      if (synced === undefined || this.#options.clock.now() - synced > SYNC_SECONDS * 4 * 1000) {
+        const office = state.offices[home]?.name ?? home;
+        const when = synced === undefined ? 'yet' : 'lately';
+        throw new ApiError(
+          'conflict',
+          `@${drafted.agent.handle} works from ${office}, which has not synced with this office ${when}, so it would go on waking @${drafted.agent.handle} until it does. Move the agent from there, or force the move`,
+        );
+      }
+    }
+    return { company, ...(await this.#recordChange(company, drafted)) };
   }
 
   /** Records one of the Board's changes to an agent, unless the rules refuse it. */
@@ -981,6 +1020,7 @@ export class CompanyService {
       definition,
       definitionProblem: null,
       head: (await git?.head(dir)) ?? null,
+      lastSynced: new Map(),
     };
     this.#companies.set(slug, company);
     return company;
@@ -1057,6 +1097,7 @@ export function agentSummary(company: HostedCompany, entry: OrgIndexEntry): Agen
     model: entry.model,
     status: entry.status,
     homeOffice: entry.homeOffice,
+    homeOfficeName: company.runner.state.offices[entry.homeOffice]?.name ?? entry.homeOffice,
     awake: company.runner.state.wakes.active[entry.id] !== undefined,
   };
 }

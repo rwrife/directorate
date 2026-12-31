@@ -4,6 +4,7 @@ import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { foundCompany, instantiateTemplate, systemClock } from '@directorate/core';
+import { testOfficeKeys } from '@directorate/core/testing';
 import {
   chatCompletion,
   type FakeChatRequest,
@@ -2935,6 +2936,54 @@ describe('company repo versioning', () => {
       });
       expect(refused.status).toBe(status);
     }
+  });
+
+  it('moves agents between offices, refusing to move one from an office that has not synced lately', async () => {
+    const daemon = await start();
+    await createCompany(daemon, { name: 'Acme' });
+    const company = daemon.companies.require('acme');
+    const laptop = testOfficeKeys(2);
+    await company.ledger.append({
+      type: EVENT_TYPES.officeEnrolled,
+      actor: 'board',
+      subject: laptop.officeId,
+      payload: { office: laptop.officeId, publicKey: laptop.publicKey, name: 'Laptop' },
+    });
+    const desk = daemon.office.keys.officeId;
+    const move = (agent: string, body: unknown) =>
+      api<MutationResponse<AgentDetail> & ApiErrorBody>(
+        daemon,
+        `/v1/companies/acme/agents/${agent}/move`,
+        { method: 'POST', body },
+      );
+
+    const moved = await move('software-engineer', { office: 'laptop' });
+    expect(moved.status).toBe(200);
+    expect(moved.body.data).toMatchObject({
+      homeOffice: laptop.officeId,
+      homeOfficeName: 'Laptop',
+    });
+    expect((await move('ghost', { office: 'laptop' })).status).toBe(404);
+    expect((await move('cto', { office: 'nowhere' })).status).toBe(404);
+    expect((await move('cto', { office: desk })).status).toBe(409);
+    expect((await move('cto', {})).status).toBe(400);
+
+    // The laptop has never synced with this office, so it would go on waking the engineer.
+    const back = await move('software-engineer', { office: desk });
+    expect(back.status).toBe(409);
+    expect(back.body.error.message).toBe(
+      '@software-engineer works from Laptop, which has not synced with this office yet, so it would go on waking @software-engineer until it does. Move the agent from there, or force the move',
+    );
+    company.lastSynced.set(laptop.officeId, Date.now() - 5 * 60_000);
+    expect((await move('software-engineer', { office: desk })).body.error.message).toMatch(
+      /which has not synced with this office lately/,
+    );
+    company.lastSynced.set(laptop.officeId, Date.now());
+    expect((await move('software-engineer', { office: desk })).status).toBe(200);
+    expect((await move('software-engineer', { office: 'Laptop' })).status).toBe(200);
+    const forced = await move('software-engineer', { office: desk, force: true });
+    expect(forced.body.data).toMatchObject({ homeOffice: desk, homeOfficeName: 'Test Office' });
+    expect(company.runner.state.rejected).toEqual([]);
   });
 
   it('pauses, resumes and offboards agents for the Board, archiving their files', async () => {
