@@ -16,6 +16,9 @@ Options:
   --home <dir>              The daemon's home (default: a new temporary folder)
   --report <file>           Also write the JSON report here
   --step-timeout <seconds>  Most time a step may take (default: 600)
+  --wake-seconds <seconds>  Most time one wake may take (default: the template's, 120);
+                            raise it for a slow model, such as one on a CPU
+  --active-agents <n>       Agents awake at once (default: the template's, 4)
   --verbose                 Print the daemon's log
   -h, --help                Show this help
 `;
@@ -37,6 +40,20 @@ async function main(): Promise<number> {
     process.stderr.write('--step-timeout must be a positive number of seconds\n');
     return 2;
   }
+  const counts: { wakeSeconds?: number; activeAgents?: number } = {};
+  for (const [flag, key] of [
+    ['wake-seconds', 'wakeSeconds'],
+    ['active-agents', 'activeAgents'],
+  ] as const) {
+    const value = values[flag];
+    if (value === undefined) continue;
+    const n = Number(value);
+    if (!Number.isInteger(n) || n <= 0) {
+      process.stderr.write(`--${flag} must be a positive whole number\n`);
+      return 2;
+    }
+    counts[key] = n;
+  }
   const controller = new AbortController();
   process.once('SIGINT', () => controller.abort());
   const model = values.model ?? 'mock/scripted';
@@ -46,6 +63,7 @@ async function main(): Promise<number> {
     ...(values.config ? { config: await readFile(values.config, 'utf8') } : {}),
     ...(values.home ? { home: resolve(values.home) } : {}),
     stepTimeoutMs: timeout * 1000,
+    ...counts,
     ...(values.verbose
       ? { logger: createLogger({ write: (line) => process.stderr.write(`${line}\n`) }) }
       : {}),
@@ -70,6 +88,8 @@ function parse() {
       home: { type: 'string' },
       report: { type: 'string' },
       'step-timeout': { type: 'string' },
+      'wake-seconds': { type: 'string' },
+      'active-agents': { type: 'string' },
       verbose: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
     },

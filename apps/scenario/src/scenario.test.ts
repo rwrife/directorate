@@ -1,4 +1,6 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { silentLogger } from '@directorate/daemon';
@@ -69,6 +71,8 @@ describe('the v0.1 scenario', () => {
       home,
       ...fast,
       wakeLimits: { experts: 1 },
+      wakeSeconds: 900,
+      activeAgents: 1,
     });
 
     expect(report.steps.map((s) => [s.id, s.status])).toEqual([
@@ -86,5 +90,29 @@ describe('the v0.1 scenario', () => {
     );
     expect(report).toMatchObject({ passed: false, reuse: { count: 0, of: 0, rate: null } });
     expect(formatReport(report)).toContain('Reuse rate: n/a');
+    // The company started with the runtime settings asked for.
+    const config = await readFile(join(report.companyDir, 'company.yaml'), 'utf8');
+    expect(config).toMatch(/max_active_agents: 1\n/);
+    expect(config).toMatch(/runtime:\n {2}max_seconds_per_wake: 900\n/);
   }, 60_000);
+
+  it('stops before the first step when the model does not answer', async () => {
+    // Like a retired service: every request gets a plain-text OK.
+    const server = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('OK\r\n');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    try {
+      const config = `schema: 1\nproviders:\n  gone:\n    kind: openai-compatible\n    base_url: http://127.0.0.1:${port}/v1\n`;
+      await expect(
+        runScenario({ model: 'gone/some-model', config, home, ...fast }),
+      ).rejects.toThrow(
+        "gone/some-model did not answer: The server answered with something not JSON (HTTP 200, text/plain): OK; check the provider's base_url",
+      );
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
 });

@@ -22,7 +22,7 @@ Running real models exposes gaps that the demo model hides:
 ### Resilient model calls
 
 - **Retries in the adapter.** The OpenAI-compatible provider retries transient failures with exponential backoff and jitter (1 s, then 2 s, 4 s and 8 s, at most 4 retries). Transient means HTTP 408, 409, 429 and 5xx, network errors and timeouts. It waits as long as `Retry-After` asks when the response gives one. It never waits past the request's abort signal or past 60 seconds in total. Authentication, bad-request and unknown-model errors fail at once. The `model.called` entry records the call that answered, with the attempts it took.
-- **Pacing.** A provider in `config.yaml` may set `requests_per_minute`. Every wake on that provider shares one limiter, which spaces requests out instead of bursting into a 429. Hosted free tiers need this: GitHub Models allows about 15 requests a minute on its smaller models.
+- **Pacing.** A provider in `config.yaml` may set `requests_per_minute`. Every wake on that provider shares one limiter, which spaces requests out instead of bursting into a 429. Hosted free tiers need this, since some allow only a few requests a minute.
 - **Failed wakes are retried.** When a wake fails because of its provider (rate limited, unavailable, timed out or interrupted), the scheduler wakes the agent again for what is still unread after a backoff: 30 seconds, doubling to at most 15 minutes, and reset by a wake that succeeds. Failures that retrying cannot fix, such as an unknown model or a missing key, are logged once and wait for the next trigger. The backoff is local scheduling, like budget holds; nothing new goes in the ledger.
 
 ### First-run commands
@@ -49,7 +49,9 @@ The v0.1 scenario is code, not a test: `apps/scenario`, a private workspace pack
 
   v0.1 needs both at 100% on the scenario's questions. The definition of done is "measurably", and these are the measures; larger samples come with later scenarios.
 - **CI.** The CI workflow runs the scenario on `mock/scripted`, so it can never drift from what the demo model does.
-- **The real-provider run.** A second workflow, `scenario.yml`, starts by hand with the model as input and defaults to `openai/gpt-4.1-mini` on GitHub Models. It reaches GitHub Models through its own `GITHUB_TOKEN` with the `models: read` permission, so no secret has to be added. It uploads the report and the company folder, ledger included, as artifacts. The same command runs locally against Ollama, OpenAI or any other compatible server. Only the scenario's synthetic company is sent to the model.
+- **The real-provider run.** A second workflow, `scenario.yml`, starts by hand with the model as input. By default it installs Ollama on the runner and runs an open model on its CPU, so no secret has to be added and nothing is paid for. It can instead use any OpenAI-compatible API, with the key in the `SCENARIO_API_KEY` secret. It uploads the report and the company folder, ledger included, as artifacts. The same command runs locally against Ollama, OpenAI or any other compatible server. Only the scenario's synthetic company is sent to the model.
+
+  *Amended:* the run first used GitHub Models through the workflow's own token, but GitHub Models was retired on 2026-07-30: its endpoint now answers every request with a plain-text `OK`. The provider treats an answer that is not JSON as unavailable and not worth retrying, naming the status, content type and the start of the body. The scenario asks the model for one word before its steps, so a provider that cannot answer stops it at once. A model on a CPU is slow, so the scenario takes `--wake-seconds` and `--active-agents`, which it writes into the company's `runtime` and `concurrency` settings.
 
 ### Packaging and release
 
@@ -65,7 +67,7 @@ The v0.1 scenario is code, not a test: `apps/scenario`, a private workspace pack
 2. **Resilient model calls:** adapter retries, `requests_per_minute` pacing, and retried failed wakes.
 3. **First-run commands:** `provider add|list|remove|test` with config reload, and `company model`.
 4. **The scenario:** `apps/scenario`, its report and reuse measures, and its CI run on the demo model.
-5. **The real-provider run:** `scenario.yml` on GitHub Models, and the fixes to prompts, context and tools it shows are needed.
+5. **The real-provider run:** `scenario.yml` on Ollama or an OpenAI-compatible API, and the fixes to prompts, context and tools it shows are needed.
 6. **Packaging and release:** the bundled `directorate` package, the template lookup and the release workflow.
 7. **v0.1.0:** `CHANGELOG.md`, README install and quickstart, the version bump and the tag.
 
@@ -82,7 +84,7 @@ The v0.1 scenario is code, not a test: `apps/scenario`, a private workspace pack
 - A real model will find weaknesses the demo model cannot, in prompts, context and tool descriptions. Step 5 is open-ended on purpose, and v0.1 ships once the scenario passes on one real provider, not on every model.
 - Retries and pacing slow a wake down rather than failing it, so a busy provider shows up as longer wakes and fewer escalations. The wake deadline still bounds every wake.
 - Bundling makes Rolldown a direct build-time dependency; it was already installed through Vitest, so the lockfile gains no packages. The workspace packages stay unbundled for development and tests, and only the release package is bundled.
-- GitHub Models' free tier limits how often the real-provider run can go: a few runs a day on a small model. That is enough for releases, not for every change.
+- The real-provider run is slow on Ollama, since a runner has no GPU and only a small model fits, and it costs money on a hosted API. Either way it suits releases, not every change.
 
 ## Related
 
