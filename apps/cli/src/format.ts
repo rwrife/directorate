@@ -1,12 +1,20 @@
 import type {
   AgentDetail,
   AgentSummary,
+  AuditInfo,
+  CancellationInfo,
   ChannelInfo,
   CompanyDetail,
   CompanySummary,
   EventRecord,
+  GoalDetail,
+  GoalSummary,
+  InitiativeDetail,
+  InitiativeTree,
   MessageInfo,
   OrgProblemInfo,
+  TaskDetail,
+  TaskSummary,
   WakeSummary,
 } from '@directorate/shared';
 
@@ -192,6 +200,205 @@ export const MESSAGE_ID_PREFIX = 10;
 
 function minute(iso: string): string {
   return iso.slice(0, 16).replace('T', ' ');
+}
+
+export function goalRows(goals: readonly GoalSummary[]): string {
+  return table(
+    ['id', 'status', 'priority', 'progress', 'title'],
+    goals.map((g) => [g.id, g.status, g.priority, progress(g), g.title]),
+  );
+}
+
+function progress(item: { tasks: number; tasksDone: number; initiatives?: number }): string {
+  const tasks = `${item.tasksDone}/${item.tasks} tasks done`;
+  return item.initiatives === undefined
+    ? tasks
+    : `${count(item.initiatives, 'initiative')}, ${tasks}`;
+}
+
+/** A goal, its definition of done, and its initiatives with their tasks. */
+export function goalCard(goal: GoalDetail): string {
+  const lines = [
+    `${goal.title} (${goal.id})`,
+    fields([
+      ['status', goal.status],
+      ['priority', goal.priority],
+      ['owner', goal.owner?.name ?? '(none)'],
+      ['sign-off', goal.signOffRequired ? 'required' : 'not required'],
+      ['auditor', goal.auditor?.name ?? '(the Board)'],
+      ['progress', progress(goal)],
+      ['set', minute(goal.createdAt)],
+    ]),
+    '',
+    'Outcome',
+    indent(goal.outcome),
+    '',
+    'Definition of done',
+    ...goal.dod.map((d) => `  - ${d}`),
+    '',
+    'Initiatives',
+    goal.initiativeList.length > 0
+      ? goal.initiativeList.map((i) => indent(initiativeBranch(i))).join('\n')
+      : '  (none yet: the CEO plans them)',
+  ];
+  lines.push(...auditLines(goal.audits));
+  if (goal.signOffs.length > 0) {
+    lines.push(
+      '',
+      'Sign-off',
+      ...goal.signOffs.map(
+        (s) =>
+          `  ${minute(s.at)}  ${s.approved ? 'approved' : 'rejected'}${s.note ? `: ${s.note}` : ''}`,
+      ),
+    );
+  }
+  lines.push(...cancellationLines(goal.cancellation));
+  return lines.join('\n');
+}
+
+function initiativeBranch(initiative: InitiativeTree): string {
+  const head = `${initiative.id}  ${initiative.status}  ${initiative.title} (${initiative.owner.name}, ${initiative.tasksDone}/${initiative.tasks} tasks done)`;
+  if (initiative.taskList.length === 0) return head;
+  return [head, indent(taskRows(initiative.taskList, { header: false }))].join('\n');
+}
+
+export function initiativeCard(initiative: InitiativeDetail): string {
+  const lines = [
+    `${initiative.title} (${initiative.id})`,
+    fields([
+      ['status', initiative.status],
+      ['goal', `${initiative.goalTitle} (${initiative.goal})`],
+      ['owner', initiative.owner.name],
+      ['created by', initiative.createdBy.name],
+      ['auditor', initiative.auditor?.name ?? '(the Board)'],
+      ['progress', progress(initiative)],
+    ]),
+    '',
+    'Scope',
+    indent(initiative.scope),
+    '',
+    'Definition of done',
+    ...initiative.dod.map((d) => `  - ${d}`),
+    '',
+    'Tasks',
+    initiative.taskList.length > 0 ? indent(taskRows(initiative.taskList)) : '  (none yet)',
+    ...auditLines(initiative.audits),
+    ...cancellationLines(initiative.cancellation),
+  ];
+  return lines.join('\n');
+}
+
+/** Tasks as a table; the status notes a stall or an escalation. */
+export function taskRows(
+  tasks: readonly TaskSummary[],
+  options: { header?: boolean } = {},
+): string {
+  const text = table(
+    ['id', 'status', 'assignee', 'gates', 'title'],
+    tasks.map((t) => [t.id, taskStatus(t), t.assignee.name, t.gates.join(', '), t.title]),
+  );
+  return options.header === false ? text.split('\n').slice(1).join('\n') : text;
+}
+
+function taskStatus(task: TaskSummary): string {
+  const round = task.status === 'in_review' && task.round > 1 ? ` (round ${task.round})` : '';
+  const flag = task.escalatedTo
+    ? `, escalated to ${task.escalatedTo.name}`
+    : task.stalled
+      ? ', stalled'
+      : '';
+  return `${task.status}${round}${flag}`;
+}
+
+export function taskCard(task: TaskDetail): string {
+  const lines = [
+    `${task.title} (${task.id})`,
+    fields([
+      ['status', taskStatus(task)],
+      ['assignee', task.assignee.name],
+      ['goal', `${task.goalTitle} (${task.goal})`],
+      ['initiative', `${task.initiativeTitle} (${task.initiative})`],
+      ['created by', task.createdBy.name],
+      ['kinds', task.kinds.length > 0 ? task.kinds.join(', ') : '(none)'],
+      ['due', task.due ? minute(task.due) : '-'],
+      ['last activity', minute(task.lastActivityAt)],
+    ]),
+    '',
+    'Description',
+    indent(task.description),
+    '',
+    'Definition of done',
+    ...task.dod.map((d) => `  - ${d}`),
+    '',
+    task.round > 0 ? `Gates (round ${task.round})` : 'Gates',
+    indent(
+      table(
+        ['gate', 'reviewer', 'verdict'],
+        task.reviewers.map((r) => [
+          r.gate,
+          r.reviewer?.name ?? '(the Board)',
+          r.verdict?.replace('_', ' ') ?? (task.status === 'in_review' ? 'pending' : '-'),
+        ]),
+      ),
+    ),
+  ];
+  const latest = task.submissions.at(-1);
+  if (latest) {
+    lines.push(
+      '',
+      `Result (round ${latest.round}, ${minute(latest.at)})`,
+      indent(latest.summary),
+      '',
+      indent(latest.result),
+    );
+  }
+  if (task.reviews.length > 0) {
+    lines.push('', 'Reviews');
+    for (const r of task.reviews) {
+      lines.push(
+        `  ${minute(r.at)}  round ${r.round}  ${r.gate}  ${r.reviewer.name}  ${r.verdict.replace('_', ' ')}`,
+        ...r.findings.map((f) => `    - ${f}`),
+      );
+    }
+  }
+  if (task.updates.length > 0) {
+    lines.push(
+      '',
+      'Updates',
+      ...task.updates.map(
+        (u) => `  ${minute(u.at)}  ${(u.status ?? '-').padEnd(11)}  ${u.note || '-'}`,
+      ),
+    );
+  }
+  if (task.escalations.length > 0) {
+    lines.push(
+      '',
+      'Escalations',
+      ...task.escalations.map(
+        (e) =>
+          `  ${minute(e.at)}  level ${e.level} to ${e.to.name} (${e.reason})${e.current ? '' : ', resolved'}`,
+      ),
+    );
+  }
+  lines.push(...cancellationLines(task.cancellation));
+  return lines.join('\n');
+}
+
+function auditLines(audits: readonly AuditInfo[]): string[] {
+  if (audits.length === 0) return [];
+  return [
+    '',
+    'Audits',
+    ...audits.map((a) => `  ${minute(a.at)}  ${a.by.name}  ${a.verdict}: ${a.notes}`),
+  ];
+}
+
+function cancellationLines(cancellation: CancellationInfo | null): string[] {
+  if (!cancellation) return [];
+  return [
+    '',
+    `Cancelled by ${cancellation.by.name} ${minute(cancellation.at)}: ${cancellation.reason}`,
+  ];
 }
 
 const PAYLOAD_PREVIEW = 100;

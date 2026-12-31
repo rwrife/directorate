@@ -1,7 +1,13 @@
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { type ParseArgsConfig, parseArgs } from 'node:util';
-import { AUTONOMY_LEVELS, type Autonomy, type EventRecord } from '@directorate/shared';
+import {
+  AUTONOMY_LEVELS,
+  type Autonomy,
+  type EventRecord,
+  WORK_PRIORITIES,
+  type WorkPriority,
+} from '@directorate/shared';
 import { ApiRequestError, type DaemonClient, DaemonUnreachableError } from './client.js';
 import {
   DaemonNotRunningError,
@@ -18,10 +24,15 @@ import {
   companyRows,
   eventLine,
   fields,
+  goalCard,
+  goalRows,
+  initiativeCard,
   MESSAGE_ID_PREFIX,
   messageLines,
   orgProblems,
   table,
+  taskCard,
+  taskRows,
   wakeLines,
 } from './format.js';
 import { type SpawnDaemon, spawnDaemon } from './spawn.js';
@@ -353,6 +364,171 @@ const COMMANDS: readonly Command[] = [
           ctx.out(`(${page.total - page.data.length} earlier messages; use --limit to see more)`);
         }
         ctx.out(messageLines(page.data));
+      }
+      return 0;
+    },
+  },
+  {
+    name: ['goal', 'set'],
+    args: ['<slug>', '<title>'],
+    summary: 'Set a goal for the CEO to plan and the company to deliver',
+    options: {
+      outcome: { type: 'string' },
+      dod: { type: 'string', multiple: true },
+      priority: { type: 'string' },
+      'sign-off': { type: 'boolean' },
+    },
+    optionHelp: [
+      ['--outcome <text>', 'What success looks like (required)'],
+      ['--dod <criterion>', 'A checkable criterion of done; repeat for more (at least one)'],
+      ['--priority <level>', `${WORK_PRIORITIES.join(', ')} (default normal)`],
+      ['--sign-off', 'Require your sign-off before the goal closes'],
+    ],
+    run: async (ctx) => {
+      const [slug, title] = ctx.args as [string, string];
+      const values = ctx.values as Record<string, unknown>;
+      const outcome = values.outcome as string | undefined;
+      const dod = (values.dod as string[] | undefined) ?? [];
+      const priority = values.priority as string | undefined;
+      if (!outcome) throw new UsageError('--outcome is required');
+      if (dod.length === 0) throw new UsageError('Give at least one --dod criterion');
+      if (priority !== undefined && !(WORK_PRIORITIES as readonly string[]).includes(priority)) {
+        throw new UsageError(`--priority must be one of: ${WORK_PRIORITIES.join(', ')}`);
+      }
+      const { client } = await discover(ctx.home);
+      const { data } = await client.setGoal(slug, {
+        title,
+        outcome,
+        dod,
+        ...(priority ? { priority: priority as WorkPriority } : {}),
+        signOffRequired: values['sign-off'] === true,
+      });
+      if (ctx.json) ctx.print(data);
+      else ctx.out(`Set goal ${data.id} for ${data.owner?.name ?? 'the company'}: ${data.title}`);
+      return 0;
+    },
+  },
+  {
+    name: ['goal', 'list'],
+    args: ['<slug>'],
+    summary: "List a company's goals, open ones first",
+    run: async (ctx) => {
+      const { client } = await discover(ctx.home);
+      const goals = await client.goals(ctx.args[0] as string);
+      if (ctx.json) ctx.print(goals);
+      else if (goals.length === 0)
+        ctx.out(
+          'No goals yet. Set one with: directorate goal set <slug> <title> --outcome <text> --dod <criterion>',
+        );
+      else ctx.out(goalRows(goals));
+      return 0;
+    },
+  },
+  {
+    name: ['goal', 'show'],
+    args: ['<slug>', '<goal>'],
+    summary: 'Show a goal with its initiatives and tasks (by id or a unique prefix)',
+    run: async (ctx) => {
+      const [slug, ref] = ctx.args as [string, string];
+      const { client } = await discover(ctx.home);
+      const goal = await client.goal(slug, ref);
+      if (ctx.json) ctx.print(goal);
+      else ctx.out(goalCard(goal));
+      return 0;
+    },
+  },
+  {
+    name: ['goal', 'sign-off'],
+    args: ['<slug>', '<goal>'],
+    summary: 'Approve an audited goal that awaits your sign-off, or reject it',
+    options: { reject: { type: 'boolean' }, note: { type: 'string' } },
+    optionHelp: [
+      ['--reject', 'Send the goal back to the CEO instead of closing it'],
+      ['--note <text>', 'Why, for the record'],
+    ],
+    run: async (ctx) => {
+      const [slug, ref] = ctx.args as [string, string];
+      const note = ctx.values.note as string | undefined;
+      const { client } = await discover(ctx.home);
+      const { data } = await client.signOffGoal(slug, ref, {
+        approved: ctx.values.reject !== true,
+        ...(note ? { note } : {}),
+      });
+      if (ctx.json) ctx.print(data);
+      else
+        ctx.out(
+          data.status === 'closed'
+            ? `Approved: ${data.title} is closed`
+            : `Rejected: ${data.title} is ${data.status} again`,
+        );
+      return 0;
+    },
+  },
+  {
+    name: ['initiative', 'show'],
+    args: ['<slug>', '<initiative>'],
+    summary: 'Show an initiative and its tasks',
+    run: async (ctx) => {
+      const [slug, ref] = ctx.args as [string, string];
+      const { client } = await discover(ctx.home);
+      const initiative = await client.initiative(slug, ref);
+      if (ctx.json) ctx.print(initiative);
+      else ctx.out(initiativeCard(initiative));
+      return 0;
+    },
+  },
+  {
+    name: ['task', 'list'],
+    args: ['<slug>'],
+    summary: 'List open tasks',
+    options: { assignee: { type: 'string' }, status: { type: 'string' } },
+    optionHelp: [
+      ['--assignee <agent>', 'Only tasks assigned to this handle or agent id'],
+      ['--status <status>', 'A task status, open (the default) or all'],
+    ],
+    run: async (ctx) => {
+      const [slug] = ctx.args as [string];
+      const assignee = ctx.values.assignee as string | undefined;
+      const status = ctx.values.status as string | undefined;
+      const { client } = await discover(ctx.home);
+      const tasks = await client.tasks(slug, {
+        ...(assignee ? { assignee } : {}),
+        ...(status ? { status } : {}),
+      });
+      if (ctx.json) ctx.print(tasks);
+      else if (tasks.length === 0)
+        ctx.out(status && status !== 'open' ? 'No tasks' : 'No open tasks');
+      else ctx.out(taskRows(tasks));
+      return 0;
+    },
+  },
+  {
+    name: ['task', 'show'],
+    args: ['<slug>', '<task>'],
+    summary: 'Show a task with its result, reviews and escalations',
+    run: async (ctx) => {
+      const [slug, ref] = ctx.args as [string, string];
+      const { client } = await discover(ctx.home);
+      const task = await client.task(slug, ref);
+      if (ctx.json) ctx.print(task);
+      else ctx.out(taskCard(task));
+      return 0;
+    },
+  },
+  {
+    name: ['work', 'cancel'],
+    args: ['<slug>', '<item>', '<reason>'],
+    summary: 'Cancel a goal, initiative or task, and everything still open under it',
+    run: async (ctx) => {
+      const [slug, ref, reason] = ctx.args as [string, string, string];
+      const { client } = await discover(ctx.home);
+      const { data } = await client.cancelWork(slug, ref, { reason });
+      if (ctx.json) ctx.print(data);
+      else {
+        const others = data.cancelled.length - 1;
+        ctx.out(
+          `Cancelled ${data.kind} ${data.item}${others > 0 ? ` and ${others} open item${others === 1 ? '' : 's'} under it` : ''}`,
+        );
       }
       return 0;
     },

@@ -388,6 +388,13 @@ Sandboxed execution, egress allowlists, secrets in the OS keychain (encrypted-fi
 | `GET /v1/companies/:slug/channels` | `#company`, every department channel, and direct conversations that have messages. |
 | `GET /v1/companies/:slug/channels/:channel/messages?limit` | The latest messages of a channel, named by id, `#name` or `@handle` (a DM with the Board). |
 | `POST /v1/companies/:slug/messages` | The Board posts to `@handle`, `#company`, `#<department>` or a channel id; `@mentions` are resolved now. |
+| `GET`, `POST /v1/companies/:slug/goals` | List goals, open ones first; the Board sets a goal for the CEO, with an outcome, a definition of done, a priority and whether it needs the Board's sign-off. |
+| `GET /v1/companies/:slug/goals/:goal` | A goal with its initiatives and their tasks, audits, sign-offs and auditor. Work items are named by id or a unique prefix of one. |
+| `POST /v1/companies/:slug/goals/:goal/sign-off` | The Board approves (closes) or rejects (reopens) an audited goal that awaits its sign-off. |
+| `GET /v1/companies/:slug/initiatives/:initiative` | An initiative with its scope, tasks, auditor and audits. |
+| `GET /v1/companies/:slug/tasks?assignee&status` | Tasks, open ones unless `status` is a task status or `all`, with stalls and escalations flagged. |
+| `GET /v1/companies/:slug/tasks/:task` | A task with its gates and reviewers, submitted results, reviews, updates and escalations. |
+| `POST /v1/companies/:slug/work/:item/cancel` | The Board cancels a goal, initiative or task, and every open item under it. |
 | `GET /v1/companies/:slug/events?after&limit` | Page through this office's copy of the ledger by local `seq`. |
 | `POST /v1/daemon/shutdown` | Stop the daemon gracefully. |
 | WS `/v1/events/stream?company&after` | Backlog after the cursor, a `caught_up` marker, then live events. |

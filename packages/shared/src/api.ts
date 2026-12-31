@@ -5,6 +5,18 @@ import type { SignedEvent } from './events.js';
 import { MESSAGE_BODY_MAX } from './messaging.js';
 import type { AgentStatus, HireSource } from './org.js';
 import type { WakeLimit, WakeOutcome } from './wake.js';
+import {
+  type AuditVerdict,
+  definitionOfDoneSchema,
+  type EscalationReason,
+  type GoalStatus,
+  type InitiativeStatus,
+  type ReviewVerdict,
+  type TaskStatus,
+  WORK_PRIORITIES,
+  type WorkItemKind,
+  type WorkPriority,
+} from './work.js';
 
 /**
  * The daemon's client API, version 1 (ADR-0003, docs/ARCHITECTURE.md section 12). Requests are
@@ -223,6 +235,176 @@ export interface MessagesPage extends ListResponse<MessageInfo> {
 
 export const MESSAGES_PAGE_DEFAULT = 50;
 export const MESSAGES_PAGE_MAX = 500;
+
+/** `POST /v1/companies/:slug/goals`: the Board sets a goal for the CEO (ADR-0025). */
+export const setGoalRequestSchema = z.strictObject({
+  title: z.string().trim().min(1).max(200),
+  outcome: z.string().trim().min(1).max(4000),
+  dod: definitionOfDoneSchema,
+  priority: z.enum(WORK_PRIORITIES).default('normal'),
+  signOffRequired: z.boolean().default(false),
+});
+export type SetGoalRequest = z.input<typeof setGoalRequestSchema>;
+
+/** `POST /v1/companies/:slug/goals/:goal/sign-off`: the Board approves or rejects an audited goal. */
+export const signOffGoalRequestSchema = z.strictObject({
+  approved: z.boolean(),
+  note: z.string().trim().max(2000).default(''),
+});
+export type SignOffGoalRequest = z.input<typeof signOffGoalRequestSchema>;
+
+/** `POST /v1/companies/:slug/work/:item/cancel`: the Board cancels a goal, initiative or task. */
+export const cancelWorkRequestSchema = z.strictObject({
+  reason: z.string().trim().min(1).max(1000),
+});
+export type CancelWorkRequest = z.infer<typeof cancelWorkRequestSchema>;
+
+/** Someone who acts on work: `board`, `system` or an agent, with a name to show. */
+export interface ActorRef {
+  id: string;
+  /** `board`, `system` or `@handle`. */
+  name: string;
+}
+
+export interface AuditInfo {
+  by: ActorRef;
+  verdict: AuditVerdict;
+  notes: string;
+  at: string;
+}
+
+export interface SignOffInfo {
+  approved: boolean;
+  note: string;
+  at: string;
+}
+
+export interface CancellationInfo {
+  /** The item that was cancelled; its open children were cancelled with it. */
+  item: string;
+  by: ActorRef;
+  reason: string;
+  at: string;
+}
+
+/** `GET /v1/companies/:slug/goals`. */
+export interface GoalSummary {
+  id: string;
+  title: string;
+  status: GoalStatus;
+  priority: WorkPriority;
+  signOffRequired: boolean;
+  /** The CEO when the goal was set. */
+  owner: ActorRef | null;
+  initiatives: number;
+  tasks: number;
+  tasksDone: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** `GET /v1/companies/:slug/goals/:goal`, where `goal` is an id or a unique prefix of one. */
+export interface GoalDetail extends GoalSummary {
+  outcome: string;
+  dod: string[];
+  /** Who audits the goal once its initiatives are finished. */
+  auditor: ActorRef | null;
+  audits: AuditInfo[];
+  signOffs: SignOffInfo[];
+  cancellation: CancellationInfo | null;
+  initiativeList: InitiativeTree[];
+}
+
+export interface InitiativeSummary {
+  id: string;
+  goal: string;
+  title: string;
+  status: InitiativeStatus;
+  owner: ActorRef;
+  tasks: number;
+  tasksDone: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface InitiativeTree extends InitiativeSummary {
+  taskList: TaskSummary[];
+}
+
+/** `GET /v1/companies/:slug/initiatives/:initiative`. */
+export interface InitiativeDetail extends InitiativeTree {
+  goalTitle: string;
+  scope: string;
+  dod: string[];
+  createdBy: ActorRef;
+  auditor: ActorRef | null;
+  audits: AuditInfo[];
+  cancellation: CancellationInfo | null;
+}
+
+export interface EscalationInfo {
+  to: ActorRef;
+  level: number;
+  reason: EscalationReason;
+  at: string;
+  /** Raised since anyone last worked on the task. */
+  current: boolean;
+}
+
+/** `GET /v1/companies/:slug/tasks?assignee&status`: open tasks unless `status` says otherwise. */
+export interface TaskSummary {
+  id: string;
+  initiative: string;
+  goal: string;
+  title: string;
+  status: TaskStatus;
+  assignee: ActorRef;
+  kinds: string[];
+  /** The gates it must pass: departments, or `acceptance`. */
+  gates: string[];
+  /** The latest submission's round; 0 before the first. */
+  round: number;
+  due: string | null;
+  lastActivityAt: string;
+  /** It has missed a heartbeat since anyone last worked on it. */
+  stalled: boolean;
+  /** Whom it was last escalated to since anyone last worked on it. */
+  escalatedTo: ActorRef | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** `GET /v1/companies/:slug/tasks/:task`. */
+export interface TaskDetail extends TaskSummary {
+  goalTitle: string;
+  initiativeTitle: string;
+  description: string;
+  dod: string[];
+  createdBy: ActorRef;
+  /** Rounds in which changes were requested. */
+  changesRequested: number;
+  /** Each gate's reviewer and its verdict in the current round, if any. */
+  reviewers: { gate: string; reviewer: ActorRef | null; verdict: ReviewVerdict | null }[];
+  updates: { status: 'in_progress' | 'blocked' | null; note: string; at: string }[];
+  submissions: { round: number; summary: string; result: string; at: string }[];
+  reviews: {
+    round: number;
+    gate: string;
+    reviewer: ActorRef;
+    verdict: ReviewVerdict;
+    findings: string[];
+    at: string;
+  }[];
+  escalations: EscalationInfo[];
+  cancellation: CancellationInfo | null;
+}
+
+/** What a cancellation did: the item named and every open child cancelled with it. */
+export interface CancelResult {
+  item: string;
+  kind: WorkItemKind;
+  cancelled: string[];
+}
 
 /** Every successful response wraps its result in `data`. */
 export interface DataResponse<T> {
