@@ -79,6 +79,7 @@ describe('foundCompany', () => {
       createdAt: clock.now(),
       genesis: genesis.id,
       boardSince: null,
+      adoption: null,
     });
     expect(current.boards).toEqual({});
     expect(current.offices).toEqual({

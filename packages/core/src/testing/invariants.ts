@@ -1,5 +1,5 @@
 import { needsBoardSignature, type SignedEvent } from '@directorate/shared';
-import { newestInPast } from '../causal.js';
+import { inCausalPast, newestInPast } from '../causal.js';
 import { compareEventOrder, verifyBoardSignature, verifyEventSignature } from '../events.js';
 import { isTrustFact } from '../trust.js';
 import type { SimulatedNetwork } from './network.js';
@@ -16,7 +16,8 @@ import type { SimulatedNetwork } from './network.js';
  *    on any branch, trust facts included (ADR-0030).
  * 8. In a company with Board keys, the Board's entries take effect only with a valid signature by
  *    a Board key the company enrolled for their office, and never beyond the frontier of that
- *    key's removal; trust facts never after it in fold order (ADR-0030).
+ *    key's removal; trust facts never after it in fold order. In a company that adopted Board keys
+ *    an unsigned one may, if it is in the adoption's causal past and not excluded (ADR-0030).
  *
  * The others join as the features they guard land (ADR-0029, ADR-0030).
  */
@@ -65,12 +66,16 @@ export async function meshViolations(network: SimulatedNetwork): Promise<string[
     }
 
     if (!state.company?.boardSince) continue;
+    const adoption = state.company.adoption;
+    const adopted = adoption ? byId.get(adoption.entry) : undefined;
+    const excluded = new Set(adoption?.excluded ?? []);
     for (const event of events) {
       if (rejected.has(event.id) || !needsBoardSignature(event)) continue;
       const board = event.board && state.boards[event.board.key];
-      if (!board || board.office !== event.office || !verifyBoardSignature(event)) {
-        violations.push(`${where(event)} took effect without a Board key's signature`);
-      }
+      if (board && board.office === event.office && verifyBoardSignature(event)) continue;
+      if (adopted && !excluded.has(event.id) && (await inCausalPast(office.store, event, adopted)))
+        continue;
+      violations.push(`${where(event)} took effect without a Board key's signature`);
     }
     for (const board of Object.values(state.boards)) {
       const removal = board.removedBy ? byId.get(board.removedBy) : undefined;

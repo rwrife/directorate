@@ -53,9 +53,12 @@ export interface CompanyProfile {
   readonly genesis: string;
   /**
    * The entry from which the Board's entries need a Board signature (ADR-0030): the genesis entry
-   * of a company founded with a Board key. Null in a company made before Board keys.
+   * of a company founded with a Board key, or the adoption of one made before Board keys. Null in
+   * a company made before Board keys until it is adopted.
    */
   readonly boardSince: string | null;
+  /** The decisions the Board excluded when it adopted Board keys; null unless it did. */
+  readonly adoption: { readonly entry: string; readonly excluded: readonly string[] } | null;
 }
 
 /** A Board device: an office's Board key, which lets it act for the Board (ADR-0030). */
@@ -95,6 +98,9 @@ export interface CompanyState {
  * voids the removed office's entries beyond its frontier, however early they sort, and the Board's
  * entries count only with a Board key's signature.
  */
+/** Why a company made before Board keys refuses Board keys until the Board adopts them. */
+export const ADOPT_FIRST = 'Run `board adopt` at the office that founded this company';
+
 export const companyProjection: Projection<CompanyState> = {
   name: 'company',
   initial: () => ({ company: null, offices: {}, boards: {}, rejected: [] }),
@@ -145,6 +151,7 @@ function applyCompanyEvent(state: CompanyState, event: SignedEvent): CompanyStat
         createdAt: event.ts,
         genesis: event.id,
         boardSince: boardKey ? event.id : null,
+        adoption: null,
       },
       boards: boardKey
         ? {
@@ -241,9 +248,16 @@ function applyCompanyEvent(state: CompanyState, event: SignedEvent): CompanyStat
     case EVENT_TYPES.boardEnrolled: {
       const parsed = parsePayload(boardEnrolledPayloadSchema, event.payload);
       if (!parsed.ok) return reject(parsed.reason);
-      const { key, office, name } = parsed.value;
+      const { key, office, name, adoption } = parsed.value;
       if (event.actor !== 'board') return reject('Only the Board can enroll a Board key');
-      if (!state.company.boardSince) return reject('This company was made before Board keys');
+      const company = state.company;
+      if (adoption) {
+        if (company.boardSince) return reject('The company already has Board keys');
+        if (event.office !== company.foundingOffice || office !== company.foundingOffice)
+          return reject('Only the office that founded the company adopts Board keys, with its own');
+      } else if (!company.boardSince) {
+        return reject(ADOPT_FIRST);
+      }
       if (state.offices[office]?.status !== 'enrolled') return reject('Office is not enrolled');
       const existing = state.boards[key];
       if (existing) return reject(`Board key is already ${existing.status}`);
@@ -251,6 +265,13 @@ function applyCompanyEvent(state: CompanyState, event: SignedEvent): CompanyStat
         return reject('The office already has a Board key');
       return {
         ...state,
+        company: adoption
+          ? {
+              ...company,
+              boardSince: event.id,
+              adoption: { entry: event.id, excluded: [...adoption.excluded] },
+            }
+          : company,
         boards: {
           ...state.boards,
           [key]: { key, office, name, status: 'enrolled', enrolledBy: event.id, removedBy: null },

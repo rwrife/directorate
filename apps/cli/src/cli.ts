@@ -32,6 +32,7 @@ import {
   resolveHome,
 } from './discovery.js';
 import {
+  adoptionLines,
   agentCard,
   agentRows,
   approvalCard,
@@ -327,6 +328,42 @@ const COMMANDS: readonly Command[] = [
       else
         ctx.out(
           `${revoked.office.name} (${revoked.office.id}) can no longer act for the Board. Offices refuse its Board entries once they hear of it.`,
+        );
+      return 0;
+    },
+  },
+  {
+    name: ['board', 'adopt'],
+    args: ['<slug>'],
+    summary:
+      'Let a company made before Board keys adopt them, at the office that founded it; lists its unsigned Board decisions first',
+    options: { exclude: { type: 'string', multiple: true }, confirm: { type: 'boolean' } },
+    optionHelp: [
+      [
+        '--exclude <id>',
+        'A decision the Board did not make, which stops counting; repeat for more',
+      ],
+      ['--confirm', 'Adopt Board keys; without it, only lists the decisions'],
+    ],
+    run: async (ctx) => {
+      const slug = ctx.args[0] as string;
+      const exclude =
+        ((ctx.values as Record<string, unknown>).exclude as string[] | undefined) ?? [];
+      const { client } = await discover(ctx.home);
+      if (ctx.values.confirm !== true) {
+        const view = await client.boardAdoption(slug);
+        if (ctx.json) ctx.print(view);
+        else ctx.out(adoptionLines(view, slug, exclude));
+        return 0;
+      }
+      const adopted = await client.adoptBoard(slug, exclude);
+      if (ctx.json) ctx.print(adopted);
+      else
+        ctx.out(
+          [
+            `This office can act for the Board of ${slug} now${adopted.excluded.length > 0 ? `; ${adopted.excluded.length === 1 ? '1 excluded decision no longer counts' : `${adopted.excluded.length} excluded decisions no longer count`}` : ''}.`,
+            `Let other offices act for it with: directorate board grant ${slug} <office>`,
+          ].join('\n'),
         );
       return 0;
     },

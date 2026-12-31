@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { type Actor, ED25519_PUBLIC_KEY_REGEX } from './events.js';
+import { type Actor, ED25519_PUBLIC_KEY_REGEX, EVENT_ID_REGEX } from './events.js';
 import { OFFICE_ID_REGEX } from './ids.js';
 import { MESH_ADDRESSES_MAX, meshAddressSchema } from './mesh.js';
 
@@ -130,11 +130,25 @@ export type AutonomyChangedPayload = z.infer<typeof autonomyChangedPayloadSchema
 export const officeEnrolledPayloadSchema = officeIdentitySchema;
 export type OfficeEnrolledPayload = z.infer<typeof officeEnrolledPayloadSchema>;
 
+/** How many decisions an adoption can exclude. */
+export const BOARD_ADOPTION_EXCLUDED_MAX = 1000;
+
 /** Lets an office's Board key act for the Board (ADR-0030). A Board key belongs to one office. */
 export const boardEnrolledPayloadSchema = z.strictObject({
   key: publicKey,
   office: officeId,
   name: displayName,
+  /**
+   * Present when the office that founded a company made before Board keys adopts them with its
+   * own key: the Board decisions in its past that the Board did not make, which do not count.
+   */
+  adoption: z
+    .strictObject({
+      excluded: z
+        .array(z.string().regex(EVENT_ID_REGEX, 'Expected an entry id'))
+        .max(BOARD_ADOPTION_EXCLUDED_MAX),
+    })
+    .optional(),
 });
 export type BoardEnrolledPayload = z.infer<typeof boardEnrolledPayloadSchema>;
 
