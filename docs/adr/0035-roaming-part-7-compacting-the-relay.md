@@ -28,6 +28,10 @@ A bundle is kept when:
 
 Offices that are enrolled but have never written to the relay do not hold anything back. Once they write a state, the others push what they lack, as they do today. A revoked office is not pushed for, so it holds nothing back either.
 
+### Its own entries stay
+
+A device restored from a backup takes back from the relay what its office wrote since the backup, before it writes again ([ADR-0034](0034-roaming-part-6-the-git-relay.md)). The others cannot push those entries for it: the state on its office's ref, written before the restore, says it holds them. So when an office drops bundles, it keeps the entries it wrote itself that they held, in new bundles sealed to itself alone, of up to 1,000 entries each. A full bundle of its own entries alone is never dropped. The rest are merged again at the next compaction, so its own entries end up in a few full bundles. Other offices cannot open those bundles, and take them as not sealed to them. The relay then holds about what offices still need, plus each office's own entries once.
+
 ### When to compact
 
 A round compacts when at least **16 bundles** on its ref can be dropped. Compacting rewrites the ref, so doing it for every bundle would rewrite it every round. The threshold is an option of the round, so tests can lower it.
@@ -36,11 +40,13 @@ To know what each of its bundles holds, an office remembers, for each bundle it 
 
 ### How
 
-The round passes the names to drop to the store with the files it pushes (`RelayStore.push(files, { drop })`). The git store builds a commit with **no parent**, holding the ref's files without the dropped ones plus the new ones, and pushes it with `--force-with-lease` on the commit it built from. If the ref moved, because another device with the office's keys pushed, the push is refused. The store fetches and builds again on what is there, dropping the same names and keeping the other device's new bundles, as a refused push does today.
+The round passes the names to drop to the store with the files it pushes, its own entries from them included (`RelayStore.push(files, { drop })`). The git store builds a commit with **no parent**, holding the ref's files without the dropped ones plus the new ones, and pushes it with `--force-with-lease` on the commit it built from. If the ref moved, because another device with the office's keys pushed, the push is refused. The store fetches and builds again on what is there, dropping the same names and keeping the other device's new bundles, as a refused push does today.
 
 The old commits are then unreachable. A git host removes them when it next collects garbage. A bare repository on a drive keeps them until someone runs `git gc --prune=now` there.
 
 Other offices see the bundles gone at their next fetch. They forget the names they had taken from that ref but which are no longer on it, so what each office remembers stays bounded too. Another device with the same office's keys sees its own taken bundles gone, which today means the relay was made afresh. It then starts over: it takes every bundle again, which the ledger ignores as duplicates, and pushes what the others lack by their states. That costs a round but loses nothing, and two devices with one office's keys only run at once after a restore.
+
+As built (#156): `runRelayRound` takes `compactAt` (16 by default, `RELAY_COMPACT_MIN`) and reports `pushed.dropped` and `pushed.repacked`. Offices this office pushes for are those in `RelayMemory.sent` and those whose state it read this round; one in `sent` whose state it cannot read now keeps every bundle. A bundle holds back nothing when, for every office in it, the office has not forked as this office sees it and the other office's head is at or past its sequence number without a fork. `RelayMemory.bundles` keeps, for each bundle on its ref, the highest sequence number from each office and how many entries it holds; the round fills it when it pushes and by opening bundles it does not know, and forgets bundles no longer on the ref. Other offices forget the names they took from a ref once they are no longer on it. The daemon's `GitRelay` drops files by committing the ref's tree without them and with no parent, removing each with a mode-0 index entry, and pushes with `--force-with-lease=<ref>:<commit it built on>`; a refused lease fetches and builds again. `MemoryRelay` drops them in memory and counts compactions. The simulator compacts at thresholds of one to four in the random phase and two at the end, and the twelve seeds still converge.
 
 ### Views
 

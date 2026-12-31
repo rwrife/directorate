@@ -1477,7 +1477,8 @@ describe('offices with a git relay', () => {
       { maxBuffer: 64 * 1024 * 1024 },
     );
     expect(everything.stdout).toContain('"sig"');
-    expect(everything.stdout).not.toContain('4471');
+    // Spaces never appear in ids or ciphertext, so these could only be the messages themselves.
+    expect(everything.stdout).not.toContain('launch code');
     expect(everything.stdout).not.toContain('from the laptop');
 
     // Each says how it syncs through the relay, and what each office has there. Rounds also run
@@ -1595,7 +1596,7 @@ describe('offices with a git relay', () => {
     for (const [office, names] of await reader.fetch()) {
       for (const name of names.filter((n) => n.startsWith('bundles/'))) {
         const text = (await reader.read(office, name)) as string;
-        expect(text).not.toContain('4471');
+        expect(text).not.toContain('launch code');
         const as = (who: Office) =>
           openRelayFile(text, {
             company: companyId,

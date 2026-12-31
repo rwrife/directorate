@@ -104,15 +104,25 @@ export class GitRelay implements RelayStore {
     }
   }
 
-  async push(files: ReadonlyMap<string, string>): Promise<void> {
+  /**
+   * Pushes `files` onto this office's ref. With `drop`, the commit has no parent, so the files
+   * dropped are no longer reachable from the ref, and it replaces the ref only if nobody pushed
+   * to it since this office fetched it (ADR-0035).
+   */
+  async push(
+    files: ReadonlyMap<string, string>,
+    options: { readonly drop?: readonly string[] } = {},
+  ): Promise<void> {
     await this.#init();
     const { office } = this.#options;
     const ref = `${this.#prefix}${office}`;
+    const drop = options.drop ?? [];
     for (let attempt = 1; ; attempt++) {
       const parent = this.#refs.get(office)?.commit ?? null;
-      const commit = await this.#commit(parent, files);
+      const commit = await this.#commit(parent, files, drop);
+      const lease = drop.length > 0 ? [`--force-with-lease=${ref}:${parent ?? ''}`] : [];
       try {
-        await this.#git(['push', '--quiet', '--no-verify', this.url, `${commit}:${ref}`]);
+        await this.#git(['push', '--quiet', '--no-verify', ...lease, this.url, `${commit}:${ref}`]);
       } catch (error) {
         if (!refused(error) || attempt >= PUSH_ATTEMPTS) throw error;
         // Another device with this office's keys pushed first: build again on top of it.
@@ -121,18 +131,30 @@ export class GitRelay implements RelayStore {
       }
       await this.#git(['update-ref', ref, commit]);
       const names = new Set([...(this.#refs.get(office)?.names ?? []), ...files.keys()]);
+      for (const name of drop) if (!files.has(name)) names.delete(name);
       this.#refs.set(office, { commit, names: [...names].sort() });
       return;
     }
   }
 
-  /** A commit of the parent's files with `files` added or replaced. */
-  async #commit(parent: string | null, files: ReadonlyMap<string, string>): Promise<string> {
+  /**
+   * A commit of the parent's files with `files` added or replaced and `drop` removed; with no
+   * parent when it drops any.
+   */
+  async #commit(
+    parent: string | null,
+    files: ReadonlyMap<string, string>,
+    drop: readonly string[],
+  ): Promise<string> {
     const index = join(this.#options.dir, `relay-index-${randomBytes(6).toString('hex')}`);
     const env = { GIT_INDEX_FILE: index };
     try {
       await this.#git(parent ? ['read-tree', parent] : ['read-tree', '--empty'], { env });
       const records: string[] = [];
+      // Mode 0 and a null id, as long as the repository's ids, remove a path from the index.
+      for (const name of parent ? drop : []) {
+        if (!files.has(name)) records.push(`0 ${'0'.repeat(parent?.length ?? 40)}\t${name}\0`);
+      }
       for (const [name, text] of files) {
         const blob = (await this.#git(['hash-object', '-w', '--stdin'], { input: text })).trim();
         records.push(`100644 ${blob}\t${name}\0`);
@@ -140,7 +162,8 @@ export class GitRelay implements RelayStore {
       await this.#git(['update-index', '-z', '--index-info'], { env, input: records.join('') });
       const tree = (await this.#git(['write-tree'], { env })).trim();
       const message = `Directorate relay: ${files.size} file${files.size === 1 ? '' : 's'} from ${this.#options.office}`;
-      const args = ['commit-tree', tree, '-m', message, ...(parent ? ['-p', parent] : [])];
+      const parents = parent && drop.length === 0 ? ['-p', parent] : [];
+      const args = ['commit-tree', tree, '-m', message, ...parents];
       return (await this.#git(args)).trim();
     } finally {
       await rm(index, { force: true });

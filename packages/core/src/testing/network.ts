@@ -345,7 +345,7 @@ export class SimulatedNetwork {
    */
   async relayRound(
     index: number,
-    options: { bundleSize?: number } = {},
+    options: { bundleSize?: number; compactAt?: number } = {},
   ): Promise<RelayReport | null> {
     if (this.offRelay.has(index)) return null;
     const office = this.office(index);

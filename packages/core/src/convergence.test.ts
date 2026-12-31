@@ -840,6 +840,8 @@ describe('the git relay (simulated)', () => {
   let restored = 0;
   let skipped = 0;
   let resent = 0;
+  let dropped = 0;
+  let repacked = 0;
 
   it.each(Array.from({ length: 12 }, (_, i) => i + 1))(
     'seed %i: offices that reach each other only through the relay, or partly, converge',
@@ -907,13 +909,17 @@ describe('the git relay (simulated)', () => {
         } else if (roll < 0.65) {
           await network.gossip({ dropRate: 0.1, interruptRate: 0.1 });
         } else {
+          // Offices compact their refs early and often, so offices away miss bundles that went.
           const report = await network.relayRound(index, {
             bundleSize: 1 + Math.floor(random() * 5),
+            compactAt: 1 + Math.floor(random() * 4),
           });
           bundles += report?.pushed.bundles ?? 0;
           taken += report?.took.accepted ?? 0;
           skipped += report?.skipped.length ?? 0;
           resent += report?.took.duplicates ?? 0;
+          dropped += report?.pushed.dropped ?? 0;
+          repacked += report?.pushed.repacked ?? 0;
         }
         if (step % 20 === 19) expect(await meshViolations(network)).toEqual([]);
       }
@@ -926,11 +932,13 @@ describe('the git relay (simulated)', () => {
         expect(cycle).toBeLessThan(30);
         let moved = 0;
         for (const office of network.offices) {
-          const report = await network.relayRound(office.index);
+          const report = await network.relayRound(office.index, { compactAt: 2 });
           moved += (report?.took.accepted ?? 0) + (report?.pushed.bundles ?? 0);
           bundles += report?.pushed.bundles ?? 0;
           taken += report?.took.accepted ?? 0;
           skipped += report?.skipped.length ?? 0;
+          dropped += report?.pushed.dropped ?? 0;
+          repacked += report?.pushed.repacked ?? 0;
         }
         if (moved === 0) break;
       }
@@ -958,8 +966,10 @@ describe('the git relay (simulated)', () => {
     },
   );
 
-  it('exercised bundles, revocations, restores and offices that only had the relay', () => {
+  it('exercised bundles, compaction, revocations, restores and offices that only had the relay', () => {
     expect(bundles).toBeGreaterThan(0);
+    expect(dropped).toBeGreaterThan(0);
+    expect(repacked).toBeGreaterThan(0);
     expect(taken).toBeGreaterThan(0);
     expect(viaRelayOnly).toBeGreaterThan(0);
     expect(revoked).toBeGreaterThan(0);

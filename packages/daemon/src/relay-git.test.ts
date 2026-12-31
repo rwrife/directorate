@@ -121,6 +121,37 @@ describe('the git relay', () => {
     await expect(missing.fetch()).rejects.toThrow(/nowhere\.git|repository/i);
   });
 
+  it('drops files by rewriting its ref, unless another device pushed first', async () => {
+    const first = store(DESK, 'first');
+    const second = store(DESK, 'second');
+    const reader = store(LAPTOP, 'reader');
+    const bundle = (n: number) => `bundles/000000000000${n}-AAAAAAAAAAAAAAAAAAAAAA.sealed`;
+    await first.fetch();
+    await first.push(new Map([[bundle(1), 'one']]));
+    await first.push(new Map([[bundle(2), 'two']]));
+    await first.push(new Map([[bundle(3), 'three']]));
+    await second.fetch();
+
+    // The first device compacts: one commit with no parent, and the dropped file is gone.
+    await first.push(new Map([['state.sealed', 'state']]), { drop: [bundle(1), bundle(2)] });
+    const ref = `refs/directorate/${COMPANY}/${DESK}`;
+    expect((await run('git', ['--git-dir', url, 'rev-list', '--count', ref])).stdout.trim()).toBe(
+      '1',
+    );
+    const objects = (await run('git', ['--git-dir', url, 'rev-list', '--objects', ref])).stdout;
+    expect(objects).not.toContain(bundle(1));
+    expect(objects).toContain(bundle(3));
+    expect((await reader.fetch()).get(DESK)).toEqual([bundle(3), 'state.sealed']);
+    expect(await reader.read(DESK, bundle(1))).toBeNull();
+
+    // The second device fetched before that: its compacting push is refused, then built again on
+    // what the first pushed, so the first device's state stays.
+    await second.push(new Map([[bundle(4), 'four']]), { drop: [bundle(3)] });
+    expect((await reader.fetch()).get(DESK)).toEqual([bundle(4), 'state.sealed']);
+    expect(await reader.read(DESK, 'state.sealed')).toBe('state');
+    expect(await first.fetch()).toEqual(await reader.fetch());
+  });
+
   it('remembers what it knows of one relay, and starts afresh for another', async () => {
     const file = join(root, 'state', 'relay.json');
     const memory = {

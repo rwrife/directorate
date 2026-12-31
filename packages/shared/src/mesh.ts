@@ -274,6 +274,15 @@ export const relayMemoryFileSchema = z.strictObject({
     ),
     state: z.string().max(100).nullable(),
     info: z.string().max(10_000).nullable(),
+    bundles: z
+      .record(
+        z.string().regex(RELAY_BUNDLE_REGEX),
+        z.strictObject({
+          heads: z.record(officeId, z.number().int().min(1).max(Number.MAX_SAFE_INTEGER)),
+          entries: z.number().int().min(0).max(RELAY_BUNDLE_MAX),
+        }),
+      )
+      .default({}),
   }),
 });
 

@@ -6,8 +6,9 @@ import type { RelayStore } from '../relay.js';
  */
 export class MemoryRelay {
   readonly #refs = new Map<string, Map<string, string>>();
-  /** Pushes so far. */
+  /** Pushes so far, and those that dropped files (ADR-0035). */
   pushes = 0;
+  compactions = 0;
 
   store(office: string): RelayStore {
     let fetched = new Map<string, ReadonlyMap<string, string>>();
@@ -17,11 +18,13 @@ export class MemoryRelay {
         return new Map([...fetched].map(([o, files]) => [o, [...files.keys()].sort()]));
       },
       read: async (from, name) => fetched.get(from)?.get(name) ?? null,
-      push: async (files) => {
+      push: async (files, options) => {
         const ref = this.#refs.get(office) ?? new Map<string, string>();
         this.#refs.set(office, ref);
+        for (const name of options?.drop ?? []) ref.delete(name);
         for (const [name, text] of files) ref.set(name, text);
         this.pushes++;
+        if (options?.drop?.length) this.compactions++;
       },
     };
   }

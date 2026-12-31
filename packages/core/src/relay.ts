@@ -238,8 +238,24 @@ export interface RelayStore {
   fetch(): Promise<ReadonlyMap<string, readonly string[]>>;
   /** A file on an office's ref as of the last fetch; null if it is not there. */
   read(office: string, name: string): Promise<string | null>;
-  /** Adds files to this office's ref, replacing those with the same names, and pushes it. */
-  push(files: ReadonlyMap<string, string>): Promise<void>;
+  /**
+   * Adds files to this office's ref, replacing those with the same names, and pushes it. Files
+   * named in `drop` are removed, and the ref rewritten so they are no longer reachable from it
+   * (ADR-0035).
+   */
+  push(
+    files: ReadonlyMap<string, string>,
+    options?: { readonly drop?: readonly string[] },
+  ): Promise<void>;
+}
+
+/** Bundles on its own ref an office can drop before a round compacts it (ADR-0035). */
+export const RELAY_COMPACT_MIN = 16;
+
+/** What a bundle an office pushed holds: the highest sequence number from each office, and how many. */
+export interface RelayBundleSummary {
+  heads: Record<string, number>;
+  entries: number;
 }
 
 /** What an office remembers between rounds with a relay. Plain data, kept by the caller. */
@@ -255,10 +271,12 @@ export interface RelayMemory {
   state: string | null;
   /** The `office.json` it last pushed. */
   info: string | null;
+  /** What each bundle on its own ref holds, by name, so it knows which it can drop (ADR-0035). */
+  bundles: Record<string, RelayBundleSummary>;
 }
 
 export function emptyRelayMemory(): RelayMemory {
-  return { taken: {}, sent: {}, state: null, info: null };
+  return { taken: {}, sent: {}, state: null, info: null, bundles: {} };
 }
 
 /** The offices this office knows: each one's office key and status. */
@@ -280,6 +298,8 @@ export interface RelayRoundOptions {
   readonly now: number;
   /** Entries per bundle. Default 1,000. */
   readonly bundleSize?: number;
+  /** Bundles on its own ref it can drop before it compacts the ref. Default 16. */
+  readonly compactAt?: number;
 }
 
 /** A file the round skipped for good. */
@@ -312,8 +332,19 @@ export interface RelayReport {
   };
   /** Files skipped for good this round, other than those not sealed to this office. */
   readonly skipped: RelaySkip[];
-  /** Bundles and entries pushed, the offices they were sealed to besides this one, and files in all. */
-  readonly pushed: { bundles: number; entries: number; to: string[]; files: number };
+  /**
+   * Bundles and entries pushed, the offices they were sealed to besides this one, and files in
+   * all; and when it compacted its ref, the bundles it dropped and those it sealed to itself
+   * holding its own entries from them.
+   */
+  readonly pushed: {
+    bundles: number;
+    entries: number;
+    to: string[];
+    files: number;
+    dropped: number;
+    repacked: number;
+  };
   readonly offices: RelayOfficeFiles[];
 }
 
@@ -337,9 +368,13 @@ export async function runRelayRound(options: RelayRoundOptions): Promise<RelayRe
   const report: RelayReport = {
     took: { bundles: 0, accepted: 0, duplicates: 0, deferred: 0, rejected: [] },
     skipped: [],
-    pushed: { bundles: 0, entries: 0, to: [], files: 0 },
+    pushed: { bundles: 0, entries: 0, to: [], files: 0, dropped: 0, repacked: 0 },
     offices: [],
   };
+  const compactAt = options.compactAt ?? RELAY_COMPACT_MIN;
+  if (!Number.isInteger(compactAt) || compactAt < 1) {
+    throw new RangeError('A ref is compacted once at least one bundle can go');
+  }
 
   const listing = await store.fetch();
   await idle();
@@ -350,6 +385,15 @@ export async function runRelayRound(options: RelayRoundOptions): Promise<RelayRe
     memory.sent = {};
     memory.state = null;
     memory.info = null;
+    memory.bundles = {};
+  }
+  // Forget bundles no longer on the relay, so what an office remembers stays bounded.
+  for (const office of Object.keys(memory.taken)) {
+    if (office === self) continue;
+    const listed = new Set(listing.get(office) ?? []);
+    const kept = (memory.taken[office] ?? []).filter((name) => listed.has(name));
+    if (kept.length > 0) memory.taken[office] = kept;
+    else delete memory.taken[office];
   }
   const taken = new Map(Object.entries(memory.taken).map(([o, names]) => [o, new Set(names)]));
   const changed = new Set<string>();
@@ -454,6 +498,8 @@ export async function runRelayRound(options: RelayRoundOptions): Promise<RelayRe
   const ours = toFrontier(heads, forks);
   const lacking = new Map<string, SignedEvent>();
   const stamps = new Map<string, string>();
+  /** The frontier each office this office can seal to wrote in its own state. */
+  const written = new Map<string, Frontier>();
   for (const [office, names] of [...listing].sort(([a], [b]) => (a < b ? -1 : 1))) {
     const times = names.map(relayBundleTime).filter((t): t is number => t !== null);
     let stateAt: number | null = null;
@@ -475,6 +521,7 @@ export async function runRelayRound(options: RelayRoundOptions): Promise<RelayRe
           lacking.set(entry.id, entry);
         }
         stamps.set(office, stamp);
+        written.set(office, state.data.frontier);
       }
     }
     report.offices.push({
@@ -496,6 +543,74 @@ export async function runRelayRound(options: RelayRoundOptions): Promise<RelayRe
       sealRelayFile({ company, name, payload: { entries: chunk }, recipients, keys }),
     );
     bundles.push(name);
+    memory.bundles[name] = summarize(chunk);
+  }
+
+  // Compacting its ref (ADR-0035): bundles every office it pushes for holds, by its own state, go;
+  // its own entries in them stay, sealed to itself, so a device restored from a backup can take
+  // them back. Bundles of its own entries alone that are full stay as they are.
+  const holders = new Set([...Object.keys(memory.sent), ...stamps.keys()]);
+  const ownBundles = [...mine].filter((name) => RELAY_BUNDLE_REGEX.test(name));
+  for (const name of Object.keys(memory.bundles)) {
+    if (!mine.has(name) && !files.has(name)) delete memory.bundles[name];
+  }
+  const ownHeld = new Map<string, SignedEvent[]>();
+  const openOwn = async (name: string): Promise<SignedEvent[] | null> => {
+    const known = ownHeld.get(name);
+    if (known) return known;
+    const text = await store.read(self, name);
+    const result = text === null ? null : open(text, self, name);
+    const bundle = result?.ok ? relayBundleSchema.safeParse(result.payload) : null;
+    if (!bundle?.success) return null;
+    const held = bundle.data.entries as SignedEvent[];
+    ownHeld.set(name, held);
+    return held;
+  };
+  for (const name of ownBundles) {
+    if (memory.bundles[name]) continue;
+    const held = await openOwn(name);
+    if (held) memory.bundles[name] = summarize(held);
+  }
+  const holds = (summary: RelayBundleSummary, frontier: Frontier | undefined) =>
+    frontier !== undefined &&
+    Object.entries(summary.heads).every(([office, seq]) => {
+      const head = frontier[office];
+      return (
+        !forks.has(office) &&
+        head !== undefined &&
+        head.forkedAt === undefined &&
+        head.officeSeq >= seq
+      );
+    });
+  const droppable = ownBundles.filter((name) => {
+    const summary = memory.bundles[name];
+    if (!summary) return false;
+    const own = Object.keys(summary.heads).every((office) => office === self);
+    if (own && summary.entries >= bundleSize) return false;
+    return [...holders].every((office) => holds(summary, written.get(office)));
+  });
+  const drop: string[] = [];
+  if (droppable.length >= compactAt) {
+    const own = new Map<string, SignedEvent>();
+    for (const name of droppable) {
+      const held = await openOwn(name);
+      if (!held) continue;
+      for (const entry of held) if (entry.office === self) own.set(entry.id, entry);
+      drop.push(name);
+    }
+    const mineAlone = [{ office: self, boxKey: box.publicKey }];
+    const repack = [...own.values()].sort(compareEventOrder);
+    for (let i = 0; i < repack.length; i += bundleSize) {
+      const chunk = repack.slice(i, i + bundleSize);
+      const name = relayBundleName(now, chunk);
+      files.set(
+        name,
+        sealRelayFile({ company, name, payload: { entries: chunk }, recipients: mineAlone, keys }),
+      );
+      bundles.push(name);
+      memory.bundles[name] = summarize(chunk);
+      report.pushed.repacked++;
+    }
   }
   const stateKey = createHash('sha256')
     .update(
@@ -520,14 +635,23 @@ export async function runRelayRound(options: RelayRoundOptions): Promise<RelayRe
   const info = JSON.stringify(meshOfficeInfo(keys, box));
   if (info !== memory.info || !mine.has(RELAY_OFFICE_FILE)) files.set(RELAY_OFFICE_FILE, info);
 
-  if (files.size > 0) await store.push(files);
+  if (files.size > 0 || drop.length > 0) {
+    await store.push(files, drop.length > 0 ? { drop } : undefined);
+  }
   for (const name of bundles) take(self, name);
+  if (drop.length > 0) {
+    const gone = new Set(drop);
+    taken.set(self, new Set([...(taken.get(self) ?? [])].filter((name) => !gone.has(name))));
+    changed.add(self);
+    for (const name of drop) delete memory.bundles[name];
+  }
   remember();
   for (const [office, state] of stamps) memory.sent[office] = { state, heads: ours };
   if (files.has(RELAY_STATE_FILE)) memory.state = stateKey;
   memory.info = info;
-  report.pushed.bundles = bundles.length;
+  report.pushed.bundles = bundles.length - report.pushed.repacked;
   report.pushed.entries = entries.length;
+  report.pushed.dropped = drop.length;
   report.pushed.to = recipients.map((r) => r.office).filter((office) => office !== self);
   report.pushed.files = files.size;
   return report;
@@ -548,6 +672,14 @@ function assumedFrontier(theirs: Frontier, sent: Frontier): Frontier {
     }
   }
   return assumed;
+}
+
+function summarize(entries: readonly SignedEvent[]): RelayBundleSummary {
+  const heads: Record<string, number> = {};
+  for (const entry of entries) {
+    heads[entry.office] = Math.max(heads[entry.office] ?? 0, entry.officeSeq);
+  }
+  return { heads, entries: entries.length };
 }
 
 function entryIds(entries: readonly unknown[]): string[] {
