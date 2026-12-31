@@ -21,8 +21,8 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by ADR-N
 | [0002](0002-typescript-monorepo-with-pnpm.md) | TypeScript monorepo managed with pnpm | Accepted |
 | [0003](0003-headless-daemon-with-http-and-websocket-api.md) | Headless daemon with an HTTP and WebSocket API | Accepted (amended by 0015) |
 | [0004](0004-event-log-as-source-of-truth.md) | Append-only, hash-chained event log as the source of truth | Superseded by 0016 |
-| [0005](0005-local-first-storage-with-better-sqlite3-behind-ports.md) | Local-first storage with better-sqlite3 behind ports | Accepted (amended by 0015) |
-| [0006](0006-markdown-company-repo-versioned-with-git.md) | Markdown company repo versioned with git | Accepted |
+| [0005](0005-local-first-storage-with-better-sqlite3-behind-ports.md) | Local-first storage with better-sqlite3 behind ports | Accepted (amended by 0015, 0026) |
+| [0006](0006-markdown-company-repo-versioned-with-git.md) | Markdown company repo versioned with git | Accepted (amended by 0026) |
 | [0007](0007-hybrid-agent-runtime.md) | Hybrid agent runtime | Accepted (amended by 0017) |
 | [0008](0008-three-tier-organization-with-director-only-hiring.md) | Three-tier organization with director-only hiring | Accepted |
 | [0009](0009-work-model-and-completion-guarantees.md) | Work model and completion guarantees | Accepted |
@@ -36,9 +36,10 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by ADR-N
 | [0017](0017-overseer-deterministic-control-plane-and-fenced-leases.md) | Overseer: deterministic control plane and fenced leases | Accepted |
 | [0018](0018-placement-and-capabilities.md) | Placement and capabilities | Accepted |
 | [0019](0019-offline-authority-failover-and-budget-allowances.md) | Offline authority, failover and budget allowances | Accepted |
-| [0020](0020-conflict-resolution-ladder.md) | Conflict resolution ladder | Accepted |
+| [0020](0020-conflict-resolution-ladder.md) | Conflict resolution ladder | Accepted (amended by 0026) |
 | [0021](0021-office-trust-enrollment-keys-and-revocation.md) | Office trust: enrollment, keys and revocation | Accepted |
 | [0022](0022-sync-transports-workspaces-and-version-skew.md) | Sync, transports, workspaces and version skew | Accepted |
 | [0023](0023-native-agent-loop-org-records-and-messaging.md) | Native agent loop, org records and messaging | Accepted |
 | [0024](0024-openai-compatible-provider-and-install-config.md) | OpenAI-compatible provider and install configuration | Accepted |
 | [0025](0025-work-engine-goals-tasks-review-gates-and-stalls.md) | Work engine: goals, tasks, review gates and stalls | Accepted |
+| [0026](0026-knowledge-wiki-search-questions-and-curation.md) | Knowledge: wiki, search, questions and curation | Accepted |

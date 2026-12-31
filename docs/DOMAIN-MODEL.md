@@ -189,23 +189,27 @@ A department's living `standards.md`. Changing standards is an approval-gated ac
 
 | Field | Notes |
 |---|---|
-| `Question` | `asker`, `body`, `route` (`kb` &#124; `expert` &#124; `ask_board` &#124; `dm`), `status`, `scope` (task/department/company) |
-| `Answer` | `question`, `author` (agent or KB), `body`, `citations[]` |
+| `Question` | `id` (`qst_`), `asker`, `body`, `to` (`@agent` &#124; `#department` (ask board) &#124; `experts`), `routedTo[]`, `kbHits[]` (what search returned when it was asked; shown only to the curator and the Board), `depth` (at most 3), `status` (`open` &#124; `answered`), `escalations[]`. Its audience follows the route: the people involved, the department, or everyone |
+| `Answer` | `question`, `author` (an agent or the Board), `body`, `citations[]` (refs to pages, questions, work items or messages) |
 
-An answer creates a **knowledge candidate**.
+The first answer closes a question, and the answered question becomes a **knowledge candidate** under its `qst_` id. Unanswered questions escalate to a department head, then the CKO ([ADR-0026](adr/0026-knowledge-wiki-search-questions-and-curation.md)).
 
 ### Knowledge entry (wiki page)
 
-Markdown file with frontmatter.
+Recorded in the ledger, version by version, and mirrored to a Markdown file with frontmatter under `wiki/` ([ADR-0026](adr/0026-knowledge-wiki-search-questions-and-curation.md)).
 
 | Field | Notes |
 |---|---|
-| `title`, `kind` | `faq` &#124; `decision` &#124; `playbook` &#124; `standard` &#124; `memo` &#124; `meeting` &#124; `note` |
-| `owner`, `department` | |
-| `acl` | optional read/write restrictions |
-| `status` | `candidate` &#124; `published` &#124; `stale` &#124; `superseded` |
-| `provenance[]` | event ids the content derives from |
+| `id`, `path` | `pag_` id; the path is fixed when the page is created, for example `wiki/faq/release-schedule.md` |
+| `title`, `kind` | `faq` &#124; `decision` &#124; `playbook` &#124; `memo` &#124; `meeting` &#124; `note` (standards stay in each department's `standards.md`) |
+| `department` | the department it belongs to, or none |
+| `acl` | optional `read` list (`@handle`, `#department`, `directors`); default-open otherwise. A page may not be readable by anyone who could not read its sources |
+| `status` | `published` &#124; `stale` &#124; `superseded` &#124; `archived` |
+| `revision`, `version` | the id of the entry that wrote the current text, and its number for display; a write names the revision it read |
+| `provenance[]` | the candidates it resolved and the refs it drew on |
 | `updated`, `reviewed` | for staleness review |
+
+A **knowledge candidate** is an answered question (under its `qst_` id) or a page proposed by an agent that is not the curator (`kcd_`). It is `pending` until a page write promotes it or the curator rejects it.
 
 ### Approval
 
@@ -299,7 +303,7 @@ Names are `<entity>.<past-tense-verb>` and are a starting point, not a contract.
 | Work | `goal.set`, `initiative.created`, `task.created`, `task.updated`, `task.submitted`, `work.audited`, `goal.signed_off`, `work.cancelled`, `task.stalled`, `task.escalated` ([ADR-0025](adr/0025-work-engine-goals-tasks-review-gates-and-stalls.md)) |
 | Review | `review.submitted` |
 | Comms | `message.posted`, `meeting.started`, `meeting.closed`, `memo.proposed`, `memo.resolved`, `announcement.posted` |
-| Knowledge | `question.asked`, `question.answered`, `knowledge.candidate_proposed`, `knowledge.promoted`, `knowledge.rejected`, `knowledge.marked_stale`, `history.compacted` |
+| Knowledge ([ADR-0026](adr/0026-knowledge-wiki-search-questions-and-curation.md)) | `wiki.page_written`, `wiki.page_reviewed`, `wiki.page_archived`, `knowledge.candidate_proposed`, `knowledge.rejected`, `knowledge.review_requested`, `knowledge.marked_stale`, `question.asked`, `question.answered`, `question.escalated` |
 | Governance | `approval.requested`, `approval.resolved`, `policy.denied`, `budget.warning`, `budget.paused`, `budget.raised` |
 | Runtime | `agent.woke`, `agent.slept`, `model.called`, `tool.called`, `tool.denied`, `wake.limit_reached`, `trigger.dropped` |
 | Rituals | `standup.compiled`, `retro.completed`, `planning.completed`, `postmortem.completed` |

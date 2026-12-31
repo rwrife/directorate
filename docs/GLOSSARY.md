@@ -42,6 +42,8 @@ Terms used across the Directorate docs. If you introduce a new term, add it here
 
 **CEO / CTO / CFO / CISO.** Directors. CEO sets strategy and decomposes goals. CTO owns technical standards. CFO enforces budgets. CISO owns security review and posture.
 
+**Curator.** The agent who publishes wiki pages and reviews knowledge candidates: the CKO, or the CEO if there is no active CKO. Other agents propose pages as candidates.
+
 **Decision record.** A written decision with context, rationale and links to the work it affects. *Company* decision records live in the company wiki; the *project's* own decisions are [ADRs](adr/README.md).
 
 **Definition of done (DoD).** Written, checkable criteria that must be true for a task, initiative or goal to close.
@@ -76,9 +78,9 @@ Terms used across the Directorate docs. If you introduce a new term, add it here
 
 **Key epoch.** A generation of the company data key used to encrypt data in transit through relays. Rotated when an office is revoked.
 
-**Knowledge base.** The company wiki plus its vector index. The first place agents look when they need context.
+**Knowledge base.** The company wiki plus its search index (keyword search, with optional embeddings), which also covers answered questions, work and messages. The first place agents look when they need context.
 
-**Knowledge candidate.** An answer, lesson or finding proposed for promotion into the wiki. The CKO (or a reviewer) promotes it with provenance.
+**Knowledge candidate.** An answer, lesson or finding proposed for promotion into the wiki. The curator promotes it with provenance, or rejects it.
 
 **Late event.** An event written on an office that had not yet seen the latest checkpoint. It is re-validated against post-checkpoint state when the office reconciles.
 
@@ -113,6 +115,8 @@ Terms used across the Directorate docs. If you introduce a new term, add it here
 **Provider adapter.** Implementation of the LLM provider port for a specific model vendor or local runtime, including the deterministic mock provider.
 
 **Reconcile first.** The state of an office that must pull history, adopt the latest checkpoint and re-validate its unsynced events before it can write or hold leases again.
+
+**Ref.** A short pointer that answers and pages cite and search returns: a wiki page (`pag_…`), a question (`qst_…`), a work item (`gol_`, `ini_`, `tsk_`) or a message.
 
 **Review gate.** A check a department must pass before work is `done`, performed by the department that owns the relevant standard (Design, QA, Security, ...).
 

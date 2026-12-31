@@ -138,7 +138,8 @@ Each company is a directory. Human-readable artifacts are git-versioned; runtime
       wiki/
         faq/  decisions/  playbooks/  memos/  meetings/  notes/
       .directorate/           ← gitignored runtime state
-        state.db              SQLite: event log, projections, search, vectors
+        state.db              SQLite: event log, projections
+        embeddings.db         cached embeddings for semantic search (optional; ADR-0026)
         sandboxes/  cache/
 ```
 
@@ -221,6 +222,8 @@ Tools are exposed to agents through the tool host: MCP client/server support, bu
 
 ## 8. Knowledge system
 
+The first build follows [ADR-0026](adr/0026-knowledge-wiki-search-questions-and-curation.md): pages, candidates and questions are ledger entries, search is a derived keyword index with optional embeddings, and the CKO curates in batches.
+
 ### Layers
 
 | Layer | Visibility | Examples |
@@ -233,23 +236,23 @@ Tools are exposed to agents through the tool host: MCP client/server support, bu
 ### Substrates
 
 1. **Event log:** the complete, ordered history. Never forgotten (raw).
-2. **Markdown wiki:** curated, human-readable knowledge in the company repo, git-versioned.
-3. **Vector index:** `sqlite-vec` embeddings over wiki pages and summarized history, **derived and rebuildable**, behind a pluggable interface. Combined with keyword search for retrieval.
+2. **Markdown wiki:** curated, human-readable knowledge. Each page version is a ledger entry, mirrored to `wiki/` in the company repo and git-versioned; edits made to those files outside Directorate are recorded as the Board's.
+3. **Search index:** SQLite FTS5 keyword search (BM25) over wiki pages, answered questions, work and messages, **derived and rebuildable** per office. Optional embeddings add semantic search, fused with keyword ranking, behind a pluggable vector interface whose first backend is an exact scan (`sqlite-vec` once it supports every platform).
 
 ### Access control
 
-Memory is default-open inside a company. Individual documents may carry an ACL in their frontmatter (for example, security findings). Retrieval filters results by the requesting agent's permissions *before* anything enters a prompt.
+Memory is default-open inside a company. A page may carry a read ACL (`@handle`, `#department`, `directors`; for example, security findings), and messages are visible to their channel's readers. Retrieval filters results by the requesting agent's permissions *before* anything is ranked or enters a prompt. Questions are visible to the people their route involves, and derived content (answers, candidates, pages) never reaches a wider audience than its sources without a deliberate Board decision.
 
 ### Probing: how agents ask questions
 
-Four mechanisms, tried in this default order by the `ask` tool (an agent can also pick one explicitly):
+Four mechanisms, in this default order (an agent can also pick one explicitly):
 
-1. **Knowledge base first.** Search wiki and history. A confident answer is returned with citations.
-2. **Expert directory.** If the KB is not enough, the expert directory names agents who own the topic; they are asked directly.
-3. **Department ask board.** An asynchronous post any qualified agent may answer.
-4. **Direct message** to a specific agent.
+1. **Knowledge base first.** `knowledge.search` searches the wiki and history and returns ranked results with refs to cite. Every wake also retrieves the top results for whatever woke the agent. The agent judges whether they answer its question.
+2. **Expert directory.** `knowledge.ask` with no recipient routes the question to the agent whose profile (declared skills plus finished tasks, written pages and answered questions) best matches it.
+3. **Department ask board.** `knowledge.ask` to `#department`: routed to its best-matching member and visible to the whole department until answered.
+4. **Direct question** to a specific agent: `knowledge.ask` to `@handle`.
 
-Unanswered questions escalate (department head, then CKO) after a timeout.
+A question is tracked, answered once (`knowledge.answer`, with citations), and escalates to a department head, then the CKO, if nobody answers in time.
 
 ```mermaid
 sequenceDiagram
@@ -274,8 +277,8 @@ sequenceDiagram
 
 ### Promotion and compaction
 
-- **Answers are candidates.** The CKO (or a delegated reviewer) promotes a candidate to the wiki with **provenance** (links to the originating events), or rejects it. Only promoted knowledge is committed to git.
-- **Compaction.** The CKO periodically summarizes old history and consolidates duplicates. The raw event log is retained; summaries are new, linked artifacts. Stale or contradicted pages are flagged for review.
+- **Answers are candidates.** So are pages that directors and heads propose with `wiki.write`. The curator (the CKO) reviews them in batches: it promotes candidates by writing a page that resolves them, with **provenance** (the candidates and the refs they drew on), or rejects them. Only published pages are committed to git.
+- **Compaction.** When a goal closes, the CKO writes a summary page sourced from its work, and consolidates duplicates as it promotes. The raw event log is retained; summaries are new, linked pages. Pages not reviewed for 90 days are marked stale, weighted down in search and flagged for review.
 
 ## 9. Work engine
 

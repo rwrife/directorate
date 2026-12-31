@@ -63,11 +63,18 @@ Deferred from Phase 3 to the phase that needs them:
 - Business hours and pacing for heartbeats ([open question 19](#open-design-questions)): heartbeats count wall-clock time.
 - Checking the budget before a wake, and hiring after founding: still Phase 5.
 
-### Phase 4: Knowledge
+### Phase 4: Knowledge (in progress)
 
-- Markdown wiki with git versioning, ACLs and provenance.
-- Vector index (`sqlite-vec`) behind a pluggable interface.
-- The four question mechanisms, the expert directory, CKO promotion and compaction.
+Design: [ADR-0026](adr/0026-knowledge-wiki-search-questions-and-curation.md). Pull requests, in order:
+
+1. Knowledge records: wiki pages, candidates and questions in the ledger, with their revisions, audiences, provenance, permissions and notices, in the company model.
+2. Search: the index port with in-memory and SQLite FTS5 adapters, ranking over the visible documents, the corpus with each document's audience, the daemon keeping it current, and search for the Board in the API and CLI.
+3. The wiki in the company repo: the Board's wiki commands in the API and CLI, pages mirrored to `wiki/` and committed with an export log, and edits made outside Directorate reconciled.
+4. Reading and writing: the `knowledge.search`, `wiki.read` and `wiki.write` tools, retrieved knowledge in every wake's context, and the template's tool lists for them.
+5. Questions: the `knowledge.ask` and `knowledge.answer` tools, the expert directory, the `knowledge` trigger, escalation of unanswered questions, the Board's question queue and commands, and the template's tool lists for them.
+6. Curation: the `knowledge.reject` and `wiki.review` tools, batched review requests, stale pages, goal summaries, and the curation tools for the CKO and the CEO as its fallback.
+7. Semantic search: optional embeddings through the provider, the exact-scan vector store and hybrid ranking.
+8. An offline simulation: the demo model searches, asks, answers and curates, and a daemon test shows knowledge being reused.
 
 ### Phase 5: Governance
 
@@ -140,10 +147,10 @@ These are open on purpose. Raise answers or alternatives in issues and discussio
 
 **Knowledge**
 
-6. How are **concurrent wiki edits** resolved: per-file optimistic concurrency, merge, or single-writer-per-page?
-7. How is retrieval **confidence** judged when the KB answers a question versus routing to an expert?
-8. What are the **compaction and staleness rules**, and how aggressively does the CKO forget?
-9. How is the **expert directory** built and kept current (declared, inferred from authored work, or both)?
+6. How are **concurrent wiki edits** resolved: per-file optimistic concurrency, merge, or single-writer-per-page? *Page revisions in the ledger: a write on a stale revision is rejected, and across offices a three-way merge of body-only changes runs before a conflict goes to the CKO ([ADR-0026](adr/0026-knowledge-wiki-search-questions-and-curation.md)).*
+7. How is retrieval **confidence** judged when the KB answers a question versus routing to an expert? *The asking agent judges from ranked, cited results; each question records what the knowledge base returned, so the CKO sees its gaps ([ADR-0026](adr/0026-knowledge-wiki-search-questions-and-curation.md)).*
+8. What are the **compaction and staleness rules**, and how aggressively does the CKO forget? *Nothing is deleted; pages go stale after 90 days without review, and a closed goal gets a summary page ([ADR-0026](adr/0026-knowledge-wiki-search-questions-and-curation.md)). Summarising channel history is still open.*
+9. How is the **expert directory** built and kept current (declared, inferred from authored work, or both)? *Both: declared skills plus finished tasks, written pages and answered questions ([ADR-0026](adr/0026-knowledge-wiki-search-questions-and-curation.md)).*
 
 **Organization and governance**
 
@@ -171,7 +178,7 @@ These are open on purpose. Raise answers or alternatives in issues and discussio
 25. **Honest events from a revoked office:** is there a review-and-readmit path if a lost laptop is found?
 26. **Secondment mechanics:** how an agent's memory and context reach the visited office, and what limits apply.
 27. **Git relay layout:** bundle format, compaction on the remote, size and rate limits.
-28. **Content-addressed store:** garbage collection, and key management for per-document ACL encryption.
+28. **Content-addressed store:** garbage collection, and key management for per-document ACL encryption. *Also: keeping restricted wiki pages out of replicated logs and git history ([ADR-0026](adr/0026-knowledge-wiki-search-questions-and-curation.md)).*
 29. **Transport selection and reach:** preference order when several work, and NAT traversal beyond a LAN or overlay.
 30. **Private agent memory placement:** which offices may hold an agent's private memory, and how it is encrypted for them.
 31. **Roaming wake cost:** the cost of context re-assembly when a roaming agent wakes on a different office.
