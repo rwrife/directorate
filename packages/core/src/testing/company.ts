@@ -1,4 +1,11 @@
-import type { EventDraft, IdSource, SignedEvent } from '@directorate/shared';
+import {
+  type Actor,
+  EVENT_TYPES,
+  type EventDraft,
+  type IdSource,
+  newId,
+  type SignedEvent,
+} from '@directorate/shared';
 import { VirtualClock } from '../clock.js';
 import { type CompanyLedger, foundCompany } from '../company.js';
 import { type CompanyDefinition, instantiateTemplate } from '../company-definition.js';
@@ -195,4 +202,50 @@ export async function boardPost(
   const message = (await test.model()).messaging.messages[event?.id ?? ''];
   if (!message) throw new Error('The message was rejected');
   return message;
+}
+
+/**
+ * Sets a goal as the Board, has @ceo plan an initiative for @eng-head and @eng-head assign @dev a
+ * task with an acceptance review, in a company from the mini or gated template.
+ */
+export async function seedWork(
+  test: TestCompany,
+  ids: IdSource = seededIds(9),
+): Promise<{ goal: string; initiative: string; task: string }> {
+  const { handles } = (await test.model()).org;
+  const append = async (actor: Actor, type: string, payload: EventDraft['payload']) => {
+    const rejected = await appendChecked(test, { type, actor, payload });
+    if (rejected) throw new Error(`${type} was rejected: ${rejected}`);
+  };
+  const goal = newId('gol', ids);
+  await append('board', EVENT_TYPES.goalSet, {
+    goal,
+    title: 'Ship the beta',
+    outcome: 'Customers can sign up.',
+    dod: ['Sign-up works'],
+    priority: 'normal',
+    signOffRequired: false,
+  });
+  const initiative = newId('ini', ids);
+  await append(handles.ceo as Actor, EVENT_TYPES.initiativeCreated, {
+    initiative,
+    goal,
+    title: 'Sign-up flow',
+    scope: 'The sign-up page and API.',
+    dod: ['Page and API exist'],
+    owner: handles['eng-head'] as string,
+  });
+  const task = newId('tsk', ids);
+  await append(handles['eng-head'] as Actor, EVENT_TYPES.taskCreated, {
+    task,
+    initiative,
+    title: 'Build the sign-up API',
+    description: 'POST /signup creates an account.',
+    dod: ['Returns 201'],
+    assignee: handles.dev as string,
+    kinds: [],
+    gates: [],
+    due: null,
+  });
+  return { goal, initiative, task };
 }

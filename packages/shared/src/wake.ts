@@ -11,7 +11,7 @@ import { MESSAGE_BODY_MAX } from './messaging.js';
 
 export const WAKE_ID_REGEX = /^wak_[0-9A-HJKMNP-TV-Z]{26}$/;
 
-export const WAKE_TRIGGERS = ['message', 'mention', 'manual'] as const;
+export const WAKE_TRIGGERS = ['message', 'mention', 'manual', 'work'] as const;
 export type WakeTriggerKind = (typeof WAKE_TRIGGERS)[number];
 
 export const WAKE_OUTCOMES = ['completed', 'limit', 'failed'] as const;
@@ -33,11 +33,19 @@ const shortText = z.string().max(500);
 
 export const agentWokePayloadSchema = z.strictObject({
   wake: wakeId,
-  trigger: z.strictObject({
-    kind: z.enum(WAKE_TRIGGERS),
-    /** The message that woke the agent; null for a manual wake. */
-    message: eventId.nullable(),
-  }),
+  trigger: z
+    .strictObject({
+      kind: z.enum(WAKE_TRIGGERS),
+      /** The message that woke the agent; null for manual and work wakes. */
+      message: eventId.nullable(),
+      /** The work entry that woke the agent, for a work wake (ADR-0025). */
+      entry: eventId.optional(),
+    })
+    .refine(
+      (t) =>
+        t.kind === 'work' ? t.entry !== undefined && t.message === null : t.entry === undefined,
+      'A work wake names the entry that woke it, and only a work wake does',
+    ),
 });
 export type AgentWokePayload = z.infer<typeof agentWokePayloadSchema>;
 
@@ -87,16 +95,25 @@ export const agentSleptPayloadSchema = z.strictObject({
     .refine((ids) => new Set(ids).size === ids.length, 'Read ids must be unique'),
   /** Why the wake failed, when it did. */
   error: shortText.nullable(),
+  /** The work notices the agent saw, now cleared (ADR-0025). */
+  work: z
+    .array(eventId)
+    .max(WAKE_READ_MAX)
+    .refine((ids) => new Set(ids).size === ids.length, 'Work ids must be unique')
+    .optional(),
 });
 export type AgentSleptPayload = z.infer<typeof agentSleptPayloadSchema>;
 
 export const TRIGGER_DROP_REASONS = ['hop_limit', 'rate_limit'] as const;
 export type TriggerDropReason = (typeof TRIGGER_DROP_REASONS)[number];
 
-/** A message that would have woken an agent but did not, written by the system. */
+/** A message or work entry that would have woken an agent but did not, written by the system. */
 export const triggerDroppedPayloadSchema = z.strictObject({
   agent: z.string().regex(AGENT_ID_REGEX, 'Expected an agent id'),
-  trigger: z.strictObject({ kind: z.enum(['message', 'mention']), message: eventId }),
+  trigger: z.union([
+    z.strictObject({ kind: z.enum(['message', 'mention']), message: eventId }),
+    z.strictObject({ kind: z.literal('work'), entry: eventId }),
+  ]),
   reason: z.enum(TRIGGER_DROP_REASONS),
 });
 export type TriggerDroppedPayload = z.infer<typeof triggerDroppedPayloadSchema>;

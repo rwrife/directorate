@@ -4,6 +4,7 @@ import {
   foundTestCompany,
   miniTemplateFiles,
   seededIds,
+  seedWork,
   type TestCompany,
   withTools,
 } from '@directorate/core/testing';
@@ -344,5 +345,48 @@ describe('a wake', () => {
       reason: '@dev has no file in agents/',
     });
     expect(await test.store.count()).toBe(before);
+  });
+
+  it('wakes for work, threads it with the item and clears the notices it showed', async () => {
+    const { test, ids } = await setup();
+    const { initiative } = await seedWork(test);
+    const before = (await test.model()).work.notices[ids.head] ?? [];
+    expect(before.map((n) => n.reason)).toEqual(['initiative_created']);
+    const created = (await test.model()).work.initiatives[initiative]?.entry;
+    const provider = fakeProvider(() => ({ content: 'Planned.' }));
+
+    // A notice already seen hands over to the oldest one still pending.
+    const result = await wake(test, provider, ids.head, {
+      kind: 'work',
+      message: null,
+      entry: 'f'.repeat(64),
+    });
+    if (result.status !== 'slept') throw new Error(result.reason);
+    expect(provider.requests[0]?.messages[1]?.content).toContain(
+      'You were woken because there is work for you: you were made the owner of an initiative',
+    );
+    expect(provider.requests[0]?.metadata?.correlationId).toBe(created);
+    const [woke, , slept] = result.events;
+    expect(woke).toMatchObject({
+      causationId: before[0]?.entry,
+      correlationId: created,
+      payload: { trigger: { kind: 'work', message: null, entry: before[0]?.entry } },
+    });
+    expect(slept?.payload).toMatchObject({ work: [before[0]?.entry] });
+    expect(result.work).toEqual([before[0]?.entry]);
+    const model = await test.model();
+    expect(model.rejected).toEqual([]);
+    expect(model.work.notices[ids.head]).toBeUndefined();
+    expect(model.wakes.agents[ids.head]?.lastOutcome).toBe('completed');
+
+    // Nothing left to see: the next work wake is skipped.
+    expect(
+      await wake(test, provider, ids.head, { kind: 'work', message: null, entry: 'f'.repeat(64) }),
+    ).toEqual({ status: 'skipped', reason: 'The work was already seen' });
+
+    // A failed wake clears nothing.
+    const failed = await wake(test, new MockProvider(), ids.dev, { kind: 'manual', message: null });
+    expect(failed).toMatchObject({ outcome: 'failed', work: [] });
+    expect((await test.model()).work.notices[ids.dev]).toHaveLength(1);
   });
 });

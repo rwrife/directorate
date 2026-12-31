@@ -478,3 +478,102 @@ describe('stalls and escalations', () => {
     expect(await escalate('thrash')).toBe('The task was already escalated');
   });
 });
+
+describe('notices', () => {
+  const reasons = async (c: Awaited<ReturnType<typeof company>>, agent: string) =>
+    ((await c.work()).notices[agent] ?? []).map((n) => n.reason);
+
+  it('tells each agent what needs it next, and clears what a wake saw', async () => {
+    const c = await company();
+    const { agents } = c;
+    const goal = await c.goal();
+    expect(await reasons(c, agents.ceo)).toEqual(['goal_set']);
+    const initiative = await c.initiative(goal);
+    // The CEO created it, so only the owner hears about it.
+    expect(await reasons(c, agents.ceo)).toEqual(['goal_set']);
+    expect(await reasons(c, agents.head)).toEqual(['initiative_created']);
+    const task = await c.task(initiative);
+    expect(await reasons(c, agents.dev)).toEqual(['task_assigned']);
+
+    await c.submit(task, 1);
+    expect(await reasons(c, agents.qa)).toEqual(['review_requested']);
+    await c.review(agents.qa, task, 1, 'qa', 'changes_requested');
+    expect(await reasons(c, agents.dev)).toEqual(['task_assigned', 'changes_requested']);
+    await c.submit(task, 2);
+    await c.review(agents.qa, task, 2, 'qa');
+    // The task is done: nobody needs to act on it any more, but its initiative needs an audit.
+    expect(await reasons(c, agents.dev)).toEqual([]);
+    expect(await reasons(c, agents.qa)).toEqual([]);
+    expect(await reasons(c, agents.cto)).toEqual(['initiative_audit']);
+    await c.ok(agents.cto, EVENT_TYPES.workAudited, {
+      item: initiative,
+      verdict: 'passed',
+      notes: 'OK',
+    });
+    expect(await reasons(c, agents.cto)).toEqual([]);
+    expect(await reasons(c, agents.ceo)).toEqual(['goal_set', 'goal_audit']);
+
+    const notices = (await c.work()).notices[agents.ceo] ?? [];
+    expect(notices.map((n) => n.item)).toEqual([goal, goal]);
+    const wake = newId('wak', seededIds(5));
+    const entry = notices[0]?.entry as string;
+    expect(
+      await c.write(agents.ceo, EVENT_TYPES.agentWoke, {
+        wake,
+        trigger: { kind: 'work', message: entry, entry },
+      }),
+    ).toMatch(/A work wake names the entry/);
+    await c.ok(agents.ceo, EVENT_TYPES.agentWoke, {
+      wake,
+      trigger: { kind: 'work', message: null, entry },
+    });
+    await c.ok(agents.ceo, EVENT_TYPES.agentSlept, {
+      wake,
+      outcome: 'completed',
+      modelCalls: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      read: [],
+      error: null,
+      work: [entry],
+    });
+    expect(await reasons(c, agents.ceo)).toEqual(['goal_audit']);
+  });
+
+  it('forgets cancelled work and tells owners about gaps and rejections', async () => {
+    const c = await company();
+    const { agents } = c;
+    const goal = await c.goal({ signOffRequired: true });
+    const initiative = await c.initiative(goal);
+    const dropped = await c.task(initiative);
+    await c.ok('board', EVENT_TYPES.workCancelled, { item: dropped, reason: 'Not needed.' });
+    expect(await reasons(c, agents.dev)).toEqual([]);
+
+    const task = await c.task(initiative, { gates: [] });
+    await c.submit(task, 1);
+    expect(await reasons(c, agents.head)).toEqual(['initiative_created', 'review_requested']);
+    await c.review(agents.head, task, 1, 'acceptance');
+    await c.ok('board', EVENT_TYPES.workAudited, {
+      item: initiative,
+      verdict: 'gaps',
+      notes: 'Docs?',
+    });
+    expect(await reasons(c, agents.head)).toEqual(['initiative_created', 'initiative_gaps']);
+    expect(await reasons(c, agents.cto)).toEqual([]);
+
+    const docs = await c.task(initiative, { gates: [] });
+    await c.submit(docs, 1);
+    await c.review(agents.head, docs, 1, 'acceptance');
+    await c.ok(agents.cto, EVENT_TYPES.workAudited, {
+      item: initiative,
+      verdict: 'passed',
+      notes: 'OK',
+    });
+    await c.ok(agents.ceo, EVENT_TYPES.workAudited, { item: goal, verdict: 'passed', notes: 'OK' });
+    await c.ok('board', EVENT_TYPES.goalSignedOff, { goal, approved: false, note: 'More.' });
+    // The CEO's own audit cleared its audit notice.
+    expect(await reasons(c, agents.ceo)).toEqual(['goal_set', 'goal_rejected']);
+    await c.ok('board', EVENT_TYPES.workCancelled, { item: goal, reason: 'Enough.' });
+    expect((await c.work()).notices).toEqual({});
+  });
+});
