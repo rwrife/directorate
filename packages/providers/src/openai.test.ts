@@ -1,11 +1,17 @@
 import { ModelProviderError, type ModelRequest } from '@directorate/core';
 import { describeModelProviderContract } from '@directorate/core/testing';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { functionNames, OpenAICompatibleProvider } from './openai.js';
+import {
+  functionNames,
+  type OpenAICompatibleOptions,
+  OpenAICompatibleProvider,
+  retryAfter,
+} from './openai.js';
 import {
   chatCompletion,
   type FakeChatServer,
   functionCall,
+  instantTimers,
   startFakeChatServer,
 } from './testing/index.js';
 
@@ -23,8 +29,10 @@ beforeEach(() => {
   server.requests.length = 0;
 });
 
-const provider = (apiKey?: string) =>
-  new OpenAICompatibleProvider({ id: 'local', baseUrl: `${server.url}/`, apiKey });
+const provider = (apiKey?: string, options: Partial<OpenAICompatibleOptions> = {}) =>
+  new OpenAICompatibleProvider({ id: 'local', baseUrl: `${server.url}/`, apiKey, ...options });
+
+const noRetries = { retry: { retries: 0 } };
 
 const sendTool = {
   name: 'message.send',
@@ -227,7 +235,7 @@ describe('the OpenAI-compatible provider', () => {
   it('turns failures into provider errors', async () => {
     const failure = async (status: number, body: unknown) => {
       server.reply({ status, body });
-      return provider()
+      return provider(undefined, noRetries)
         .complete(request)
         .then(
           () => null,
@@ -258,7 +266,11 @@ describe('the OpenAI-compatible provider', () => {
 
     const closed = await startFakeChatServer();
     await closed.close();
-    const unreachable = new OpenAICompatibleProvider({ id: 'local', baseUrl: closed.url });
+    const unreachable = new OpenAICompatibleProvider({
+      id: 'local',
+      baseUrl: closed.url,
+      ...noRetries,
+    });
     await expect(unreachable.complete(request)).rejects.toMatchObject({
       kind: 'unavailable',
       message: `Could not reach ${closed.url}/chat/completions: ECONNREFUSED`,
@@ -281,6 +293,109 @@ describe('the OpenAI-compatible provider', () => {
     const pending = hanging.complete({ ...request, signal: controller.signal });
     controller.abort();
     await expect(pending).rejects.toMatchObject({ kind: 'aborted' });
+  });
+});
+
+describe('retries and pacing', () => {
+  const ok = { body: chatCompletion({ content: 'Fine.' }) };
+
+  it('retries transient failures with backoff, waiting as long as the server asks', async () => {
+    server.reply(
+      { status: 503, body: 'busy' },
+      { status: 429, headers: { 'retry-after': '3' }, body: 'slow down' },
+      { status: 409, body: 'conflict' },
+      { status: 502, headers: { 'retry-after-ms': '250' }, body: '' },
+      ok,
+    );
+    const timers = instantTimers();
+    const response = await provider(undefined, { timers }).complete(request);
+    expect(response).toMatchObject({ message: { content: 'Fine.' }, attempts: 5 });
+    expect(server.requests).toHaveLength(5);
+    const [first, second, third, fourth] = timers.waits;
+    expect(first).toBeGreaterThanOrEqual(500);
+    expect(first).toBeLessThanOrEqual(1_000);
+    expect(second).toBe(3_000);
+    expect(third).toBeGreaterThanOrEqual(2_000);
+    expect(third).toBeLessThanOrEqual(4_000);
+    expect(fourth).toBe(250);
+
+    server.reply(ok);
+    expect(await provider(undefined, { timers }).complete(request)).not.toHaveProperty('attempts');
+  });
+
+  it('gives up after the last retry, or at once when waiting would take too long', async () => {
+    const timers = instantTimers();
+    server.reply(...Array.from({ length: 5 }, () => ({ status: 500, body: 'down' })));
+    await expect(provider(undefined, { timers }).complete(request)).rejects.toMatchObject({
+      kind: 'unavailable',
+      retryable: true,
+      message: 'The server failed (HTTP 500): down (after 5 attempts)',
+    });
+    expect(timers.waits).toHaveLength(4);
+
+    server.requests.length = 0;
+    server.reply({ status: 429, headers: { 'retry-after': '3600' }, body: 'daily limit' });
+    await expect(provider(undefined, { timers }).complete(request)).rejects.toMatchObject({
+      kind: 'rate_limited',
+      message: 'Rate limited (HTTP 429): daily limit',
+    });
+    expect(server.requests).toHaveLength(1);
+  });
+
+  it('never retries requests that cannot succeed', async () => {
+    const timers = instantTimers();
+    for (const status of [400, 401, 404]) {
+      server.reply({ status, body: 'no' });
+      await expect(provider(undefined, { timers }).complete(request)).rejects.toBeInstanceOf(
+        ModelProviderError,
+      );
+    }
+    expect(server.requests).toHaveLength(3);
+    expect(timers.waits).toEqual([]);
+  });
+
+  it('retries network errors, and stops when the request is aborted', async () => {
+    const timers = instantTimers();
+    let calls = 0;
+    const flaky = provider(undefined, {
+      timers,
+      fetch: (url, init) =>
+        ++calls === 1 ? Promise.reject(new TypeError('fetch failed')) : fetch(url, init),
+    });
+    expect((await flaky.complete(request)).attempts).toBe(2);
+
+    const controller = new AbortController();
+    const aborting = provider(undefined, {
+      timers: {
+        now: timers.now,
+        sleep: () => {
+          controller.abort();
+          return Promise.reject(new Error('aborted'));
+        },
+      },
+    });
+    server.reply({ status: 503, body: 'busy' });
+    await expect(
+      aborting.complete({ ...request, signal: controller.signal }),
+    ).rejects.toMatchObject({ kind: 'aborted' });
+  });
+
+  it('spaces requests out to the rate it is given, across concurrent callers', async () => {
+    const timers = instantTimers();
+    const paced = provider(undefined, { timers, requestsPerMinute: 60 });
+    await Promise.all([paced.complete(request), paced.complete(request), paced.complete(request)]);
+    expect(server.requests).toHaveLength(3);
+    expect(timers.waits).toEqual([1_000, 1_000]);
+  });
+
+  it('reads Retry-After in seconds, as a date or in milliseconds', () => {
+    const now = Date.parse('2026-12-30T12:00:00Z');
+    const after = (headers: Record<string, string>) => retryAfter(new Headers(headers), now);
+    expect(after({ 'retry-after': '2' })).toBe(2_000);
+    expect(after({ 'retry-after': 'Wed, 30 Dec 2026 12:00:05 GMT' })).toBe(5_000);
+    expect(after({ 'retry-after-ms': '40', 'retry-after': '2' })).toBe(40);
+    expect(after({ 'retry-after': 'soon' })).toBeNull();
+    expect(after({})).toBeNull();
   });
 });
 

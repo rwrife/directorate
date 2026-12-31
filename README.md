@@ -168,9 +168,12 @@ providers:
     kind: openai-compatible
     base_url: https://api.openai.com/v1
     api_key_env: OPENAI_API_KEY
+    requests_per_minute: 60 # optional: space requests out under a rate limit
 ```
 
-Then point the company at a model as `<provider>/<model>`: edit `models` in `companies/<slug>/company.yaml` (for example `default: ollama/llama3.1`), or set `model:` in an agent's file, and restart the daemon. The daemon logs the providers it loaded. To search by meaning as well as by keyword, set an embedding model in `company.yaml`, such as `knowledge: { embedding_model: ollama/nomic-embed-text }`; only what everyone in the company may read is sent to it unless you also set `embed_restricted: true`. An agent whose model cannot be reached ends its wake as `failed`, with the reason in the daemon log and in the output of `agent wake`. Agents use the tools their files grant them: they plan, assign, review and audit work, and search, write and curate the wiki. Results are text for now; workspaces for real deliverables come later.
+Requests that fail for a moment (rate limits, server errors, dropped connections) are retried with backoff for up to a minute, waiting as long as the server's `Retry-After` asks. On a provider with a low rate limit, such as a hosted free tier, set `requests_per_minute` so requests are spaced out instead of refused.
+
+Then point the company at a model as `<provider>/<model>`: edit `models` in `companies/<slug>/company.yaml` (for example `default: ollama/llama3.1`), or set `model:` in an agent's file, and restart the daemon. The daemon logs the providers it loaded. To search by meaning as well as by keyword, set an embedding model in `company.yaml`, such as `knowledge: { embedding_model: ollama/nomic-embed-text }`; only what everyone in the company may read is sent to it unless you also set `embed_restricted: true`. An agent whose model cannot be reached ends its wake as `failed`, with the reason in the daemon log and in the output of `agent wake`. If the provider was rate limited or unavailable, the agent is woken again for what it has not read after 30 seconds, then after a wait that doubles up to 15 minutes; a failure that waiting cannot fix, such as an unknown model or a missing key, waits for the next message or work instead. Agents use the tools their files grant them: they plan, assign, review and audit work, and search, write and curate the wiki. Results are text for now; workspaces for real deliverables come later.
 
 ## What it might look like
 

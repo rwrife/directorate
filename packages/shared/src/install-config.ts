@@ -26,6 +26,11 @@ export const providerConfigSchema = z.strictObject({
     .string()
     .regex(/^[A-Za-z_][A-Za-z0-9_]*$/, 'Expected an environment variable name')
     .optional(),
+  /**
+   * Spaces this provider's requests out to at most this many a minute, for every company on this
+   * machine, to stay under a hosted rate limit (ADR-0028).
+   */
+  requests_per_minute: z.number().int().min(1).max(100_000).optional(),
 });
 export type ProviderConfig = z.infer<typeof providerConfigSchema>;
 

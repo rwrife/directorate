@@ -18,6 +18,7 @@ import {
   MemoryTextIndex,
   type MessageRecord,
   type ModelProvider,
+  ModelProviderError,
   type ModelResponse,
   type OrgIndexEntry,
   type PolicyDecision,
@@ -102,6 +103,11 @@ export type WakeResult =
       readonly outcome: WakeOutcome;
       readonly limit: WakeLimit | null;
       readonly error: string | null;
+      /**
+       * Whether trying again later may succeed: the wake failed because its provider was rate
+       * limited or unavailable, or because it was interrupted (ADR-0028).
+       */
+      readonly retryable: boolean;
       readonly modelCalls: number;
       readonly inputTokens: number;
       readonly outputTokens: number;
@@ -304,6 +310,7 @@ class Wake {
     let outcome: WakeOutcome = 'completed';
     let limit: WakeLimit | null = null;
     let error: string | null = null;
+    let retryable = false;
     const { maxModelCallsPerWake, maxTokensPerWake, maxSecondsPerWake } = this.#options.limits;
     for (;;) {
       if (this.#modelCalls >= maxModelCallsPerWake) {
@@ -340,11 +347,13 @@ class Wake {
         if (this.#options.signal?.aborted) {
           outcome = 'failed';
           error = 'interrupted';
+          retryable = true;
         } else if (timeout.aborted) {
           limit = 'time';
         } else {
           outcome = 'failed';
           error = truncate(caught instanceof Error ? caught.message : String(caught));
+          retryable = caught instanceof ModelProviderError && caught.retryable;
         }
         break;
       }
@@ -361,6 +370,9 @@ class Wake {
           outputTokens: response.usage.outputTokens,
           latencyMs: Math.max(0, Math.round(response.latencyMs)),
           stopReason: response.stopReason,
+          ...(response.attempts && response.attempts > 1
+            ? { attempts: Math.min(response.attempts, 100) }
+            : {}),
         },
       });
       const calls = response.message.toolCalls;
@@ -381,6 +393,7 @@ class Wake {
       if (this.#options.signal?.aborted) {
         outcome = 'failed';
         error = 'interrupted';
+        retryable = true;
         break;
       }
     }
@@ -418,6 +431,7 @@ class Wake {
       outcome,
       limit,
       error,
+      retryable,
       modelCalls: this.#modelCalls,
       inputTokens: this.#inputTokens,
       outputTokens: this.#outputTokens,

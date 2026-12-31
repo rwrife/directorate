@@ -1,5 +1,6 @@
 import { createServer, type IncomingHttpHeaders } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import type { ProviderTimers } from '../openai.js';
 
 // Test helpers. Import from `@directorate/providers/testing`, never from production code.
 
@@ -13,6 +14,7 @@ export interface FakeChatRequest {
 
 export interface FakeChatReply {
   readonly status?: number;
+  readonly headers?: Record<string, string>;
   readonly body: unknown;
 }
 
@@ -55,6 +57,24 @@ export function chatCompletion(
   };
 }
 
+/**
+ * Timers for the OpenAI-compatible provider that never wait: each sleep is recorded and moves the
+ * clock on, and fails at once if its signal has aborted.
+ */
+export function instantTimers(): ProviderTimers & { readonly waits: number[] } {
+  let now = 0;
+  const waits: number[] = [];
+  return {
+    waits,
+    now: () => now,
+    sleep: async (ms, signal) => {
+      if (signal?.aborted) throw signal.reason;
+      waits.push(ms);
+      now += ms;
+    },
+  };
+}
+
 /** A function call as the server sends it, with JSON-encoded arguments. */
 export function functionCall(name: string, args: unknown, id = 'call_1'): unknown {
   return { id, type: 'function', function: { name, arguments: JSON.stringify(args) } };
@@ -84,7 +104,10 @@ export async function startFakeChatServer(): Promise<FakeChatServer> {
       const next = queue.shift() ?? { body: chatCompletion({ content: 'OK.' }) };
       const reply = typeof next === 'function' ? next(request) : next;
       const text = typeof reply.body === 'string' ? reply.body : JSON.stringify(reply.body);
-      res.writeHead(reply.status ?? 200, { 'content-type': 'application/json' });
+      res.writeHead(reply.status ?? 200, {
+        'content-type': 'application/json',
+        ...reply.headers,
+      });
       res.end(text);
     });
   });

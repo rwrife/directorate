@@ -97,6 +97,8 @@ export const modelCalledPayloadSchema = z.strictObject({
   outputTokens: count,
   latencyMs: count,
   stopReason: z.enum(STOP_REASONS),
+  /** Requests the call took, when the provider retried transient failures (ADR-0028). */
+  attempts: z.number().int().min(2).max(100).optional(),
 });
 export type ModelCalledPayload = z.infer<typeof modelCalledPayloadSchema>;
 

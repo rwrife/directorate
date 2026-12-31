@@ -1,4 +1,11 @@
-import type { ModelProvider, ModelRequest, ModelResponse, ToolCall } from '@directorate/core';
+import {
+  type ModelProvider,
+  ModelProviderError,
+  type ModelProviderErrorKind,
+  type ModelRequest,
+  type ModelResponse,
+  type ToolCall,
+} from '@directorate/core';
 import {
   appendChecked,
   boardPost,
@@ -106,6 +113,8 @@ async function setup(
     knowledge?: Record<string, number>;
     /** Template files; the mini template if absent. */
     files?: Map<string, string>;
+    failedWakeRetry?: { firstMs: number; maxMs: number };
+    onRetry?: (agent: string, delayMs: number) => void;
   } = {},
 ) {
   const files = withTools(options.files ?? miniTemplateFiles(), options.tools ?? ['message.send']);
@@ -140,6 +149,8 @@ async function setup(
     ids: seededIds(7),
     onError: (error) => errors.push(error),
     ...(options.automatic === false ? { automatic: false } : {}),
+    ...(options.failedWakeRetry ? { failedWakeRetry: options.failedWakeRetry } : {}),
+    ...(options.onRetry ? { onRetry: options.onRetry } : {}),
   });
   running.push(scheduler);
   return { test, ids, provider, scheduler };
@@ -740,6 +751,79 @@ async function seedGoal(test: TestCompany): Promise<void> {
     },
   });
 }
+
+describe('the scheduler and failing providers', () => {
+  /** Fails with each kind given, in order, then answers as the script says. */
+  function failing(kinds: ModelProviderErrorKind[], script: Script): ModelProvider {
+    const inner = new TestProvider(script);
+    return {
+      id: 'mock',
+      complete: (request) => {
+        const kind = kinds.shift();
+        return kind
+          ? Promise.reject(new ModelProviderError(kind, `The provider failed: ${kind}`))
+          : inner.complete(request);
+      },
+    };
+  }
+
+  it('wakes an agent again after a growing backoff until its provider answers', async () => {
+    const kinds: ModelProviderErrorKind[] = ['rate_limited', 'unavailable', 'unavailable'];
+    const delays: number[] = [];
+    const { test, ids, scheduler } = await setup({
+      provider: failing(kinds, (agent) => (agent === 'dev' ? send('board', 'On it.') : null)),
+      failedWakeRetry: { firstMs: 10, maxMs: 25 },
+      onRetry: (_, delayMs) => delays.push(delayMs),
+    });
+    await scheduler.start();
+    const dm = await boardPost(test, '@dev', 'Can you fix the login bug?');
+    await vi.waitFor(async () =>
+      expect((await test.model()).wakes.agents[ids.dev]?.lastOutcome).toBe('completed'),
+    );
+    await scheduler.idle();
+
+    expect(delays).toEqual([10, 20, 25]);
+    expect(await wokeFor(test, ids.dev)).toEqual(
+      Array.from({ length: 4 }, () => ({ kind: 'message', message: dm.id })),
+    );
+    const model = await test.model();
+    expect(model.messaging.read[ids.dev]?.[dm.id]).toBe(true);
+    expect(Object.values(model.messaging.messages).map((m) => m.body)).toContain('On it.');
+
+    // A wake that succeeds resets the backoff.
+    kinds.push('unavailable');
+    await boardPost(test, '@dev', 'And the logout bug?');
+    await vi.waitFor(async () => expect(await wokeFor(test, ids.dev)).toHaveLength(6));
+    expect(delays).toEqual([10, 20, 25, 10]);
+  });
+
+  it('leaves failures retrying cannot fix for the next trigger', async () => {
+    const delays: number[] = [];
+    const { test, ids, scheduler } = await setup({
+      provider: failing(['unknown_model'], () => null),
+      failedWakeRetry: { firstMs: 1, maxMs: 1 },
+      onRetry: (_, delayMs) => delays.push(delayMs),
+    });
+    await scheduler.start();
+    await boardPost(test, '@dev', 'one');
+    await scheduler.idle();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    await scheduler.idle();
+    expect(delays).toEqual([]);
+    expect((await test.model()).wakes.agents[ids.dev]).toMatchObject({
+      wakes: 1,
+      lastOutcome: 'failed',
+    });
+
+    // The next message wakes it, and it sees both.
+    const second = await boardPost(test, '@dev', 'two');
+    await scheduler.idle();
+    const model = await test.model();
+    expect(model.wakes.agents[ids.dev]).toMatchObject({ wakes: 2, lastOutcome: 'completed' });
+    expect(model.messaging.read[ids.dev]?.[second.id]).toBe(true);
+    expect(Object.keys(model.messaging.read[ids.dev] ?? {})).toHaveLength(2);
+  });
+});
 
 describe('the scheduler and budgets', () => {
   const budgetCap = (scope: string, tokens: number): EventDraft => ({

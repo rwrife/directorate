@@ -18,8 +18,49 @@ import type { JsonValue } from '@directorate/shared';
  * Talks to any server with the OpenAI chat completions API (ADR-0024): OpenAI itself, and local or
  * self-hosted servers such as Ollama, LM Studio, llama.cpp and vLLM. Servers differ, so parsing is
  * tolerant: missing usage is estimated, and a server without tool support simply answers in text.
- * The embeddings API serves semantic search (ADR-0026).
+ * The embeddings API serves semantic search (ADR-0026). Transient failures are retried with backoff,
+ * and requests can be paced to a provider's rate limit (ADR-0028).
  */
+
+/** How transient failures (HTTP 408, 409, 429 and 5xx, and network errors) are retried. */
+export interface RetryPolicy {
+  /** Retries after the first attempt. */
+  readonly retries: number;
+  /** The first backoff, doubled for each retry and jittered. */
+  readonly baseDelayMs: number;
+  /** No retry starts later than this after the first attempt. */
+  readonly maxTotalMs: number;
+}
+
+export const DEFAULT_RETRY_POLICY: RetryPolicy = {
+  retries: 4,
+  baseDelayMs: 1_000,
+  maxTotalMs: 60_000,
+};
+
+/** Time for retries and pacing; a port so tests need not wait. */
+export interface ProviderTimers {
+  now(): number;
+  /** Resolves after `ms`, or rejects as soon as the signal aborts. */
+  sleep(ms: number, signal?: AbortSignal): Promise<void>;
+}
+
+export const realTimers: ProviderTimers = {
+  now: () => performance.now(),
+  sleep: (ms, signal) =>
+    new Promise((resolve, reject) => {
+      if (signal?.aborted) return reject(signal.reason);
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(signal?.reason);
+      };
+      const timer = setTimeout(() => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      }, ms);
+      signal?.addEventListener('abort', onAbort, { once: true });
+    }),
+};
 
 export interface OpenAICompatibleOptions {
   /** Provider id used in model references, such as `openai` in `openai/gpt-4o-mini`. */
@@ -27,8 +68,13 @@ export interface OpenAICompatibleOptions {
   /** Up to and including the API version, such as `https://api.openai.com/v1`. */
   readonly baseUrl: string;
   readonly apiKey?: string | undefined;
+  /** Spaces requests out to at most this many a minute, across everything using this provider. */
+  readonly requestsPerMinute?: number | undefined;
+  readonly retry?: Partial<RetryPolicy>;
   /** For tests. */
   readonly fetch?: typeof fetch;
+  /** For tests. */
+  readonly timers?: ProviderTimers;
 }
 
 /** Function names may only use letters, digits, `_` and `-`, up to 64 characters. */
@@ -39,12 +85,22 @@ export class OpenAICompatibleProvider implements ModelProvider {
   readonly #baseUrl: string;
   readonly #apiKey: string | undefined;
   readonly #fetch: typeof fetch;
+  readonly #retry: RetryPolicy;
+  readonly #timers: ProviderTimers;
+  /** Spacing between requests, when paced. */
+  readonly #intervalMs: number;
+  /** When the next paced request may start. */
+  #nextSlot = Number.NEGATIVE_INFINITY;
 
   constructor(options: OpenAICompatibleOptions) {
     this.id = options.id;
     this.#baseUrl = options.baseUrl.replace(/\/+$/, '');
     this.#apiKey = options.apiKey;
     this.#fetch = options.fetch ?? fetch;
+    this.#retry = { ...DEFAULT_RETRY_POLICY, ...options.retry };
+    this.#timers = options.timers ?? realTimers;
+    const rpm = options.requestsPerMinute;
+    this.#intervalMs = rpm && rpm > 0 ? 60_000 / rpm : 0;
   }
 
   async complete(request: ModelRequest): Promise<ModelResponse> {
@@ -69,7 +125,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
       ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
     };
 
-    const { parsed, latencyMs } = await this.#post('chat/completions', body, request);
+    const { parsed, latencyMs, attempts } = await this.#post('chat/completions', body, request);
     const choice = (parsed as { choices?: unknown[] }).choices?.[0] as WireChoice | undefined;
     const message = choice?.message;
     if (!message || typeof message !== 'object') {
@@ -96,6 +152,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
         outputTokens: count(usage?.completion_tokens) ?? outputEstimate,
       },
       latencyMs,
+      ...(attempts > 1 ? { attempts } : {}),
     };
   }
 
@@ -164,12 +221,65 @@ export class OpenAICompatibleProvider implements ModelProvider {
     return model;
   }
 
-  /** Posts JSON to an endpoint under the base URL and parses the JSON answer. */
+  /**
+   * Posts JSON to an endpoint under the base URL and parses the JSON answer, pacing each attempt and
+   * retrying transient failures.
+   */
   async #post(
     path: string,
     body: unknown,
     request: { readonly model: string; readonly signal?: AbortSignal },
-  ): Promise<{ parsed: unknown; latencyMs: number }> {
+  ): Promise<{ parsed: unknown; latencyMs: number; attempts: number }> {
+    const first = this.#timers.now();
+    for (let attempt = 1; ; attempt++) {
+      if (this.#intervalMs > 0) await this.#pace(request.signal);
+      const result = await this.#attempt(path, body, request);
+      if (result.ok)
+        return { parsed: result.parsed, latencyMs: result.latencyMs, attempts: attempt };
+      const wait = this.#retryWait(result, attempt, first);
+      if (wait === null) {
+        if (attempt === 1) throw result.error;
+        throw new ModelProviderError(
+          result.error.kind,
+          `${result.error.message} (after ${attempt} attempts)`,
+        );
+      }
+      await this.#sleep(wait, request.signal);
+    }
+  }
+
+  /** How long to wait before retrying a failure, or null to give up. */
+  #retryWait(failure: Failure, attempt: number, first: number): number | null {
+    if (!failure.transient || attempt > this.#retry.retries) return null;
+    const backoff = this.#retry.baseDelayMs * 2 ** (attempt - 1);
+    const wait = failure.retryAfterMs ?? backoff / 2 + (Math.random() * backoff) / 2;
+    if (this.#timers.now() + wait - first > this.#retry.maxTotalMs) return null;
+    return wait;
+  }
+
+  /** Waits for this provider's next request slot, when paced. */
+  async #pace(signal: AbortSignal | undefined): Promise<void> {
+    const now = this.#timers.now();
+    const slot = Math.max(now, this.#nextSlot);
+    this.#nextSlot = slot + this.#intervalMs;
+    if (slot > now) await this.#sleep(slot - now, signal);
+  }
+
+  async #sleep(ms: number, signal: AbortSignal | undefined): Promise<void> {
+    try {
+      await this.#timers.sleep(ms, signal);
+    } catch {
+      throw new ModelProviderError('aborted', 'The request was aborted');
+    }
+  }
+
+  /** One request. */
+  async #attempt(
+    path: string,
+    body: unknown,
+    request: { readonly model: string; readonly signal?: AbortSignal },
+  ): Promise<{ ok: true; parsed: unknown; latencyMs: number } | Failure> {
+    if (request.signal?.aborted) throw new ModelProviderError('aborted', 'The request was aborted');
     const endpoint = `${this.#baseUrl}/${path}`;
     const started = performance.now();
     let response: Response;
@@ -187,9 +297,11 @@ export class OpenAICompatibleProvider implements ModelProvider {
     } catch (error) {
       if (request.signal?.aborted)
         throw new ModelProviderError('aborted', 'The request was aborted');
-      throw new ModelProviderError(
-        'unavailable',
-        `Could not reach ${endpoint}: ${networkReason(error)}`,
+      return transient(
+        new ModelProviderError(
+          'unavailable',
+          `Could not reach ${endpoint}: ${networkReason(error)}`,
+        ),
       );
     }
     let text: string;
@@ -198,19 +310,52 @@ export class OpenAICompatibleProvider implements ModelProvider {
     } catch (error) {
       if (request.signal?.aborted)
         throw new ModelProviderError('aborted', 'The request was aborted');
-      throw new ModelProviderError(
-        'unavailable',
-        `The answer was cut off: ${(error as Error).message}`,
+      return transient(
+        new ModelProviderError(
+          'unavailable',
+          `The answer was cut off: ${(error as Error).message}`,
+        ),
       );
     }
     const latencyMs = performance.now() - started;
-    if (!response.ok) throw httpError(response.status, text, request.model);
+    if (!response.ok) {
+      const error = httpError(response.status, text, request.model);
+      if (!TRANSIENT_STATUS(response.status)) throw error;
+      return transient(error, retryAfter(response.headers));
+    }
     try {
-      return { parsed: JSON.parse(text), latencyMs };
+      return { ok: true, parsed: JSON.parse(text), latencyMs };
     } catch {
       throw new ModelProviderError('unavailable', 'The server answered with something not JSON');
     }
   }
+}
+
+/** A failed attempt that may be retried. */
+interface Failure {
+  readonly ok: false;
+  readonly error: ModelProviderError;
+  readonly transient: true;
+  /** How long the server asked to wait, if it did. */
+  readonly retryAfterMs: number | null;
+}
+
+function transient(error: ModelProviderError, retryAfterMs: number | null = null): Failure {
+  return { ok: false, error, transient: true, retryAfterMs };
+}
+
+const TRANSIENT_STATUS = (status: number) =>
+  status === 408 || status === 409 || status === 429 || status >= 500;
+
+/** `retry-after-ms`, as OpenAI and Azure send, or `Retry-After` in seconds or as a date. */
+export function retryAfter(headers: Headers, now = Date.now()): number | null {
+  const ms = Number(headers.get('retry-after-ms') ?? Number.NaN);
+  if (Number.isFinite(ms) && ms >= 0) return ms;
+  const value = headers.get('retry-after')?.trim();
+  if (!value) return null;
+  if (/^\d+(\.\d+)?$/.test(value)) return Number(value) * 1000;
+  const date = Date.parse(value);
+  return Number.isNaN(date) ? null : Math.max(0, date - now);
 }
 
 interface WireEmbedding {
@@ -358,7 +503,7 @@ function httpError(status: number, text: string, model: string): ModelProviderEr
   }
   if (status === 429)
     return new ModelProviderError('rate_limited', `Rate limited (HTTP 429)${suffix}`);
-  if (status === 408 || status >= 500) {
+  if (status === 408 || status === 409 || status >= 500) {
     return new ModelProviderError('unavailable', `The server failed (HTTP ${status})${suffix}`);
   }
   return new ModelProviderError(

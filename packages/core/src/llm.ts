@@ -60,7 +60,10 @@ export interface ModelResponse {
   readonly message: { readonly content: string; readonly toolCalls: readonly ToolCall[] };
   readonly stopReason: StopReason;
   readonly usage: TokenUsage;
+  /** Of the attempt that answered. */
   readonly latencyMs: number;
+  /** Requests it took, when the provider retried transient failures (ADR-0028); 1 if absent. */
+  readonly attempts?: number;
 }
 
 /** Text to embed as vectors for semantic search (ADR-0026). */

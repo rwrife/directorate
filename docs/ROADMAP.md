@@ -110,7 +110,7 @@ Deferred from Phase 5:
 Design: [ADR-0028](adr/0028-v0-1-release-real-providers-scenario-and-packaging.md). Model calls retry and pace themselves and failed wakes are retried, providers and models are set from the CLI, a scenario drives the starter company through the API on any model and measures knowledge reuse, and the CLI ships as one installable package.
 
 1. Design: ADR-0028.
-2. Resilient model calls: adapter retries, `requests_per_minute` pacing, and retried failed wakes.
+2. Resilient model calls: adapter retries, `requests_per_minute` pacing, and retried failed wakes. ✅ (#106)
 3. First-run commands: `provider add|list|remove|test` with config reload, and `company model`.
 4. The scenario: `apps/scenario`, its report and reuse measures, and its CI run on the demo model.
 5. The real-provider run: `scenario.yml` on GitHub Models, and the fixes it shows are needed.
