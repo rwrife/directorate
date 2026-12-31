@@ -1,0 +1,413 @@
+import {
+  type Clock,
+  type CompanyKey,
+  type CompanyModel,
+  enrolledOffices,
+  type Ledger,
+  type OfficeKeys,
+  type OfficeRecord,
+  type SyncReport,
+  syncWith,
+} from '@directorate/core';
+import type { Logger } from './logger.js';
+import { fetchOfficeInfo, httpMeshPeer, MeshRequestError } from './mesh-client.js';
+
+/** Syncing each company with its other offices, in the background (ADR-0029). */
+
+/** A round soon after new entries, so other offices hear of them in seconds. */
+export const SYNC_DEBOUNCE_MS = 2000;
+/** The first wait after an office cannot be reached; it doubles up to `SYNC_BACKOFF_MAX_MS`. */
+export const SYNC_BACKOFF_MS = 5000;
+export const SYNC_BACKOFF_MAX_MS = 5 * 60_000;
+/** How long an answer from `/mesh/v1/office` is trusted before asking again. */
+const PEER_RECHECK_MS = 10 * 60_000;
+const PEER_RETRY_MS = 30_000;
+/** Asking which office listens at an address should be quick. */
+const IDENTIFY_TIMEOUT_MS = 5000;
+
+/**
+ * The addresses in `mesh.peers`, identified by asking each which office listens there. That
+ * answer is unsigned, so it only suggests where to try: an office proves who it is by signing
+ * its answers to sealed requests.
+ */
+export class MeshPeers {
+  readonly #urls: readonly string[];
+  readonly #clock: Clock;
+  readonly #timeoutMs: number;
+  readonly #stop = new AbortController();
+  readonly #known = new Map<string, { office: string | null; checkedAt: number }>();
+  #refreshing: Promise<void> | null = null;
+
+  constructor(urls: readonly string[], options: { clock: Clock; timeoutMs?: number }) {
+    this.#urls = [...new Set(urls)];
+    this.#clock = options.clock;
+    this.#timeoutMs = options.timeoutMs ?? IDENTIFY_TIMEOUT_MS;
+  }
+
+  /** Cancels the questions in flight. */
+  close(): void {
+    this.#stop.abort();
+  }
+
+  /** Asks addresses not identified lately which office listens there. */
+  refresh(): Promise<void> {
+    this.#refreshing ??= (async () => {
+      const now = this.#clock.now();
+      await Promise.all(
+        this.#urls.map(async (url) => {
+          const known = this.#known.get(url);
+          if (known && now - known.checkedAt < (known.office ? PEER_RECHECK_MS : PEER_RETRY_MS)) {
+            return;
+          }
+          if (this.#stop.signal.aborted) return;
+          let office: string | null = null;
+          try {
+            office = (await fetchOfficeInfo(url, this.#timeoutMs, this.#stop.signal)).office;
+          } catch {
+            // Tried again later.
+          }
+          this.#known.set(url, { office, checkedAt: this.#clock.now() });
+        }),
+      );
+    })().finally(() => {
+      this.#refreshing = null;
+    });
+    return this.#refreshing;
+  }
+
+  /** Addresses where this office answered. */
+  addressesFor(office: string): string[] {
+    return this.#urls.filter((url) => this.#known.get(url)?.office === office);
+  }
+
+  /** Forgets who answered at an address that failed, so it is asked again. */
+  forget(url: string): void {
+    const known = this.#known.get(url);
+    if (known?.office) this.#known.set(url, { office: null, checkedAt: 0 });
+  }
+
+  get configured(): boolean {
+    return this.#urls.length > 0;
+  }
+}
+
+/** How syncing with one other office is going, as this office has seen it. */
+export interface OfficeLinkStatus {
+  readonly office: string;
+  /** The address that answered last. */
+  readonly address: string | null;
+  readonly lastSynced: number | null;
+  readonly lastAttempt: number | null;
+  readonly lastError: string | null;
+  /** Attempts that failed in a row. */
+  readonly failures: number;
+  /** When the next attempt is due; null while the office has no address. */
+  readonly nextAttempt: number | null;
+  /** Entries taken from it and given to it since the daemon started. */
+  readonly pulled: number;
+  readonly pushed: number;
+}
+
+interface Link {
+  address: string | null;
+  lastSynced: number | null;
+  lastAttempt: number | null;
+  lastError: string | null;
+  failures: number;
+  nextAt: number;
+  pulled: number;
+  pushed: number;
+}
+
+export interface MeshSyncOptions {
+  readonly company: {
+    readonly id: string;
+    readonly slug: string;
+    readonly ledger: Ledger;
+    readonly state: () => CompanyModel;
+    /** Settles once the state includes every entry in the ledger. */
+    readonly idle: () => Promise<void>;
+    /** When this office last synced with each other office; the sync records it here too. */
+    readonly lastSynced: Map<string, number>;
+  };
+  readonly key: CompanyKey;
+  readonly keys: OfficeKeys;
+  readonly publicKeyFor: (office: string) => string | undefined;
+  readonly clock: Clock;
+  readonly logger: Logger;
+  readonly syncSeconds: number;
+  readonly peers: MeshPeers;
+  /** Records edits to the company's files before each round, so they travel with it. */
+  readonly beforeRound: () => Promise<void>;
+  readonly timeoutMs?: number;
+}
+
+export class MeshSync {
+  readonly #options: MeshSyncOptions;
+  readonly #links = new Map<string, Link>();
+  #timer: ReturnType<typeof setTimeout> | null = null;
+  #timerAt = Number.POSITIVE_INFINITY;
+  #round: Promise<void> | null = null;
+  /** When the ledger last gained entries. */
+  #changedAt = Number.NEGATIVE_INFINITY;
+  #unsubscribe: (() => void) | null = null;
+  #closed = false;
+  readonly #stop = new AbortController();
+
+  constructor(options: MeshSyncOptions) {
+    this.#options = options;
+  }
+
+  start(): void {
+    if (this.#unsubscribe || this.#closed) return;
+    this.#unsubscribe = this.#options.company.ledger.subscribe(() => this.#soon());
+    this.#schedule();
+  }
+
+  async close(): Promise<void> {
+    this.#closed = true;
+    this.#stop.abort();
+    this.#unsubscribe?.();
+    this.#unsubscribe = null;
+    this.#clearTimer();
+    await this.#round?.catch(() => {});
+  }
+
+  /** Syncs with every office that can be reached now, whatever is due. */
+  async syncNow(): Promise<void> {
+    if (this.#closed) return;
+    while (this.#round) await this.#round.catch(() => {});
+    await this.#run(true);
+  }
+
+  status(): OfficeLinkStatus[] {
+    return [...this.#links].map(([office, link]) => ({
+      office,
+      address: link.address,
+      lastSynced: link.lastSynced,
+      lastAttempt: link.lastAttempt,
+      lastError: link.lastError,
+      failures: link.failures,
+      nextAttempt: this.#addresses(office).length > 0 ? link.nextAt : null,
+      pulled: link.pulled,
+      pushed: link.pushed,
+    }));
+  }
+
+  /** The other enrolled offices. */
+  #others(): OfficeRecord[] {
+    const self = this.#options.keys.officeId;
+    return enrolledOffices(this.#options.company.state()).filter((o) => o.id !== self);
+  }
+
+  #link(office: string): Link {
+    let link = this.#links.get(office);
+    if (!link) {
+      link = {
+        address: null,
+        lastSynced: null,
+        lastAttempt: null,
+        lastError: null,
+        failures: 0,
+        nextAt: this.#options.clock.now(),
+        pulled: 0,
+        pushed: 0,
+      };
+      this.#links.set(office, link);
+    }
+    return link;
+  }
+
+  /** The addresses to try for an office: the one that worked last, then what it and `mesh.peers` say. */
+  #addresses(office: string): string[] {
+    const record = this.#options.company.state().offices[office];
+    const link = this.#links.get(office);
+    return [
+      ...new Set([
+        ...(link?.address ? [link.address] : []),
+        ...(record?.addresses ?? []),
+        ...this.#options.peers.addressesFor(office),
+      ]),
+    ];
+  }
+
+  /** New entries: sync with every reachable office within a couple of seconds. */
+  #soon(): void {
+    if (this.#closed) return;
+    this.#changedAt = this.#options.clock.now();
+    const soon = this.#changedAt + SYNC_DEBOUNCE_MS;
+    // The entries may enroll an office or say where one is, so wait until the state has them.
+    void this.#options.company.idle().then(
+      () => {
+        if (this.#closed) return;
+        for (const office of this.#others()) {
+          const link = this.#link(office.id);
+          if (link.failures === 0) link.nextAt = Math.min(link.nextAt, soon);
+        }
+        this.#schedule();
+      },
+      () => {},
+    );
+  }
+
+  #schedule(): void {
+    if (this.#closed || this.#round) return;
+    let due = Number.POSITIVE_INFINITY;
+    for (const office of this.#others()) {
+      const link = this.#link(office.id);
+      if (this.#addresses(office.id).length > 0 || this.#options.peers.configured) {
+        due = Math.min(due, link.nextAt);
+      }
+    }
+    if (due === Number.POSITIVE_INFINITY) {
+      this.#clearTimer();
+      return;
+    }
+    if (this.#timer && this.#timerAt <= due) return;
+    this.#clearTimer();
+    this.#timerAt = due;
+    this.#timer = setTimeout(
+      () => {
+        this.#timer = null;
+        this.#timerAt = Number.POSITIVE_INFINITY;
+        this.#run(false).catch((error: unknown) => {
+          this.#options.logger.error('A sync round failed', {
+            slug: this.#options.company.slug,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+      },
+      Math.max(0, due - this.#options.clock.now()),
+    );
+    this.#timer.unref?.();
+  }
+
+  #clearTimer(): void {
+    if (this.#timer) clearTimeout(this.#timer);
+    this.#timer = null;
+    this.#timerAt = Number.POSITIVE_INFINITY;
+  }
+
+  #run(all: boolean): Promise<void> {
+    if (this.#round) return this.#round;
+    const round = (async () => {
+      try {
+        const { peers, beforeRound, clock, logger, company } = this.#options;
+        if (peers.configured) await peers.refresh();
+        await company.idle();
+        if (this.#closed) return;
+        const now = clock.now();
+        const due: OfficeRecord[] = [];
+        for (const office of this.#others()) {
+          const link = this.#link(office.id);
+          if (this.#addresses(office.id).length === 0) {
+            // Nowhere to reach it yet; look again when `mesh.peers` might know.
+            if (link.nextAt <= now) link.nextAt = now + this.#options.syncSeconds * 1000;
+          } else if (all || link.nextAt <= now) {
+            due.push(office);
+          }
+        }
+        if (due.length === 0) return;
+        try {
+          await beforeRound();
+        } catch (error) {
+          logger.warn('Could not record file edits before syncing', {
+            slug: company.slug,
+            error: (error as Error).message,
+          });
+        }
+        await Promise.all(due.map((office) => this.#syncWith(office)));
+      } finally {
+        this.#round = null;
+        this.#schedule();
+      }
+    })();
+    this.#round = round;
+    return round;
+  }
+
+  async #syncWith(office: OfficeRecord): Promise<void> {
+    const { company, key, keys, publicKeyFor, clock, logger, syncSeconds, peers } = this.#options;
+    const link = this.#link(office.id);
+    const started = clock.now();
+    link.lastAttempt = started;
+    let failure: string | null = null;
+    for (const url of this.#addresses(office.id)) {
+      if (this.#closed) return;
+      let report: SyncReport;
+      try {
+        report = await syncWith(
+          company.ledger,
+          httpMeshPeer({
+            url,
+            company: company.id,
+            office: office.id,
+            key,
+            keys,
+            publicKeyFor,
+            clock,
+            signal: this.#stop.signal,
+            ...(this.#options.timeoutMs ? { timeoutMs: this.#options.timeoutMs } : {}),
+          }),
+        );
+      } catch (error) {
+        failure = error instanceof Error ? error.message : String(error);
+        if (error instanceof MeshRequestError && error.security) {
+          logger.warn('An office refused this one, or answered in a way that was refused', {
+            slug: company.slug,
+            office: office.id,
+            url,
+            error: failure,
+          });
+        }
+        peers.forget(url);
+        continue;
+      }
+      const now = clock.now();
+      if (link.failures > 0) {
+        logger.info('Reached the office again', { slug: company.slug, office: office.name, url });
+      }
+      link.address = url;
+      link.failures = 0;
+      link.pulled += report.pulled.accepted;
+      link.pushed += report.pushed.accepted;
+      link.nextAt = now + syncSeconds * 1000;
+      // Entries that arrived while it ran, from another office, may not have reached this one.
+      if (this.#changedAt > started) {
+        link.nextAt = Math.min(link.nextAt, this.#changedAt + SYNC_DEBOUNCE_MS);
+      }
+      link.lastError = report.stopped;
+      if (report.stopped) {
+        logger.warn('Syncing with an office stopped', {
+          slug: company.slug,
+          office: office.name,
+          reason: report.stopped,
+        });
+      } else {
+        link.lastSynced = now;
+        company.lastSynced.set(office.id, now);
+      }
+      if (report.pulled.accepted > 0 || report.pushed.accepted > 0) {
+        logger.debug('Synced with an office', {
+          slug: company.slug,
+          office: office.name,
+          pulled: report.pulled.accepted,
+          pushed: report.pushed.accepted,
+        });
+      }
+      return;
+    }
+    if (failure === null || this.#closed) return;
+    link.failures += 1;
+    link.lastError = failure;
+    link.nextAt =
+      clock.now() + Math.min(SYNC_BACKOFF_MS * 2 ** (link.failures - 1), SYNC_BACKOFF_MAX_MS);
+    if (link.failures === 1) {
+      logger.info('Cannot reach an office; trying again later', {
+        slug: company.slug,
+        office: office.name,
+        error: failure,
+      });
+    }
+  }
+}

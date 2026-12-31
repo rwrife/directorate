@@ -142,9 +142,9 @@ Every value outside the wiki therefore has one source of truth across the mesh.
 
 ### Sync loop and status
 
-- Each hosted company syncs with every enrolled office it has an address for: every `sync_seconds`, and two seconds after local appends, debounced. An unreachable office is retried after 5 seconds, doubling to 5 minutes.
+- Each hosted company syncs with every enrolled office it has an address for, from the office's own `office.advertised` or from `mesh.peers`: every `sync_seconds`, and two seconds after new entries, debounced. Entries from another office count too, so they travel on to offices that have not seen them. An unreachable office is retried after 5 seconds, doubling to 5 minutes. Each round first records edits to the company's files, so they travel with it.
 - Liveness is local: the last successful sync with each office. As [ADR-0017](0017-overseer-deterministic-control-plane-and-fenced-leases.md) intends, it is a hint, not a decision.
-- `GET /v1/companies/:slug/mesh` and `directorate office list <company>` show each office's name, fingerprint, status, addresses, last sync and last error, and how many entries each side lacks. They also show deferred entries, file conflicts and an invalid definition.
+- `GET /v1/companies/:slug/mesh` and `directorate office list <company>` show each office's name and id (which is derived from its key), status, addresses, agents, last sync and last error, and how many entries were taken from it and given to it. They also show deferred entries, file conflicts and an invalid definition. `directorate office sync <company>` runs a round at once, trying unreachable offices too.
 
 ### Testing
 

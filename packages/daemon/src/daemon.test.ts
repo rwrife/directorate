@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { request as httpRequest } from 'node:http';
+import { createServer, request as httpRequest } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -40,6 +41,7 @@ import {
   type InitiativeDetail,
   type JsonValue,
   type MeshConfig,
+  type MeshView,
   type MessageInfo,
   type MessagesPage,
   type MutationResponse,
@@ -70,6 +72,7 @@ import {
 } from './daemon.js';
 import { type Logger, silentLogger } from './logger.js';
 import { fetchOfficeInfo, httpMeshPeer, MeshRequestError } from './mesh-client.js';
+import { createMeshHandler, type MeshCompany } from './mesh-server.js';
 import { loadOrCreateOffice } from './office.js';
 import { companyPaths, homePaths } from './paths.js';
 import { createModelRouter } from './providers.js';
@@ -345,6 +348,124 @@ describe('the mesh', () => {
       status: 404,
       security: false,
     });
+  });
+
+  it('syncs by itself with the offices it can reach, and waits longer for those it cannot', async () => {
+    // The laptop: an office in this process, behind a mesh listener of its own.
+    const laptop = testOfficeKeys(2);
+    let served: MeshCompany | undefined;
+    const server = createServer(
+      createMeshHandler({
+        keys: laptop,
+        clock: systemClock,
+        logger: silentLogger,
+        company: (id) => (served?.id === id ? served : undefined),
+      }),
+    );
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const laptopUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      const daemon = await start({ mesh: listening({ peers: [laptopUrl], sync_seconds: 5 }) });
+      await createCompany(daemon, { name: 'Acme' });
+      const company = daemon.companies.require('acme');
+      const desk = daemon.office.keys;
+      const key = company.companyKey;
+      if (!key) throw new Error('The company has no key');
+      const joined = await openCompany({
+        keys: laptop,
+        store: new MemoryEventStore(),
+        clock: systemClock,
+        company: company.id,
+        bootstrap: [{ office: desk.officeId, publicKey: desk.publicKey }],
+      });
+      const keysOf = new Map([
+        [desk.officeId, desk.publicKey],
+        [laptop.officeId, laptop.publicKey],
+      ]);
+      served = {
+        id: company.id,
+        slug: 'acme',
+        key,
+        ledger: joined.ledger,
+        publicKeyFor: (office) => keysOf.get(office),
+      };
+      const mesh = async () =>
+        (await api<DataResponse<MeshView>>(daemon, '/v1/companies/acme/mesh')).body.data;
+      const laptopView = (view: MeshView) => view.offices.find((o) => o.id === laptop.officeId);
+
+      // Enrolling the laptop is a new entry, so the desk gives it the company within seconds,
+      // finding it through mesh.peers since the laptop has not said where it is yet.
+      await company.ledger.append({
+        type: EVENT_TYPES.officeEnrolled,
+        actor: 'board',
+        subject: laptop.officeId,
+        payload: { office: laptop.officeId, publicKey: laptop.publicKey, name: 'Laptop' },
+      });
+      await vi.waitFor(
+        () =>
+          expect(joined.ledger.frontier().get(desk.officeId)?.officeSeq).toBe(
+            company.ledger.frontier().get(desk.officeId)?.officeSeq,
+          ),
+        { timeout: 10_000, interval: 50 },
+      );
+
+      // What the laptop records comes back with the next round, which `office sync` runs now.
+      await joined.ledger.append({
+        type: EVENT_TYPES.officeAdvertised,
+        actor: 'system',
+        subject: laptop.officeId,
+        payload: { office: laptop.officeId, addresses: [laptopUrl], protocol: 1 },
+      });
+      const synced = await api<DataResponse<MeshView>>(daemon, '/v1/companies/acme/mesh/sync', {
+        method: 'POST',
+      });
+      expect(synced.status).toBe(200);
+      const view = synced.body.data;
+      expect(view).toMatchObject({
+        listening: daemon.meshUrl,
+        advertised: [daemon.meshUrl],
+        syncSeconds: 5,
+        canSync: true,
+        deferred: 0,
+        fileConflicts: 0,
+      });
+      expect(view.offices.find((o) => o.self)).toMatchObject({
+        id: desk.officeId,
+        name: 'Test Office',
+        addresses: [daemon.meshUrl],
+        agents: 12,
+      });
+      expect(laptopView(view)).toMatchObject({
+        name: 'Laptop',
+        status: 'enrolled',
+        self: false,
+        addresses: [laptopUrl],
+        address: laptopUrl,
+        agents: 0,
+        lastError: null,
+        failures: 0,
+        pulled: 1,
+      });
+      expect(laptopView(view)?.pushed).toBe((await company.store.count()) - 1);
+      expect(company.lastSynced.get(laptop.officeId)).toBeGreaterThan(0);
+      expect(company.runner.state.rejected).toEqual([]);
+
+      // An office that cannot be reached is tried again later, waiting longer each time.
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      });
+      await api(daemon, '/v1/companies/acme/mesh/sync', { method: 'POST' });
+      await api(daemon, '/v1/companies/acme/mesh/sync', { method: 'POST' });
+      const down = laptopView(await mesh());
+      expect(down).toMatchObject({ failures: 2, address: laptopUrl });
+      expect(down?.lastError).toMatch(/^Could not reach http:\/\/127\.0\.0\.1:\d+: /);
+      expect(
+        Date.parse(down?.nextAttempt as string) - Date.parse(down?.lastAttempt as string),
+      ).toBeGreaterThanOrEqual(10_000);
+    } finally {
+      server.close();
+    }
   });
 
   it('advertises where it listens once, and again only when that changes', async () => {

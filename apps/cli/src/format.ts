@@ -15,6 +15,7 @@ import type {
   GoalSummary,
   InitiativeDetail,
   InitiativeTree,
+  MeshView,
   MessageInfo,
   OrgProblemInfo,
   PageDetail,
@@ -641,6 +642,44 @@ export function budgetRows(budget: BudgetView): string {
       ]),
     ),
   ].join('\n');
+}
+
+/** A company's offices and how this office syncs with each (ADR-0029). */
+export function meshLines(mesh: MeshView): string {
+  const lines = [
+    mesh.listening
+      ? `Listening at ${mesh.listening}, reached at ${mesh.advertised.join(', ') || '-'}; syncs every ${mesh.syncSeconds}s`
+      : `The mesh listener is off; syncs every ${mesh.syncSeconds}s with offices it can reach`,
+  ];
+  if (!mesh.canSync) lines.push('This office has no key for the company, so it cannot sync it');
+  lines.push(
+    '',
+    table(
+      ['name', 'id', 'status', 'agents', 'last sync', 'reached at'],
+      mesh.offices.map((o) => [
+        o.name,
+        o.id,
+        o.self ? 'this office' : o.status,
+        String(o.agents),
+        o.self ? '-' : o.lastSynced ? minute(o.lastSynced) : 'never',
+        o.self
+          ? o.addresses.join(', ') || '-'
+          : o.lastError
+            ? `${o.address ?? o.addresses[0] ?? '-'} (${o.lastError})`
+            : (o.address ?? (o.addresses.join(', ') || 'no address yet')),
+      ]),
+    ),
+  );
+  if (mesh.deferred > 0) {
+    const entries = mesh.deferred === 1 ? 'entry' : 'entries';
+    lines.push('', `${mesh.deferred.toLocaleString('en-US')} ${entries} waiting for earlier ones`);
+  }
+  if (mesh.fileConflicts > 0) {
+    lines.push('', `${count(mesh.fileConflicts, 'file change')} lost to another office's change`);
+  }
+  if (mesh.definitionProblem)
+    lines.push('', `The company files do not load: ${mesh.definitionProblem}`);
+  return lines.join('\n');
 }
 
 /** Security rules, oldest first. */

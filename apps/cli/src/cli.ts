@@ -47,6 +47,7 @@ import {
   goalRows,
   initiativeCard,
   MESSAGE_ID_PREFIX,
+  meshLines,
   messageLines,
   orgProblems,
   pageCard,
@@ -176,6 +177,30 @@ const COMMANDS: readonly Command[] = [
             '',
           ),
         );
+      return 0;
+    },
+  },
+  {
+    name: ['office', 'list'],
+    args: ['<slug>'],
+    summary: "List a company's offices and how this office syncs with each",
+    run: async (ctx) => {
+      const { client } = await discover(ctx.home);
+      const mesh = await client.mesh(ctx.args[0] as string);
+      if (ctx.json) ctx.print(mesh);
+      else ctx.out(meshLines(mesh));
+      return 0;
+    },
+  },
+  {
+    name: ['office', 'sync'],
+    args: ['<slug>'],
+    summary: 'Sync a company with every office this one can reach, now',
+    run: async (ctx) => {
+      const { client } = await discover(ctx.home);
+      const mesh = await client.syncMesh(ctx.args[0] as string);
+      if (ctx.json) ctx.print(mesh);
+      else ctx.out(meshLines(mesh));
       return 0;
     },
   },
