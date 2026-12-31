@@ -731,14 +731,21 @@ export function meshLines(mesh: MeshView): string {
       ? `Listening at ${mesh.listening}, reached at ${mesh.advertised.join(', ') || '-'}; syncs every ${mesh.syncSeconds}s`
       : `The mesh listener is off; syncs every ${mesh.syncSeconds}s with offices it can reach`,
   ];
+  if (mesh.floor !== null) {
+    lines.push(`Offices need Directorate protocol ${mesh.floor}; this one speaks ${mesh.protocol}`);
+  }
+  if (mesh.readOnly) {
+    lines.push('', `${mesh.readOnly}. Until then it syncs, but writes nothing.`);
+  }
   lines.push(
     '',
     table(
-      ['name', 'id', 'status', 'agents', 'last sync', 'reached at'],
+      ['name', 'id', 'status', 'protocol', 'agents', 'last sync', 'reached at'],
       mesh.offices.map((o) => [
         o.name,
         o.id,
-        `${o.self ? 'this office' : o.status}${o.forkedAt === null ? '' : ', forked'}`,
+        `${o.self ? 'this office' : o.status}${o.forkedAt === null ? '' : ', forked'}${o.behind ? ', behind' : ''}`,
+        o.protocol === null ? '-' : String(o.protocol),
         String(o.agents),
         o.self ? '-' : o.lastSynced ? minute(o.lastSynced) : 'never',
         o.self

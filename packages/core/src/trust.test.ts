@@ -93,6 +93,19 @@ const adopt = (office: string, key: OfficeKeys, excluded: string[] = []): EventD
 
 const NOT_SIGNED = 'Not signed by a Board key';
 
+const advertise = (office: string, protocol: number): EventDraft => ({
+  type: EVENT_TYPES.officeAdvertised,
+  actor: 'system',
+  subject: office,
+  payload: { office, addresses: [], protocol },
+});
+
+const raiseFloor = (floor: number): EventDraft => ({
+  type: EVENT_TYPES.protocolRaised,
+  actor: 'board',
+  payload: { floor },
+});
+
 const everything = async (network: SimulatedNetwork, index: number): Promise<SignedEvent[]> =>
   network.office(index).store.readOrdered(null, 100_000);
 
@@ -667,5 +680,101 @@ describe('adopting Board keys (ADR-0030)', () => {
       ]);
     }
     expect(await meshViolations(network)).toEqual([]);
+  });
+});
+
+describe('the protocol floor (ADR-0030)', () => {
+  it('voids entries written below a floor in their past, everywhere, in any order', async () => {
+    const network = await SimulatedNetwork.create({ offices: 3, seed: 11 });
+    const [desk, laptop, old] = network.offices.map((o) => o.keys.officeId) as [
+      string,
+      string,
+      string,
+    ];
+    await network.append(0, advertise(desk, 2));
+    await network.append(1, advertise(laptop, 2));
+    await network.append(2, advertise(old, 1));
+    await network.syncAll();
+
+    network.partition([0, 1], [2]);
+    await network.append(0, raiseFloor(2));
+    await network.sync(0, 1);
+    // The old office has not heard of the floor, so what it writes counts.
+    await network.append(2, noted(1));
+    await network.append(1, noted(2));
+    network.heal();
+    await network.syncAll();
+    // Once it has, its entries are void, trust facts included, until it says it was upgraded.
+    const [below, revocation] = await network.append(2, [noted(3), revoke(laptop)]);
+    await network.syncAll();
+    await network.append(2, [advertise(old, 2), noted(4)]);
+    await network.syncAll();
+
+    const why = 'Written by office-3 below the protocol floor of 2';
+    const expected = [
+      [below?.id, why],
+      [revocation?.id, why],
+    ];
+    for (const office of network.offices) {
+      const state = office.runner.state;
+      expect(reasons(state)).toEqual(expected);
+      expect(state.company?.floor).toBe(2);
+      expect(state.offices[laptop]?.status).toBe('enrolled');
+      expect(state.offices[old]?.protocol).toBe(2);
+      expect(state).toEqual(network.office(0).runner.state);
+    }
+    expect(await meshViolations(network)).toEqual([]);
+
+    const fresh = companyModelRunner(network.office(1).store);
+    expect(await fresh.rebuild()).toEqual(network.office(1).runner.state);
+    const entries = await everything(network, 0);
+    for (const seed of [1, 2, 3, 4, 5]) {
+      expect(await foldDelivered(network, shuffledBatches(entries, seed))).toEqual(
+        network.office(0).runner.state,
+      );
+    }
+  });
+
+  it('keeps the highest floor raised, holds back the office that raised it too, and only the Board raises one', async () => {
+    const network = await SimulatedNetwork.create({ offices: 2, seed: 4 });
+    const [desk, laptop] = network.offices.map((o) => o.keys.officeId) as [string, string];
+    await network.append(0, advertise(desk, 2));
+    await network.append(1, advertise(laptop, 3));
+    await network.syncAll();
+
+    network.partition([0], [1]);
+    await network.append(1, raiseFloor(3));
+    network.office(0).clock.advance(50);
+    await network.append(0, [raiseFloor(2), noted(1)]);
+    network.heal();
+    await network.syncAll();
+    // Desk advertised 2, so once it hears of 3 its entries are void until it says it speaks 3.
+    const [held] = await network.append(0, noted(2));
+    expect(reasons(network.office(0).runner.state)).toEqual([
+      [held?.id, 'Written by office-1 below the protocol floor of 3'],
+    ]);
+    const [agent] = await network.append(0, { ...raiseFloor(4), actor: 'system' });
+    await network.append(0, advertise(desk, 3));
+    await network.append(0, noted(3));
+    await network.syncAll();
+
+    for (const office of network.offices) {
+      const state = office.runner.state;
+      expect(state.company?.floor).toBe(3);
+      expect(reasons(state)).toEqual([
+        [held?.id, 'Written by office-1 below the protocol floor of 3'],
+        [agent?.id, 'Written by office-1 below the protocol floor of 3'],
+      ]);
+    }
+    expect(await meshViolations(network)).toEqual([]);
+
+    // On its own, the projection refuses a floor from anyone but the Board.
+    const [refused] = await network.append(1, { ...raiseFloor(4), actor: 'system' });
+    await network.syncAll();
+    expect(reasons(network.office(0).runner.state).at(-1)).toEqual([
+      refused?.id,
+      'Only the Board can raise the protocol floor',
+    ]);
+    expect(network.office(0).runner.state.company?.floor).toBe(3);
   });
 });

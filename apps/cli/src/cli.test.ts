@@ -17,7 +17,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { type CliIo, run } from './cli.js';
 import { DaemonClient } from './client.js';
-import { adoptionLines } from './format.js';
+import { adoptionLines, meshLines } from './format.js';
 import type { SpawnDaemon } from './spawn.js';
 
 let home: string;
@@ -347,7 +347,7 @@ describe('company commands', () => {
 
     const list = await cli(['company', 'list']);
     expect(list.stdout.split('\n')[0]).toMatch(/^SLUG\s+NAME\s+AUTONOMY\s+OFFICES\s+EVENTS$/);
-    expect(list.stdout).toMatch(/acme-studio\s+Acme Studio\s+balanced\s+1\s+46$/m);
+    expect(list.stdout).toMatch(/acme-studio\s+Acme Studio\s+balanced\s+1\s+48$/m);
 
     const show = await cli(['company', 'show', 'acme-studio']);
     expect(show.stdout).toContain('Acme Studio (acme-studio)');
@@ -447,8 +447,23 @@ describe('company commands', () => {
     expect(list.stdout).toMatch(
       /^The mesh listener is off; syncs every 30s with offices it can reach\n/,
     );
-    expect(list.stdout).toMatch(/^NAME\s+ID\s+STATUS\s+AGENTS\s+LAST SYNC\s+REACHED AT$/m);
-    expect(list.stdout).toMatch(/^Test Office\s+ofc_\w+\s+this office\s+12\s+-\s+-$/m);
+    expect(list.stdout).toMatch(/^Offices need Directorate protocol 2; this one speaks 2$/m);
+    expect(list.stdout).toMatch(
+      /^NAME\s+ID\s+STATUS\s+PROTOCOL\s+AGENTS\s+LAST SYNC\s+REACHED AT$/m,
+    );
+    expect(list.stdout).toMatch(/^Test Office\s+ofc_\w+\s+this office\s+2\s+12\s+-\s+-$/m);
+    // Every office speaks the floor already; the Board raises it once they speak a newer one.
+    expect(await cli(['board', 'floor', 'acme', '2'])).toMatchObject({
+      code: 1,
+      stderr: 'error: The company already needs protocol 2\n',
+    });
+    expect(await cli(['board', 'floor', 'acme', '3'])).toMatchObject({
+      code: 1,
+      stderr: expect.stringMatching(
+        /^error: Not every office speaks protocol 3 yet: Test Office \(speaks 2\)\./,
+      ),
+    });
+    expect(await cli(['board', 'floor', 'acme', 'next'])).toMatchObject({ code: 2 });
     const synced = await cli(['office', 'sync', 'acme', '--json']);
     expect(JSON.parse(synced.stdout)).toMatchObject({ listening: null });
     expect(await cli(['office', 'list', 'nope'])).toMatchObject({ code: 1 });
@@ -545,6 +560,44 @@ describe('company commands', () => {
     expect(lines).toContain(
       'Excluding 1 decision.\nTo adopt Board keys here: directorate board adopt acme --exclude evt_2 --confirm',
     );
+  });
+
+  it('shows an office below the protocol floor as read-only and behind', () => {
+    const office = {
+      status: 'enrolled',
+      addresses: [],
+      agents: 0,
+      forkedAt: null,
+      address: null,
+      lastSynced: null,
+      lastAttempt: null,
+      lastError: null,
+      nextAttempt: null,
+      failures: 0,
+      pulled: 0,
+      pushed: 0,
+    };
+    const lines = meshLines({
+      listening: null,
+      advertised: [],
+      syncSeconds: 30,
+      protocol: 2,
+      floor: 3,
+      readOnly: 'This company needs Directorate protocol 3; upgrade this office',
+      offices: [
+        { ...office, id: 'ofc_a', name: 'Desk', self: true, protocol: 2, behind: true },
+        { ...office, id: 'ofc_b', name: 'Laptop', self: false, protocol: 3, behind: false },
+      ],
+      deferred: 0,
+      fileConflicts: 0,
+      definitionProblem: null,
+    });
+    expect(lines).toMatch(/^Offices need Directorate protocol 3; this one speaks 2$/m);
+    expect(lines).toContain(
+      'This company needs Directorate protocol 3; upgrade this office. Until then it syncs, but writes nothing.',
+    );
+    expect(lines).toMatch(/^Desk\s+ofc_a\s+this office, behind\s+2\s+0\s+-\s+-$/m);
+    expect(lines).toMatch(/^Laptop\s+ofc_b\s+enrolled\s+3\s+0\s+never\s+no address yet$/m);
   });
 });
 
@@ -1358,22 +1411,24 @@ describe('events', () => {
     await cli(['company', 'autonomy', 'acme', 'autonomous']);
     const all = await cli(['events', 'acme']);
     const lines = all.stdout.trimEnd().split('\n');
-    // company.created, 6 departments, 12 hires, the budget and 26 company files, then the autonomy
-    // change.
-    expect(lines).toHaveLength(47);
+    // company.created, this office's advertisement, the protocol floor, 6 departments, 12 hires,
+    // the budget and 26 company files, then the autonomy change.
+    expect(lines).toHaveLength(49);
     expect(lines[0]).toMatch(
       /^\s+1 {2}\d{4}-\d\d-\d\dT.+Z {2}company\.created\s+board\s+\{"name":"Acme"/,
     );
-    expect(lines[1]).toMatch(/department\.config_loaded\s+board\s+\{"department":/);
-    expect(lines[19]).toMatch(/budget\.set\s+board\s+\{"scope":"company"/);
-    expect(lines[20]).toMatch(/file\.written\s+system\s+\{"path":"agents\//);
-    expect(lines[46]).toMatch(/autonomy\.changed\s+board\s+\{"autonomy":"autonomous"\}/);
+    expect(lines[1]).toMatch(/office\.advertised\s+system\s+\{"office":"ofc_/);
+    expect(lines[2]).toMatch(/protocol\.raised\s+board\s+\{"floor":2\}/);
+    expect(lines[3]).toMatch(/department\.config_loaded\s+board\s+\{"department":/);
+    expect(lines[21]).toMatch(/budget\.set\s+board\s+\{"scope":"company"/);
+    expect(lines[22]).toMatch(/file\.written\s+system\s+\{"path":"agents\//);
+    expect(lines[48]).toMatch(/autonomy\.changed\s+board\s+\{"autonomy":"autonomous"\}/);
 
     expect((await cli(['events', 'acme', '--limit', '1'])).stdout).toContain('(more: --after 1)');
     const page = JSON.parse(
-      (await cli(['events', 'acme', '--after', '46', '--json'])).stdout,
+      (await cli(['events', 'acme', '--after', '48', '--json'])).stdout,
     ) as EventsPage;
-    expect(page.data.map((r) => r.seq)).toEqual([47]);
+    expect(page.data.map((r) => r.seq)).toEqual([49]);
     expect((await cli(['events', 'acme', '--after', 'x'])).code).toBe(2);
   });
 

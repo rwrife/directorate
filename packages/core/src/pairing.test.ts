@@ -1,4 +1,4 @@
-import { PAIRING_CODE_PREFIX } from '@directorate/shared';
+import { MESH_PROTOCOL, PAIRING_CODE_PREFIX } from '@directorate/shared';
 import { describe, expect, it } from 'vitest';
 import type { CompanyKey } from './mesh-message.js';
 import {
@@ -26,7 +26,11 @@ const welcome = (i = invite(), request = buildJoinRequest(i, LAPTOP, joiner)) =>
   request,
   welcome: buildWelcome(i, request, { keys: DESK, name: 'Desk', companyKey, anchors }),
 });
-const joiner = { name: 'Laptop', addresses: ['http://laptop.local:7420'] };
+const joiner = {
+  name: 'Laptop',
+  addresses: ['http://laptop.local:7420'],
+  protocol: MESH_PROTOCOL,
+};
 
 describe('pairing', () => {
   it('carries an invite in a code, and says what is wrong with a bad one', () => {

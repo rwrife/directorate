@@ -95,6 +95,8 @@ export function buildJoinRequest(
     readonly addresses: readonly string[];
     /** The office's Board key, signed into the request (ADR-0030). */
     readonly boardKey?: string | undefined;
+    /** The protocol the office speaks, which the company's floor must not be above (ADR-0030). */
+    readonly protocol: number;
   },
 ): JoinRequest {
   const body: Omit<JoinRequest, 'mac' | 'sig'> = {
@@ -106,6 +108,7 @@ export function buildJoinRequest(
     name: input.name,
     addresses: [...input.addresses],
     ...(input.boardKey && { boardKey: input.boardKey }),
+    protocol: input.protocol,
     nonce: randomBytes(32).toString('base64url'),
   };
   const transcript = joinTranscript(invite, body);

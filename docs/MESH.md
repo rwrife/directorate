@@ -401,7 +401,7 @@ Resolved conflicts feed the CKO as lessons. Open conflicts show in the conflict 
 Machines will not upgrade at the same time.
 
 - Every office advertises its **protocol and event-schema versions** in the sync handshake.
-- The ledger carries a **protocol floor**: the minimum version the mesh requires. Raising it is a deliberate act, taken only once all enrolled offices support it. Each entry is judged by the floor in its causal past ([ADR-0030](adr/0030-roaming-part-2-trust-between-offices.md)).
+- The ledger carries a **protocol floor**: the minimum version the mesh requires, recorded by the Board with `protocol.raised` and by a new company when it is founded. Raising it is a deliberate act, taken only once all enrolled offices support it. Each entry is judged by the floor in its causal past: it is void if a floor there is above the protocol its author last advertised, except `office.advertised` itself ([ADR-0030](adr/0030-roaming-part-2-trust-between-offices.md)).
 - An office **below** the floor is **read-only and "reconcile first"**: it can pull and read but cannot write or hold leases until upgraded.
 - Offices **above** the floor keep working with the common subset. New event types and behaviors are gated behind the floor, so older offices are never handed events they cannot understand.
 - Event schemas are versioned with upcasters, as in [ARCHITECTURE](ARCHITECTURE.md#6-event-store-and-projections).
@@ -501,6 +501,7 @@ A mesh is only trustworthy if its failure modes are testable offline, so the tes
   6. A revoked office's post-frontier entries are never applied.
   7. A forked office's entries from its fork on, on any branch, are never applied.
   8. In a company with Board keys, the Board's entries are applied only with a valid signature by a Board key enrolled for their office, and never beyond that key's revocation frontier. In a company that adopted Board keys, an unsigned one may be applied if it is in the adoption's causal past and not excluded.
+  9. No entry is applied with a floor raise in its causal past above the protocol its author last advertised before it, except `office.advertised`.
 - **Record/replay** of real model calls still applies, so mesh scenarios run offline in CI.
 
 ## 17. Open questions

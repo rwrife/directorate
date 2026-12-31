@@ -28,7 +28,9 @@ import {
   type ProvidersResponse,
   policyRuleRequestSchema,
   postMessageRequestSchema,
+  type RaiseFloorResponse,
   type RevokeOfficeResponse,
+  raiseFloorRequestSchema,
   rejectCandidatesRequestSchema,
   removePolicyRuleRequestSchema,
   reviewPageRequestSchema,
@@ -274,6 +276,16 @@ export function createApiHandler(
           input.exclude,
         );
         return ok({ data: { board, adoption, excluded } satisfies BoardAdoptionResponse, events });
+      },
+    }),
+    route('/companies/:slug/board/floor', {
+      POST: async (request) => {
+        const input = request.body(raiseFloorRequestSchema);
+        const { floor, events } = await companies.raiseFloor(
+          request.params.slug as string,
+          input.floor,
+        );
+        return ok({ data: { floor } satisfies RaiseFloorResponse, events });
       },
     }),
     route('/companies/:slug/board/:ref/grant', {

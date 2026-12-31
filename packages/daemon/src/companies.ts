@@ -275,10 +275,14 @@ export class CompanyService {
     const time = (ms: number | null | undefined) =>
       ms === null || ms === undefined ? null : new Date(ms).toISOString();
     const agents = Object.values(state.org.agents).filter((a) => a.status !== 'archived');
+    const floor = state.company?.floor ?? null;
     return {
       listening: this.#meshUrl,
       advertised: [...(this.#meshAddresses ?? [])],
       syncSeconds: this.syncSeconds,
+      protocol: MESH_PROTOCOL,
+      floor,
+      readOnly: floorRefusal(state),
       offices: Object.values(state.offices).map((office) => {
         const link = links.get(office.id);
         return {
@@ -288,6 +292,7 @@ export class CompanyService {
           self: office.id === self,
           addresses: [...office.addresses],
           protocol: office.protocol,
+          behind: floor !== null && office.status === 'enrolled' && (office.protocol ?? 0) < floor,
           agents: agents.filter((a) => a.homeOffice === office.id).length,
           forkedAt: forks.get(office.id)?.forkedAt ?? null,
           address: link?.address ?? null,
@@ -396,6 +401,10 @@ export class CompanyService {
     if (!existing && !held.joined) {
       const refusal = company.boardRefusal();
       if (refusal) return refused(403, 'forbidden', refusal);
+      const floor = company.runner.state.company?.floor ?? null;
+      if (floor !== null && request.protocol < floor) {
+        return refused(403, 'forbidden', needsProtocol(floor));
+      }
       const keyed = !!company.runner.state.company?.boardSince;
       if (held.board && keyed && !request.boardKey) {
         return refused(
@@ -492,6 +501,7 @@ export class CompanyService {
         name: office.name,
         addresses: this.#meshAddresses ?? [],
         boardKey: office.boardKeys.publicKey,
+        protocol: MESH_PROTOCOL,
       });
       let answered: { url: string; answer: unknown };
       try {
@@ -666,13 +676,17 @@ export class CompanyService {
     company.sync.start();
   }
 
+  /**
+   * Records where other offices reach this one, the protocol it speaks and its Board key, unless
+   * the ledger already says so (ADR-0029, ADR-0030). An office does this before it writes anything
+   * else, so a protocol floor in its past never holds its entries back. Without a mesh listener it
+   * keeps the addresses it advertised before.
+   */
   async #advertise(company: HostedCompany): Promise<void> {
-    const addresses = this.#meshAddresses;
-    if (!addresses) return;
     await company.runner.idle();
-    const self = this.#options.office.keys.officeId;
-    const boardKey = this.#options.office.boardKeys.publicKey;
-    const recorded = company.runner.state.offices[self];
+    const recorded = company.runner.state.offices[this.officeId];
+    const draft = this.#advertisement(recorded?.addresses);
+    const { addresses, boardKey } = draft.payload as { addresses: string[]; boardKey: string };
     if (
       recorded?.status !== 'enrolled' ||
       (recorded.protocol === MESH_PROTOCOL &&
@@ -682,19 +696,27 @@ export class CompanyService {
     ) {
       return;
     }
-    await company.ledger.append([
-      {
-        type: EVENT_TYPES.officeAdvertised,
-        actor: 'system',
-        subject: self,
-        payload: { office: self, addresses: [...addresses], protocol: MESH_PROTOCOL, boardKey },
-      },
-    ]);
+    await company.ledger.append([draft]);
     await company.runner.idle();
     this.#options.logger.info('Advertised this office to the company', {
       slug: company.slug,
       addresses,
     });
+  }
+
+  #advertisement(recorded: readonly string[] = []): EventDraft {
+    const self = this.officeId;
+    return {
+      type: EVENT_TYPES.officeAdvertised,
+      actor: 'system',
+      subject: self,
+      payload: {
+        office: self,
+        addresses: [...(this.#meshAddresses ?? recorded)],
+        protocol: MESH_PROTOCOL,
+        boardKey: this.#options.office.boardKeys.publicKey,
+      },
+    };
   }
 
   require(slug: string): HostedCompany {
@@ -737,7 +759,7 @@ export class CompanyService {
         await mkdir(paths.stateDir, { recursive: true });
         store = SqliteEventStore.open(paths.database);
         const { office, clock } = this.#options;
-        const gate = this.#boardGate();
+        const gate = this.#writeGate();
         const founded = await foundCompany({
           keys: office.keys,
           boardKeys: office.boardKeys,
@@ -750,14 +772,23 @@ export class CompanyService {
           template: instance.value.template.id,
           autonomy: instance.value.company.config.autonomy,
         });
-        // Record the org in the ledger (ADR-0023): every department and agent, homed here, and
-        // the company's budget (ADR-0027).
+        // Say what this office speaks and record that as the company's protocol floor (ADR-0030),
+        // then the org (ADR-0023): every department and agent, homed here, and the company's
+        // budget (ADR-0027).
         const budget = companyBudgetDraft(
           emptyBudget(),
           instance.value.company.config,
           founded.genesis.id,
         );
         const seed = await founded.ledger.append([
+          { ...this.#advertisement(), causationId: founded.genesis.id },
+          {
+            type: EVENT_TYPES.protocolRaised,
+            actor: 'board',
+            subject: founded.company,
+            payload: { floor: MESH_PROTOCOL },
+            causationId: founded.genesis.id,
+          },
           ...orgSeedDrafts(instance.value.company, {
             homeOffice: office.keys.officeId,
             causationId: founded.genesis.id,
@@ -1151,6 +1182,46 @@ export class CompanyService {
       board: boardView(company, this.#options.office),
       office: { id: office.id, name: office.name },
     };
+  }
+
+  /**
+   * The Board raises the lowest protocol the company's offices need (ADR-0030), once every office
+   * it trusts has said it speaks it. An office that hears of the raise and has not said it speaks
+   * that protocol is read-only until it does.
+   */
+  async raiseFloor(
+    slug: string,
+    floor: number,
+  ): Promise<{ company: HostedCompany; floor: number; events: SignedEvent[] }> {
+    const company = this.require(slug);
+    await company.runner.idle();
+    const refused = company.boardRefusal();
+    if (refused) throw new ApiError('forbidden', refused);
+    const state = company.runner.state;
+    const current = state.company?.floor ?? null;
+    if (current !== null && floor <= current) {
+      throw new ApiError('conflict', `The company already needs protocol ${current}`);
+    }
+    const behind = Object.values(state.offices).filter(
+      (office) => office.status === 'enrolled' && (office.protocol ?? 0) < floor,
+    );
+    if (behind.length > 0) {
+      const which = behind
+        .map((o) => `${o.name} (${o.protocol === null ? 'has not said' : `speaks ${o.protocol}`})`)
+        .join(', ');
+      throw new ApiError(
+        'conflict',
+        `Not every office speaks protocol ${floor} yet: ${which}. Upgrade them and let them sync, or revoke or retire the ones that are gone`,
+      );
+    }
+    const events = await this.#recordBoardChange(company, {
+      type: EVENT_TYPES.protocolRaised,
+      actor: 'board',
+      subject: company.id,
+      payload: { floor },
+    });
+    this.#options.logger.info('Raised the protocol floor', { slug, floor });
+    return { company, floor: company.runner.state.company?.floor ?? floor, events };
   }
 
   /**
@@ -1559,7 +1630,7 @@ export class CompanyService {
     const store = SqliteEventStore.open(paths.database);
     let company: HostedCompany | undefined;
     try {
-      const gate = this.#boardGate();
+      const gate = this.#writeGate();
       const opened = await openCompany({
         keys: this.#options.office.keys,
         boardKeys: this.#options.office.boardKeys,
@@ -1575,9 +1646,9 @@ export class CompanyService {
       // Take back anything this office wrote that its copy lacks before writing more (ADR-0030).
       await company.sync?.catchUp();
       await company.runner.idle();
+      await this.#advertise(company);
       await this.#adoptAlone(company);
       await this.#seedOrg(company);
-      await this.#advertise(company);
       const hosted = company;
       // Record edits made while the daemon was down, including to the budget and autonomy, and
       // write what other offices changed (ADR-0029).
@@ -1722,6 +1793,7 @@ export class CompanyService {
       provider,
       clock,
       automatic: agents !== false,
+      halted: (model) => floorRefusal(model),
       onWake: (agent, result) => {
         if (result.status === 'skipped') {
           logger.info('Wake skipped', { slug, agent: handle(agent), reason: result.reason });
@@ -1885,19 +1957,25 @@ export class CompanyService {
   }
 
   /**
-   * Refuses the Board's entries at an office that cannot act for the Board (ADR-0030), from when
-   * the company is hosted; founding and opening it come first.
+   * Refuses the entries other offices would not count (ADR-0030), from when the company is hosted;
+   * founding and opening it come first. Below the company's protocol floor an office writes only
+   * `office.advertised`, and only an office that can act for the Board writes the Board's entries.
    */
-  #boardGate(): {
+  #writeGate(): {
     hosted: HostedCompany | null;
     authorize: (drafts: readonly EventDraft[]) => void;
   } {
     const gate = {
       hosted: null as HostedCompany | null,
       authorize: (drafts: readonly EventDraft[]) => {
+        if (!gate.hosted) return;
+        const below = floorRefusal(gate.hosted.runner.state);
+        if (below && drafts.some((draft) => draft.type !== EVENT_TYPES.officeAdvertised)) {
+          throw new ApiError('forbidden', below);
+        }
         const board = drafts.filter(needsBoardSignature);
         // An adoption is how an office comes to act for the Board; the projection judges it.
-        if (!gate.hosted || board.every(isAdoption)) return;
+        if (board.every(isAdoption)) return;
         const refusal = gate.hosted.boardRefusal();
         if (refusal) throw new ApiError('forbidden', refusal);
       },
@@ -1912,6 +1990,8 @@ export class CompanyService {
  */
 export function boardRefusal(state: CompanyModel, office: Office, slug: string): string | null {
   if (!state.company) return null;
+  const below = floorRefusal(state);
+  if (below) return below;
   const { boardSince, foundingOffice } = state.company;
   if (!boardSince) {
     const adopt = `This company was made before Board keys; adopt them with \`directorate board adopt ${slug}\``;
@@ -1922,6 +2002,19 @@ export function boardRefusal(state: CompanyModel, office: Office, slug: string):
   const device = state.boards[office.boardKeys.publicKey];
   if (device?.status === 'enrolled' && device.office === office.keys.officeId) return null;
   return `This office cannot act for the Board; grant it with \`directorate board grant ${slug} ${office.keys.officeId}\` at an office that can`;
+}
+
+/**
+ * Why this office only reads a company, its protocol floor being above the protocol it speaks
+ * (ADR-0030); null when it may write.
+ */
+export function floorRefusal(state: CompanyModel): string | null {
+  const floor = state.company?.floor ?? null;
+  return floor !== null && floor > MESH_PROTOCOL ? needsProtocol(floor) : null;
+}
+
+function needsProtocol(floor: number): string {
+  return `This company needs Directorate protocol ${floor}; upgrade this office`;
 }
 
 /** Why this office cannot adopt Board keys for a company made before them; null if it can. */

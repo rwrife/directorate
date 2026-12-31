@@ -310,6 +310,20 @@ export interface BoardAdoptionResponse {
   excluded: string[];
 }
 
+/**
+ * `POST /v1/companies/:slug/board/floor`: raises the lowest protocol the company's offices need,
+ * once every office it trusts has said it speaks it (ADR-0030).
+ */
+export const raiseFloorRequestSchema = z.strictObject({
+  floor: z.number().int().positive(),
+});
+export type RaiseFloorRequest = z.infer<typeof raiseFloorRequestSchema>;
+
+export interface RaiseFloorResponse {
+  /** The company's floor now. */
+  floor: number;
+}
+
 /** How this office syncs a company with its other offices (ADR-0029). */
 export interface MeshView {
   /** Where this office's mesh listener is, or null when it is off. */
@@ -317,6 +331,15 @@ export interface MeshView {
   /** Where this office tells the company's other offices to reach it. */
   advertised: string[];
   syncSeconds: number;
+  /** The protocol this office speaks. */
+  protocol: number;
+  /**
+   * The lowest protocol the company's offices need (ADR-0030); null in a company made before the
+   * floor until the Board raises one.
+   */
+  floor: number | null;
+  /** Why this office only reads the company, being below its floor; null when it writes. */
+  readOnly: string | null;
   offices: MeshOfficeView[];
   /** Entries from other offices that wait for an earlier entry to arrive. */
   deferred: number;
@@ -332,7 +355,10 @@ export interface MeshOfficeView {
   self: boolean;
   /** Where it says it can be reached. */
   addresses: string[];
+  /** The protocol it last said it speaks; null until it says. */
   protocol: number | null;
+  /** Whether it is enrolled and has not said it speaks the company's floor. */
+  behind: boolean;
   /** Agents that work from it, not counting archived ones. */
   agents: number;
   /**
