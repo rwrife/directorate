@@ -5,6 +5,7 @@ import {
   type CompanyDefinition,
   type CompanyModel,
   estimateRequestTokens,
+  goalOf,
   inboxOf,
   isCurationNotice,
   type KnowledgeNotice,
@@ -152,6 +153,7 @@ export async function runWake(options: WakeOptions): Promise<WakeResult> {
     trigger: triggerMessage ?? null,
     notice,
     knowledge,
+    goal: notice ? goalOf(work, notice.item) : null,
     wake,
     correlationId,
     ids,
@@ -169,6 +171,8 @@ class Wake {
   readonly #trigger: MessageRecord | null;
   readonly #notice: WorkNotice | null;
   readonly #knowledge: KnowledgeNotice | null;
+  /** The goal of the work that woke the agent, which its spend counts toward. */
+  readonly #goal: string | null;
   readonly #wake: string;
   readonly #correlationId: string;
   readonly #ids: IdSource;
@@ -188,6 +192,7 @@ class Wake {
       trigger: MessageRecord | null;
       notice: WorkNotice | null;
       knowledge: KnowledgeNotice | null;
+      goal: string | null;
       wake: string;
       correlationId: string;
       ids: IdSource;
@@ -199,6 +204,7 @@ class Wake {
     this.#trigger = run.trigger;
     this.#notice = run.notice;
     this.#knowledge = run.knowledge;
+    this.#goal = run.goal;
     this.#wake = run.wake;
     this.#correlationId = run.correlationId;
     this.#ids = run.ids;
@@ -229,6 +235,7 @@ class Wake {
           : lead
             ? { kind: 'knowledge', message: null, item: lead.item }
             : { kind: trigger.kind, message: trigger.message },
+        ...(this.#goal ? { goal: this.#goal } : {}),
       },
       causationId: notice?.entry ?? lead?.entry ?? trigger.message,
     });

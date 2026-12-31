@@ -5,7 +5,9 @@ import {
   type Clock,
   type CompanyDefinition,
   type CompanyModel,
+  companyBudgetDraft,
   companyModelProjection,
+  emptyBudget,
   foundCompany,
   instantiateTemplate,
   type KeyDirectory,
@@ -26,6 +28,7 @@ import {
   type AgentDetail,
   type AgentSummary,
   type Autonomy,
+  type CompanyConfig,
   type CompanyDetail,
   type CompanySummary,
   EVENT_TYPES,
@@ -123,6 +126,11 @@ export class CompanyService {
     return [...this.#companies.values()].sort((a, b) => (a.slug < b.slug ? -1 : 1));
   }
 
+  /** The office's clock, which dates ledger entries and budget periods. */
+  get clock(): Clock {
+    return this.#options.clock;
+  }
+
   get(slug: string): HostedCompany | undefined {
     return this.#companies.get(slug);
   }
@@ -177,13 +185,20 @@ export class CompanyService {
           template: instance.value.template.id,
           autonomy: instance.value.company.config.autonomy,
         });
-        // Record the org in the ledger (ADR-0023): every department and agent, homed here.
-        const seed = await founded.ledger.append(
-          orgSeedDrafts(instance.value.company, {
+        // Record the org in the ledger (ADR-0023): every department and agent, homed here, and
+        // the company's budget (ADR-0027).
+        const budget = companyBudgetDraft(
+          emptyBudget(),
+          instance.value.company.config,
+          founded.genesis.id,
+        );
+        const seed = await founded.ledger.append([
+          ...orgSeedDrafts(instance.value.company, {
             homeOffice: office.keys.officeId,
             causationId: founded.genesis.id,
           }),
-        );
+          ...(budget ? [budget] : []),
+        ]);
         const company = await this.#host(slug, paths.dir, store, founded, instance.value.company);
         await this.#commit(
           company,
@@ -234,14 +249,27 @@ export class CompanyService {
       payload: { autonomy },
     });
     await company.runner.idle();
+    await this.writeConfig(company, { autonomy }, `Set autonomy to ${autonomy}`, events[0]?.id);
+    return { company, events };
+  }
+
+  /**
+   * Mirrors a Board decision already in the ledger into `company.yaml` and commits it. `entries`
+   * are top-level keys of the file, which replace the ones there.
+   */
+  async writeConfig(
+    company: HostedCompany,
+    entries: Partial<CompanyConfig>,
+    message: string,
+    event?: string,
+  ): Promise<void> {
     const path = join(company.dir, 'company.yaml');
-    await writeFile(path, insertYamlKeys(await readFile(path, 'utf8'), { autonomy }));
+    await writeFile(path, insertYamlKeys(await readFile(path, 'utf8'), entries));
     company.definition = {
       ...company.definition,
-      config: { ...company.definition.config, autonomy },
+      config: { ...company.definition.config, ...entries },
     };
-    await this.#commit(company, `Set autonomy to ${autonomy}`, events[0]?.id);
-    return { company, events };
+    await this.#commit(company, message, event);
   }
 
   /**
@@ -309,6 +337,7 @@ export class CompanyService {
       });
       company = await this.#host(slug, paths.dir, store, opened, definition.value);
       await this.#seedOrg(company);
+      await this.#reconcileBudget(company);
       company.wiki.start();
       await company.wiki.reconcile();
       await company.scheduler.start();
@@ -358,6 +387,24 @@ export class CompanyService {
       slug: company.slug,
       events: events.length,
     });
+  }
+
+  /**
+   * Records the company's cap from `company.yaml` if the ledger has none, as for a company created
+   * before budgets, or as the Board's change if someone edited the file (ADR-0027).
+   */
+  async #reconcileBudget(company: HostedCompany): Promise<void> {
+    const budget = company.runner.state.governance.budget;
+    const draft = companyBudgetDraft(budget, company.definition.config);
+    if (!draft) return;
+    await company.ledger.append(draft);
+    await company.runner.idle();
+    this.#options.logger.info(
+      budget.caps.company
+        ? 'Recorded the budget edited in company.yaml'
+        : 'Recorded the budget of a company created before budgets',
+      { slug: company.slug, tokensPerMonth: company.definition.config.budget.tokens_per_month },
+    );
   }
 
   async #host(

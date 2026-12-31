@@ -349,7 +349,7 @@ describe('a wake', () => {
 
   it('wakes for work, threads it with the item and clears the notices it showed', async () => {
     const { test, ids } = await setup();
-    const { initiative } = await seedWork(test);
+    const { goal, initiative } = await seedWork(test);
     const before = (await test.model()).work.notices[ids.head] ?? [];
     expect(before.map((n) => n.reason)).toEqual(['initiative_created']);
     const created = (await test.model()).work.initiatives[initiative]?.entry;
@@ -370,7 +370,7 @@ describe('a wake', () => {
     expect(woke).toMatchObject({
       causationId: before[0]?.entry,
       correlationId: created,
-      payload: { trigger: { kind: 'work', message: null, entry: before[0]?.entry } },
+      payload: { trigger: { kind: 'work', message: null, entry: before[0]?.entry }, goal },
     });
     expect(slept?.payload).toMatchObject({ work: [before[0]?.entry] });
     expect(result.work).toEqual([before[0]?.entry]);
@@ -378,6 +378,8 @@ describe('a wake', () => {
     expect(model.rejected).toEqual([]);
     expect(model.work.notices[ids.head]).toBeUndefined();
     expect(model.wakes.agents[ids.head]?.lastOutcome).toBe('completed');
+    // Its spend counts toward the goal it worked on.
+    expect(model.governance.budget.spent[`goal:${goal}`]?.total).toBeGreaterThan(0);
 
     // Nothing left to see: the next work wake is skipped.
     expect(

@@ -362,6 +362,8 @@ Goals, initiatives and tasks are decomposed by the level above: the CEO decompos
 
 The first build follows [ADR-0027](adr/0027-governance-policy-approvals-budgets-and-hiring.md): tool calls are evaluated by action class against the autonomy dial and the CISO's rules, approved actions run by themselves, budgets are token caps recorded in the ledger, and hires carry their definition.
 
+**Built so far** (Phase 5, `packages/core` and `packages/daemon`): budget accounting. Caps are `budget.set` entries; the company's is seeded from `company.yaml`, and an edit to the file is recorded as the Board's when the daemon opens the company. Every model call counts toward the company, the agent, its department and the goal of the work that woke it (`agent.woke` records the goal), per calendar month in UTC (a goal over its life). The Board sees spend against caps with `budget show` and sets caps with `budget set`.
+
 ### Policy engine
 
 Every tool call and state-changing command is evaluated:

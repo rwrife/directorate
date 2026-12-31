@@ -23,10 +23,12 @@ import {
   SEARCH_RESULTS_DEFAULT,
   SEARCH_RESULTS_MAX,
   type ShutdownResponse,
+  setBudgetRequestSchema,
   setGoalRequestSchema,
   signOffGoalRequestSchema,
   updateCompanyRequestSchema,
 } from '@directorate/shared';
+import { budgetView, setBudget } from './budget.js';
 import {
   agentDetail,
   agentSummary,
@@ -171,6 +173,18 @@ export function createApiHandler(
           input.autonomy,
         );
         return ok({ data: describe(company), events });
+      },
+    }),
+    route('/companies/:slug/budget', {
+      GET: async ({ params }) => {
+        const company = companies.require(params.slug as string);
+        await company.runner.idle();
+        return ok({ data: budgetView(company, companies.clock.now()) });
+      },
+      POST: async (request) => {
+        const input = request.body(setBudgetRequestSchema);
+        const { budget, events } = await setBudget(companies, request.params.slug as string, input);
+        return ok({ data: budget, events });
       },
     }),
     route('/companies/:slug/agents', {

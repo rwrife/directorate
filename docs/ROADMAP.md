@@ -87,7 +87,7 @@ Deferred from Phase 4 to later phases:
 
 Design: [ADR-0027](adr/0027-governance-policy-approvals-budgets-and-hiring.md). Every tool call is evaluated by its action class against the autonomy dial and the CISO's rules; a gated call becomes an approval, and approved actions run by themselves. Budgets are token caps per company, department, agent and goal, recorded in the ledger, that pause work without losing it. Directors hire individual contributors whose definitions travel in the ledger, with a buddy and an onboarding packet; the Board pauses and offboards with a handoff note.
 
-1. Budget accounting: caps and spend by scope and period in the company model, the seeded and reconciled company cap, and the Board's budget view and commands.
+1. Budget accounting: caps and spend by scope and period in the company model, the seeded and reconciled company cap, and the Board's budget view and commands. ✅ (#93)
 2. Budget enforcement: threshold crossings, pauses, reservations and clipped wakes, and what still wakes while paused.
 3. Policy and approvals: the policy engine, gated tool calls, approvals executed when approved, the `governance` trigger, `approval.request`, and the Board's queue.
 4. The CFO: `budget.manage`, its budget context, and raising the company's cap through an approval.

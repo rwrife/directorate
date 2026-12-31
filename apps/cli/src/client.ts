@@ -6,6 +6,7 @@ import {
   API_PREFIX,
   type ApiErrorBody,
   type ArchivePageRequest,
+  type BudgetView,
   type CancelResult,
   type CancelWorkRequest,
   type CandidateInfo,
@@ -33,6 +34,7 @@ import {
   type ReviewPageRequest,
   type RevisePageRequest,
   type SearchResults,
+  type SetBudgetRequest,
   type SetGoalRequest,
   type ShutdownResponse,
   type SignOffGoalRequest,
@@ -131,6 +133,15 @@ export class DaemonClient {
     request: UpdateCompanyRequest,
   ): Promise<MutationResponse<CompanyDetail>> {
     return this.#request('PATCH', `/companies/${enc(slug)}`, request, randomUUID());
+  }
+
+  async budget(slug: string): Promise<BudgetView> {
+    return (await this.#request<DataResponse<BudgetView>>('GET', `/companies/${enc(slug)}/budget`))
+      .data;
+  }
+
+  setBudget(slug: string, request: SetBudgetRequest): Promise<MutationResponse<BudgetView>> {
+    return this.#request('POST', `/companies/${enc(slug)}/budget`, request, randomUUID());
   }
 
   events(slug: string, options: { after?: number; limit?: number } = {}): Promise<EventsPage> {

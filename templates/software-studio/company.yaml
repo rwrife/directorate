@@ -11,6 +11,9 @@ models:
   default: mock/scripted
   directors: mock/scripted
 
+# Tokens (input plus output) the company may spend a month, or null for no cap, and the shares of
+# every cap at which spending warns and work pauses. `budget set` changes this, and caps departments,
+# agents and goals too.
 budget:
   tokens_per_month: 5000000
   warn_at: 0.8

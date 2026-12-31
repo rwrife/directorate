@@ -1,3 +1,4 @@
+export * from './budgets.js';
 export * from './clock.js';
 export * from './company.js';
 export * from './company-definition.js';
@@ -5,6 +6,7 @@ export * from './company-model.js';
 export * from './curation.js';
 export * from './event-store.js';
 export * from './events.js';
+export * from './governance.js';
 export * from './hlc.js';
 export * from './key-directory.js';
 export * from './keys.js';
