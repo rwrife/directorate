@@ -377,7 +377,7 @@ Most data never conflicts: messages and events are a set union. Real conflicts c
 | Events and messages | Set union; no conflicts | n/a |
 | Task and initiative status | Replay in `(hlc, office id)` order; a transition invalid from the state reached so far is not applied | Conflict record to the owning department head |
 | Placement and assignment | Single winner by fencing token; the loser's work becomes a contribution | Department head reviews contribution |
-| Wiki pages | Git three-way merge; non-overlapping hunks merge automatically | Conflict record; **CKO** resolves |
+| Wiki pages | Three-way merge of page versions in the ledger ([ADR-0026](adr/0026-knowledge-wiki-search-questions-and-curation.md)); non-overlapping hunks merge automatically | Conflict record; **CKO** resolves |
 | Standards | Git three-way merge | Department head resolves; changing standards is still approval-gated |
 | Agent definitions | Git three-way merge | The hiring director resolves |
 | Company and department config | Git three-way merge | Board |

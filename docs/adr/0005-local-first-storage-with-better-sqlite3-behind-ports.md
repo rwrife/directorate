@@ -1,6 +1,6 @@
 # ADR-0005: Local-first storage with better-sqlite3 behind ports
 
-- **Status:** Accepted (amended by [ADR-0015](0015-mesh-of-offices-for-roaming.md): one database per company per office)
+- **Status:** Accepted (amended by [ADR-0015](0015-mesh-of-offices-for-roaming.md): one database per company per office; amended by [ADR-0026](0026-knowledge-wiki-search-questions-and-curation.md): the first vector backend is an exact scan, since `sqlite-vec` does not support every platform)
 - **Date:** 2026-12-30
 - **Deciders:** project maintainers
 

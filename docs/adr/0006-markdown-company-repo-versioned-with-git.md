@@ -1,6 +1,6 @@
 # ADR-0006: Markdown company repo versioned with git
 
-- **Status:** Accepted
+- **Status:** Accepted (amended by [ADR-0026](0026-knowledge-wiki-search-questions-and-curation.md): wiki pages are recorded in the ledger and mirrored to `wiki/`)
 - **Date:** 2026-12-30
 - **Deciders:** project maintainers
 
