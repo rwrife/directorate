@@ -2,6 +2,7 @@ import { type Document, isMap, parseDocument, stringify } from 'yaml';
 import { z } from 'zod';
 import { AUTONOMY_LEVELS, SLUG_REGEX } from './company.js';
 import { AGENT_ID_REGEX } from './ids.js';
+import { agentPlacementSchema } from './placement.js';
 
 /**
  * Schemas for the files of a company repo and of a company template (docs/ARCHITECTURE.md
@@ -211,6 +212,8 @@ export const agentFrontmatterSchema = z.strictObject({
   tools: z.array(z.string().regex(TOOL_NAME_REGEX, 'Invalid tool name')).default([]),
   skills: z.array(z.string().trim().min(1)).default([]),
   autonomy_override: autonomy.optional(),
+  /** Where the agent may work (ADR-0031). */
+  placement: agentPlacementSchema.optional(),
 });
 export type AgentFrontmatter = z.infer<typeof agentFrontmatterSchema>;
 

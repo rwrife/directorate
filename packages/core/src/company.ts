@@ -9,6 +9,7 @@ import {
   type IdSource,
   type JsonValue,
   newId,
+  type OfficeCapabilities,
   officeAdvertisedPayloadSchema,
   officeEnrolledPayloadSchema,
   officeRemovedPayloadSchema,
@@ -41,6 +42,8 @@ export interface OfficeRecord {
   readonly protocol: number | null;
   /** The public half of its Board key, as it last advertised; null until it does (ADR-0030). */
   readonly boardKey: string | null;
+  /** What it can do, as it last advertised; null until it does (ADR-0031). */
+  readonly capabilities: OfficeCapabilities | null;
 }
 
 export interface CompanyProfile {
@@ -183,6 +186,7 @@ function applyCompanyEvent(state: CompanyState, event: SignedEvent): CompanyStat
           addresses: [],
           protocol: null,
           boardKey: boardKey ?? null,
+          capabilities: null,
         },
       },
     };
@@ -227,6 +231,7 @@ function applyCompanyEvent(state: CompanyState, event: SignedEvent): CompanyStat
             addresses: [],
             protocol: null,
             boardKey: null,
+            capabilities: null,
           },
         },
       };
@@ -235,7 +240,7 @@ function applyCompanyEvent(state: CompanyState, event: SignedEvent): CompanyStat
     case EVENT_TYPES.officeAdvertised: {
       const parsed = parsePayload(officeAdvertisedPayloadSchema, event.payload);
       if (!parsed.ok) return reject(parsed.reason);
-      const { office, addresses, protocol, boardKey } = parsed.value;
+      const { office, addresses, protocol, boardKey, capabilities } = parsed.value;
       if (event.actor !== 'system') return reject('Offices advertise themselves as the system');
       if (office !== event.office) return reject('An office advertises only itself');
       return {
@@ -247,6 +252,7 @@ function applyCompanyEvent(state: CompanyState, event: SignedEvent): CompanyStat
             addresses: [...addresses],
             protocol,
             boardKey: boardKey ?? author.boardKey,
+            capabilities: capabilities ?? author.capabilities,
           },
         },
       };

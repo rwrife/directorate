@@ -159,7 +159,7 @@ Builds the [mesh](MESH.md) on the Phase 1 foundations, in parts, each with its o
 **Part 3** ([ADR-0031](adr/0031-roaming-part-3-the-overseer-presence-and-placement.md)): the Overseer, presence and placement. Offices say what they can do, agents work only where they can, and when an office goes away the CEO is told and places its agents, or the Overseer does when the CEO does not.
 
 1. Design: ADR-0031. ✅ (#134)
-2. Capabilities and eligibility: protocol 3, detection, `office.labels`, capabilities in the advertisement, the agent `placement` block, `eligibility`, and its use by `agent move` and hires.
+2. Capabilities and eligibility: protocol 3, detection, `office.labels`, capabilities in the advertisement, the agent `placement` block, `eligibility`, and its use by `agent move` and hires. ✅ (#135)
 3. Presence: observations carried in sync, `placement.away_minutes`, and `office list`.
 4. The Overseer: the report, the acting office, `office.away`, the fallback, the projection's rules for moves, and the scheduler following every change of home.
 5. The CEO: woken by `office.away`, the placement context, and `org.place`.

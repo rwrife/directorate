@@ -88,6 +88,7 @@ An employee. Its definition (persona, model, tools) lives in `agents/<handle>.md
 | `skills` | wiki playbooks |
 | `budget`, `autonomy_override` | optional |
 | `home_office` | office id the agent normally wakes on; changed only by an `agent.rehomed` handoff |
+| `placement` | optional, in its file: what an office `requires` (`os`, `arch`, `tools`, `labels`), the labels it `prefers`, and a `pin` to one office; decides which offices can host it ([ADR-0031](adr/0031-roaming-part-3-the-overseer-presence-and-placement.md)) |
 | `roaming` | optional; if true, any office may wake the agent under a fenced per-wake lease |
 | `status` | see lifecycle below |
 
@@ -244,7 +245,7 @@ A machine in the company's mesh. Created by `office.enrolled`, which the Board a
 | `id` | derived from the office's public signing key |
 | `name`, `status` | `enrolled` &#124; `reconcile_first` &#124; `read_only` &#124; `revoked` &#124; `retired` |
 | `keys` | signing and encryption public keys |
-| `capabilities[]` | see [Capability](#capability) |
+| `capabilities` | what it can do, from its own `office.advertised`; see [Capability](#capability) |
 | `protocol` | the protocol it speaks, from its own `office.advertised`; below the company's [protocol floor](MESH.md#11-versioning-and-skew) it only reads ([ADR-0030](adr/0030-roaming-part-2-trust-between-offices.md)) |
 | `addresses[]` | where other offices reach its mesh listener, from its own `office.advertised` |
 | `boardKey` | the public half of its Board key, from its own `office.advertised` or the genesis entry; it acts for the Board once `board.enrolled` enrolls it ([ADR-0030](adr/0030-roaming-part-2-trust-between-offices.md)) |
@@ -254,7 +255,7 @@ A company on one machine has exactly one office.
 
 ### Capability
 
-A signed, TTL-bound fact an office advertises: OS and architecture, installed tools and runtimes, hardware, network zone or location, data locality (repositories present), **names** of secrets and provider access held (never values), availability, human presence. A stale capability is treated as unknown.
+What an office says it can do, in its own signed `office.advertised` ([ADR-0031](adr/0031-roaming-part-3-the-overseer-presence-and-placement.md)): its OS and architecture, the model providers it serves, which of a fixed list of programs are on its `PATH`, and the labels under `office.labels` in its `config.yaml`, which describe anything else, such as hardware or location. It is as fresh as the office is present, so there is no time to live; an office says it again whenever it changes. Labels name things, such as secrets held, and never hold secret values.
 
 ### Placement
 
@@ -317,7 +318,7 @@ Names are `<entity>.<past-tense-verb>` and are a starting point, not a contract.
 | Governance ([ADR-0027](adr/0027-governance-policy-approvals-budgets-and-hiring.md)) | `approval.requested`, `approval.decided`, `approval.executed`, `budget.set`, `budget.threshold_crossed`, `policy.rule_added`, `policy.rule_removed` |
 | Runtime | `agent.woke`, `agent.slept`, `model.called`, `tool.called`, `tool.denied`, `wake.limit_reached`, `trigger.dropped` |
 | Rituals | `standup.compiled`, `retro.completed`, `planning.completed`, `postmortem.completed` |
-| Mesh: membership | `office.enrolled`, `office.revoked`, `office.retired`, `office.advertised`, `office.capabilities_advertised`, `board.enrolled`, `board.revoked`, `key_epoch.rotated`, `protocol.raised` |
+| Mesh: membership | `office.enrolled`, `office.revoked`, `office.retired`, `office.advertised`, `board.enrolled`, `board.revoked`, `key_epoch.rotated`, `protocol.raised` |
 | Mesh: coordination | `lease.claimed`, `lease.renewed`, `lease.released`, `lease.expired`, `task.placed`, `task.reassignable`, `agent.rehomed`, `agent.seconded`, `checkpoint.proposed`, `checkpoint.finalized` |
 | Mesh: sync and repair | `sync.completed`, `reconcile.started`, `reconcile.completed`, `event.rejected`, `conflict.opened`, `conflict.resolved`, `conflict.escalated`, `contribution.submitted` |
 | Mesh: workspaces and budget | `workspace.ref_updated`, `artifact.stored`, `repo.committed`, `allowance.granted`, `allowance.returned` |

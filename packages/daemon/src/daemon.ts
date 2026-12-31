@@ -11,6 +11,7 @@ import {
   type MeshConfig,
   meshAddressSchema,
 } from '@directorate/shared';
+import { detectTools, officeCapabilities } from './capabilities.js';
 import { CompanyService } from './companies.js';
 import { GitVersioning } from './git.js';
 import { createApiHandler } from './http.js';
@@ -107,9 +108,17 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     logger.info('Model providers', { providers: providers.router.providers });
     provider = providers.router;
   }
-  const mesh = options.mesh ?? (await loadInstallConfig(paths.config)).mesh;
+  const installed = providers?.config ?? (await loadInstallConfig(paths.config));
+  const mesh = options.mesh ?? installed.mesh;
   const served = provider;
   const knownProviders = () => (served instanceof ModelRouter ? served.providers : [served.id]);
+  const tools = await detectTools();
+  const capabilities = () =>
+    officeCapabilities({
+      providers: knownProviders(),
+      tools,
+      labels: (providers?.config ?? installed).office?.labels ?? {},
+    });
   const office = await loadOrCreateOffice(paths, {
     ...(options.officeName ? { name: options.officeName } : {}),
     ...(options.protocol ? { protocol: options.protocol } : {}),
@@ -141,7 +150,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     agents: options.agents,
     syncSeconds: mesh?.sync_seconds,
     peers: new MeshPeers(mesh?.peers ?? [], { clock }),
+    capabilities,
   });
+  providers?.onReload(() => void companies.advertiseAll());
   // The mesh listener comes first, so each company is advertised once, where it can be reached.
   let meshServer: Server | undefined;
   let meshUrl: string | null = null;

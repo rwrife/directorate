@@ -11,13 +11,14 @@ import {
   type EventsPage,
   type GoalDetail,
   type JsonValue,
+  MESH_PROTOCOL,
   type MessageInfo,
   newId,
 } from '@directorate/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { type CliIo, run } from './cli.js';
 import { DaemonClient } from './client.js';
-import { adoptionLines, meshLines } from './format.js';
+import { adoptionLines, agentCard, meshLines } from './format.js';
 import type { SpawnDaemon } from './spawn.js';
 
 let home: string;
@@ -447,20 +448,30 @@ describe('company commands', () => {
     expect(list.stdout).toMatch(
       /^The mesh listener is off; syncs every 30s with offices it can reach\n/,
     );
-    expect(list.stdout).toMatch(/^Offices need Directorate protocol 2; this one speaks 2$/m);
+    const p = MESH_PROTOCOL;
+    expect(list.stdout).toMatch(
+      new RegExp(`^Offices need Directorate protocol ${p}; this one speaks ${p}$`, 'm'),
+    );
     expect(list.stdout).toMatch(
       /^NAME\s+ID\s+STATUS\s+PROTOCOL\s+AGENTS\s+LAST SYNC\s+REACHED AT$/m,
     );
-    expect(list.stdout).toMatch(/^Test Office\s+ofc_\w+\s+this office\s+2\s+12\s+-\s+-$/m);
+    expect(list.stdout).toMatch(
+      new RegExp(`^Test Office\\s+ofc_\\w+\\s+this office\\s+${p}\\s+12\\s+-\\s+-$`, 'm'),
+    );
+    expect(list.stdout).toMatch(
+      new RegExp(`^ {2}Test Office: ${process.platform}/${process.arch}; serves mock`, 'm'),
+    );
     // Every office speaks the floor already; the Board raises it once they speak a newer one.
-    expect(await cli(['board', 'floor', 'acme', '2'])).toMatchObject({
+    expect(await cli(['board', 'floor', 'acme', String(p)])).toMatchObject({
       code: 1,
-      stderr: 'error: The company already needs protocol 2\n',
+      stderr: `error: The company already needs protocol ${p}\n`,
     });
-    expect(await cli(['board', 'floor', 'acme', '3'])).toMatchObject({
+    expect(await cli(['board', 'floor', 'acme', String(p + 1)])).toMatchObject({
       code: 1,
       stderr: expect.stringMatching(
-        /^error: Not every office speaks protocol 3 yet: Test Office \(speaks 2\)\./,
+        new RegExp(
+          `^error: Not every office speaks protocol ${p + 1} yet: Test Office \\(speaks ${p}\\)\\.`,
+        ),
       ),
     });
     expect(await cli(['board', 'floor', 'acme', 'next'])).toMatchObject({ code: 2 });
@@ -562,7 +573,7 @@ describe('company commands', () => {
     );
   });
 
-  it('shows an office below the protocol floor as read-only and behind', () => {
+  it('shows an office below the protocol floor as read-only and behind, and what each can do', () => {
     const office = {
       status: 'enrolled',
       addresses: [],
@@ -585,8 +596,30 @@ describe('company commands', () => {
       floor: 3,
       readOnly: 'This company needs Directorate protocol 3; upgrade this office',
       offices: [
-        { ...office, id: 'ofc_a', name: 'Desk', self: true, protocol: 2, behind: true },
-        { ...office, id: 'ofc_b', name: 'Laptop', self: false, protocol: 3, behind: false },
+        {
+          ...office,
+          id: 'ofc_a',
+          name: 'Desk',
+          self: true,
+          protocol: 2,
+          behind: true,
+          capabilities: {
+            os: 'linux',
+            arch: 'x64',
+            providers: ['mock', 'ollama'],
+            tools: ['git', 'docker'],
+            labels: { gpu: 'rtx-4090', location: 'home-lan' },
+          },
+        },
+        {
+          ...office,
+          id: 'ofc_b',
+          name: 'Laptop',
+          self: false,
+          protocol: 3,
+          behind: false,
+          capabilities: null,
+        },
       ],
       deferred: 0,
       fileConflicts: 0,
@@ -598,6 +631,13 @@ describe('company commands', () => {
     );
     expect(lines).toMatch(/^Desk\s+ofc_a\s+this office, behind\s+2\s+0\s+-\s+-$/m);
     expect(lines).toMatch(/^Laptop\s+ofc_b\s+enrolled\s+3\s+0\s+never\s+no address yet$/m);
+    expect(lines).toContain(
+      [
+        'What each office can do',
+        '  Desk: linux/x64; serves mock, ollama; has git, docker; labelled gpu: rtx-4090, location: home-lan',
+        '  Laptop: has not said',
+      ].join('\n'),
+    );
   });
 });
 
@@ -624,6 +664,8 @@ describe('agent commands', () => {
     expect(show.stdout).toMatch(/^\s+file\s+agents\/ceo\.md$/m);
     expect(show.stdout).toMatch(/^\s+hired\s+from the template \([0-9a-f]{12}\)$/m);
     expect(show.stdout).toMatch(/^\s+activity\s+never woken$/m);
+    expect(show.stdout).toMatch(/^\s+can work at\s+Test Office$/m);
+    expect(show.stdout).not.toMatch(/^\s+(placement|not at)\s/m);
 
     const agents = JSON.parse(
       (await cli(['agent', 'list', 'acme', '--json'])).stdout,
@@ -633,6 +675,33 @@ describe('agent commands', () => {
       (await cli(['agent', 'show', 'acme', id, '--json'])).stdout,
     ) as AgentDetail;
     expect(byId).toMatchObject({ id, handle: 'ceo', source: 'template' });
+
+    // Where an agent with a placement block may work, and why not elsewhere.
+    const card = agentCard({
+      ...byId,
+      placement: {
+        requires: { os: 'linux', tools: ['docker'], labels: { gpu: 'rtx-4090' } },
+        prefers: { labels: { location: 'lab' } },
+        pin: 'Desk',
+      },
+      offices: [
+        { id: 'ofc_a', name: 'Desk', eligible: true, reasons: [] },
+        {
+          id: 'ofc_b',
+          name: 'Laptop',
+          eligible: false,
+          reasons: ['@ceo is pinned to Desk', 'Laptop is away'],
+        },
+        { id: 'ofc_c', name: 'Old', eligible: false, reasons: ['Old has not said what it can do'] },
+      ],
+    });
+    expect(card).toMatch(
+      /^\s+placement\s+pinned to Desk; requires linux, docker, gpu: rtx-4090; prefers location: lab$/m,
+    );
+    expect(card).toMatch(/^\s+can work at\s+Desk$/m);
+    expect(card).toMatch(/^\s+not at\s+Laptop: @ceo is pinned to Desk; Laptop is away$/m);
+    expect(card).toMatch(/^\s+not at\s+Old: Old has not said what it can do$/m);
+    expect(agentCard({ ...byId, offices: [] })).toMatch(/^\s+can work at\s+no office$/m);
   });
 
   it('wakes an agent and shows what it did', async () => {
@@ -1418,7 +1487,9 @@ describe('events', () => {
       /^\s+1 {2}\d{4}-\d\d-\d\dT.+Z {2}company\.created\s+board\s+\{"name":"Acme"/,
     );
     expect(lines[1]).toMatch(/office\.advertised\s+system\s+\{"office":"ofc_/);
-    expect(lines[2]).toMatch(/protocol\.raised\s+board\s+\{"floor":2\}/);
+    expect(lines[2]).toMatch(
+      new RegExp(`protocol\\.raised\\s+board\\s+\\{"floor":${MESH_PROTOCOL}\\}`),
+    );
     expect(lines[3]).toMatch(/department\.config_loaded\s+board\s+\{"department":/);
     expect(lines[21]).toMatch(/budget\.set\s+board\s+\{"scope":"company"/);
     expect(lines[22]).toMatch(/file\.written\s+system\s+\{"path":"agents\//);

@@ -10,8 +10,9 @@ import { OFFICE_ID_REGEX } from './ids.js';
 /**
  * The mesh protocol's major version. An office refuses a major version it does not know. Version 2
  * seals requests to the receiving office's box key rather than with the company key (ADR-0030).
+ * Version 3 folds offices' capabilities and moves by the CEO and the Overseer (ADR-0031).
  */
-export const MESH_PROTOCOL = 2;
+export const MESH_PROTOCOL = 3;
 
 /** How far a message's timestamp may be from the receiver's clock. */
 export const MESH_CLOCK_SKEW_MS = 5 * 60_000;

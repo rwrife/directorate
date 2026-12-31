@@ -11,9 +11,10 @@ import {
   slugify,
   stringifyYaml,
 } from '@directorate/shared';
-import { type CompanyDefinition, DIRECTOR_ONLY_TOOLS } from './company-definition.js';
+import { type CompanyDefinition, DIRECTOR_ONLY_TOOLS, modelFor } from './company-definition.js';
 import type { CompanyModel } from './company-model.js';
 import { type AgentRecord, buildOrgIndex, type OrgState } from './org.js';
+import { choosePlacement, eligibility, type PlacementView } from './placement.js';
 import { findDepartment, withAgentHint, withDepartmentHint } from './suggest.js';
 
 /**
@@ -28,8 +29,13 @@ export interface HireInput {
   readonly request: HireRequest;
   /** The Board, or the director hiring. */
   readonly actor: Actor;
-  /** The office that will wake the agent: the hiring office. */
+  /**
+   * The hiring office. The new agent works from it if it can host the agent, and otherwise from the
+   * office the Overseer's fallback picks (ADR-0031), or from it anyway if no office can.
+   */
   readonly homeOffice: string;
+  /** What the hiring office observes of the others, for placing the hire. */
+  readonly placement?: Omit<PlacementView, 'state'>;
   readonly ids: IdSource;
 }
 
@@ -93,6 +99,15 @@ export function draftHire(input: HireInput): HireResult {
   if (reserved) return fail(`Only directors may hold ${reserved}`);
 
   const agent = newId('agt', input.ids);
+  const subject = {
+    handle,
+    model: modelFor(definition.config, { tier: 3, model: hire.model ?? undefined }),
+    placement: null,
+  };
+  const fits = eligibility({ ...input.placement, state: model }, subject);
+  const homeOffice = fits.find((fit) => fit.office === input.homeOffice)?.eligible
+    ? input.homeOffice
+    : (choosePlacement(fits, subject)?.office ?? input.homeOffice);
   const { role, ...rest } = hire;
   const payload = {
     agent,
@@ -102,7 +117,7 @@ export function draftHire(input: HireInput): HireResult {
     tier: 3,
     department: department.id,
     reportsTo: department.head,
-    homeOffice: input.homeOffice,
+    homeOffice,
     source: 'hire',
     definition: rest,
     buddy: buddyFor(org, department.id, role),

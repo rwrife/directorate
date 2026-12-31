@@ -159,7 +159,10 @@ export type AgentRehomedPayload = z.infer<typeof agentRehomedPayloadSchema>;
 export const agentMoveRequestSchema = z.strictObject({
   /** An office id, a unique prefix of one, or an office's name. */
   office: z.string().trim().min(1, 'Name the office').max(200),
-  /** Move the agent even if its home office has not synced with this one lately. */
+  /**
+   * Move the agent even if the office cannot host it (ADR-0031), or its home office has not synced
+   * with this one lately.
+   */
   force: z.boolean().default(false),
 });
 export type AgentMoveRequest = z.infer<typeof agentMoveRequestSchema>;

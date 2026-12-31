@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { type ParseResult, parseYaml, validate } from './company-files.js';
 import { meshConfigSchema } from './mesh.js';
+import { officeConfigSchema, PROVIDER_ID_REGEX } from './placement.js';
 
 /**
  * Per-install configuration, `<home>/config.yaml` (ADR-0024). It describes this machine, such as
@@ -15,9 +16,6 @@ export const BUILT_IN_PROVIDERS = ['mock'] as const;
 
 export const PROVIDER_KINDS = ['openai-compatible'] as const;
 export type ProviderKind = (typeof PROVIDER_KINDS)[number];
-
-/** The part of a model reference before the slash. */
-export const PROVIDER_ID_REGEX = /^[a-z0-9][a-z0-9-]*$/;
 
 export const providerConfigSchema = z.strictObject({
   kind: z.enum(PROVIDER_KINDS),
@@ -55,6 +53,8 @@ export const installConfigSchema = z.strictObject({
     }),
   /** Offices of the same company reaching each other (ADR-0029). Read when the daemon starts. */
   mesh: meshConfigSchema.optional(),
+  /** What this office says about itself to the company's other offices (ADR-0031). */
+  office: officeConfigSchema.optional(),
 });
 export type InstallConfig = z.infer<typeof installConfigSchema>;
 

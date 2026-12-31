@@ -1,6 +1,7 @@
 import {
   type Actor,
   type AgentHiredPayload,
+  type AgentPlacement,
   type AgentStatus,
   agentHiredPayloadSchema,
   agentOffboardedPayloadSchema,
@@ -349,6 +350,8 @@ export function orgSeedDrafts(
 
 export interface OrgIndexEntry extends AgentRecord {
   readonly model: string;
+  /** Where it may work, from its file (ADR-0031); null without a `placement` block. */
+  readonly placement: AgentPlacement | null;
   readonly tools: readonly string[];
   readonly skills: readonly string[];
   /** Path of the definition in the company repo, or null if the file is missing. */
@@ -413,6 +416,7 @@ export function buildOrgIndex(definition: CompanyDefinition, org: OrgState): Org
       model: file
         ? modelFor(definition.config, file.frontmatter)
         : modelFor(definition.config, { tier: record.tier, model: recorded?.model ?? undefined }),
+      placement: file?.frontmatter.placement ?? null,
       tools: file?.frontmatter.tools ?? recorded?.tools ?? [],
       skills: file?.frontmatter.skills ?? recorded?.skills ?? [],
       definitionPath: file?.path ?? null,
