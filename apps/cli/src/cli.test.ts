@@ -853,6 +853,8 @@ describe('company commands', () => {
       took: 12,
       pushed: 40,
       lastRound: { took: 1, pushed: 3 },
+      dropped: 0,
+      lastCompacted: null,
       skipped: 0,
       suspect: 0,
       offices: [
@@ -875,6 +877,15 @@ describe('company commands', () => {
     expect(lines).toMatch(/^Desk \(this office\)\s+4\s+2026-01-02 03:04\s+2026-01-02 03:04$/m);
     expect(lines).toMatch(/^Laptop\s+2\s+-\s+-$/m);
     expect(lines).not.toContain('skipped');
+    expect(lines).not.toContain('Dropped');
+    expect(
+      meshLines({
+        ...mesh,
+        relay: { ...relay, dropped: 32, lastCompacted: '2026-01-02T03:00:00.000Z' },
+      }),
+    ).toContain(
+      "Dropped 32 bundles every office had taken from this office's ref, last at 2026-01-02 03:00",
+    );
 
     const failing = meshLines({
       ...mesh,

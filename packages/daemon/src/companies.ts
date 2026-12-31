@@ -190,6 +190,8 @@ export interface CompanyServiceOptions {
   peers?: MeshPeers | undefined;
   /** Each company's git relay, by slug (`mesh.relays`, ADR-0034). */
   relays?: Readonly<Record<string, string>> | undefined;
+  /** Bundles an office can drop from its ref on a relay before it compacts it (ADR-0035). */
+  relayCompactAt?: number | undefined;
   /** What this office can do, as it advertises it (ADR-0031); just its providers by default. */
   capabilities?: () => OfficeCapabilities;
 }
@@ -397,6 +399,8 @@ export class CompanyService {
         took: relay.took,
         pushed: relay.pushed,
         lastRound: relay.lastRound && { ...relay.lastRound },
+        dropped: relay.dropped,
+        lastCompacted: time(relay.lastCompacted),
         skipped: relay.skipped,
         suspect: relay.suspect,
         offices: relay.offices.map((files) => ({
@@ -808,6 +812,7 @@ export class CompanyService {
       memory: await loadRelayMemory(file, url),
       save: (memory) => saveRelayMemory(file, url, memory),
       box: office.boxKeys,
+      compactAt: this.#options.relayCompactAt,
     };
   }
 

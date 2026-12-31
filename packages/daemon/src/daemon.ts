@@ -58,6 +58,8 @@ export interface DaemonOptions {
    * an office that was upgraded or rolled back (ADR-0030). Its mesh messages use `MESH_PROTOCOL`.
    */
   protocol?: number;
+  /** Bundles an office can drop from its ref on a relay before it compacts it, for tests (ADR-0035). */
+  relayCompactAt?: number;
 }
 
 export interface RunningDaemon {
@@ -151,6 +153,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     syncSeconds: mesh?.sync_seconds,
     peers: new MeshPeers(mesh?.peers ?? [], { clock }),
     relays: mesh?.relays,
+    relayCompactAt: options.relayCompactAt,
     capabilities,
   });
   providers?.onReload(() => void companies.advertiseAll());
