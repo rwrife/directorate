@@ -21,12 +21,15 @@ import type { OrgState } from './org.js';
  * approval is the requesting office's decision, recorded as the request itself.
  */
 
-export type GovernanceNoticeReason = 'approval_review' | 'approval_decided';
+export type GovernanceNoticeReason = 'approval_review' | 'approval_decided' | 'budget_crossed';
 
-/** Something an agent must see: a request to review, or the outcome of its own request. */
+/**
+ * Something an agent must see: a request to review, the outcome of its own request, or (for the
+ * CFO) a budget threshold crossed.
+ */
 export interface GovernanceNotice {
   readonly entry: string;
-  /** The approval it concerns. */
+  /** The approval it concerns, or the `budget.threshold_crossed` entry. */
   readonly item: string;
   readonly reason: GovernanceNoticeReason;
   readonly by: Actor;
@@ -130,7 +133,7 @@ export function applyApprovalEvent<S extends ApprovalState>(
       const first = p.reviewers[0] as string;
       return first === 'board'
         ? next
-        : notify(next, org, event, first, p.approval, 'approval_review');
+        : addGovernanceNotice(next, org, event, first, p.approval, 'approval_review');
     }
 
     case EVENT_TYPES.approvalDecided: {
@@ -161,12 +164,13 @@ export function applyApprovalEvent<S extends ApprovalState>(
       let next = forget(withApproval(state, decided), id, 'approval_review');
       if (!final) {
         const reviewer = decided.reviewers[decisions.length] as string;
-        if (reviewer !== 'board') next = notify(next, org, event, reviewer, id, 'approval_review');
+        if (reviewer !== 'board')
+          next = addGovernanceNotice(next, org, event, reviewer, id, 'approval_review');
         return next;
       }
       // An approved action tells its requester once it has run.
       if (status === 'denied' || approval.tool === null) {
-        next = notify(next, org, event, approval.requester, id, 'approval_decided');
+        next = addGovernanceNotice(next, org, event, approval.requester, id, 'approval_decided');
       }
       return next;
     }
@@ -188,7 +192,7 @@ export function applyApprovalEvent<S extends ApprovalState>(
         ...approval,
         executed: { entry: event.id, ok, error, at: event.ts },
       };
-      return notify(
+      return addGovernanceNotice(
         withApproval(state, executed),
         org,
         event,
@@ -229,7 +233,7 @@ function withNotices<S extends ApprovalState>(
   return { ...state, notices: list.length > 0 ? { ...others, [agent]: list } : others };
 }
 
-function notify<S extends ApprovalState>(
+export function addGovernanceNotice<S extends ApprovalState>(
   state: S,
   org: OrgState,
   event: SignedEvent,

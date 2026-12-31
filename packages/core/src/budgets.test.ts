@@ -1,7 +1,18 @@
 import { type Actor, EVENT_TYPES, type EventDraft } from '@directorate/shared';
 import { describe, expect, it } from 'vitest';
-import { budgetHeadroom, companyBudgetDraft, dueCrossings, scopeBudget } from './budgets.js';
-import { appendChecked, foundTestCompany, seedWork } from './testing/index.js';
+import {
+  budgetHeadroom,
+  companyBudgetDraft,
+  crossingOf,
+  dueCrossings,
+  scopeBudget,
+} from './budgets.js';
+import {
+  appendChecked,
+  financeTemplateFiles,
+  foundTestCompany,
+  seedWork,
+} from './testing/index.js';
 
 const WAKE = 'wak_01ARYZ6S41TSV4RRFFQ69G5FAV';
 const DAY = 86_400_000;
@@ -83,7 +94,7 @@ describe('budgets', () => {
     expect(await appendChecked(test, cap(`goal:${goal}`, 2000))).toBeUndefined();
 
     expect(await appendChecked(test, cap('department:eng', 1, dev))).toBe(
-      'Only the Board sets budgets in this version',
+      'Only the Board or the CFO sets budgets',
     );
     expect(await appendChecked(test, cap('department:sales', 1))).toBe(
       'There is no department "sales"',
@@ -168,5 +179,121 @@ describe('budgets', () => {
     test.clock.advance(31 * DAY);
     expect(dueCrossings(await budget(), test.clock.now())).toEqual([]);
     expect(budgetHeadroom(await budget(), [scope], test.clock.now())).toBe(1200);
+  });
+});
+
+describe('the CFO and budgets', () => {
+  const APPROVAL = 'apr_01ARYZ6S41TSV4RRFFQ69G5FAV';
+  const LEVELS = { warnAt: 0.8, pauseAt: 1 };
+
+  async function finance() {
+    const test = await foundTestCompany({ files: financeTemplateFiles() });
+    const { handles } = (await test.model()).org;
+    return { test, cfo: handles.cfo as Actor, dev: handles.dev as Actor };
+  }
+
+  const raise = (cfo: Actor, tokens: number): EventDraft => ({
+    type: EVENT_TYPES.approvalRequested,
+    actor: cfo,
+    payload: {
+      approval: APPROVAL,
+      tool: 'budget.manage',
+      arguments: { scope: 'company', tokens },
+      class: 'raise',
+      summary: 'Cap the company',
+      reason: '',
+      reviewers: ['board'],
+      rule: 'class:raise',
+    },
+  });
+
+  it("sets other caps, and the company's only by citing the Board's approval of that change", async () => {
+    const { test, cfo, dev } = await finance();
+    const cited = { ...LEVELS };
+    const companyCap = (tokens: number, approval: string | null, actor: Actor = cfo) => ({
+      ...cap('company', tokens, actor, cited),
+      payload: { scope: 'company', tokens, ...cited, approval },
+    });
+    expect(await appendChecked(test, cap('department:eng', 5000, cfo))).toBeUndefined();
+    expect(await appendChecked(test, cap(`agent:${dev}`, 500, dev))).toBe(
+      'Only the Board or the CFO sets budgets',
+    );
+    expect(await appendChecked(test, companyCap(90_000, null))).toBe(
+      "The CFO changes the company's cap only with the Board's approval",
+    );
+    expect(await appendChecked(test, companyCap(90_000, APPROVAL))).toBe(
+      'The approval is not for this change',
+    );
+    await appendChecked(test, raise(cfo, 90_000));
+    expect(await appendChecked(test, companyCap(90_000, APPROVAL))).toBe(
+      'The approval was not approved',
+    );
+    await appendChecked(test, {
+      type: EVENT_TYPES.approvalDecided,
+      actor: 'board',
+      payload: { approval: APPROVAL, verdict: 'approved', note: '' },
+    });
+    expect(await appendChecked(test, companyCap(80_000, APPROVAL))).toBe(
+      'The approval is not for this change',
+    );
+    expect(await appendChecked(test, companyCap(90_000, APPROVAL, 'board'))).toBe(
+      'The Board sets budgets without an approval',
+    );
+    expect(
+      await appendChecked(test, {
+        ...cap('department:eng', 1, cfo),
+        payload: {
+          scope: 'department:eng',
+          tokens: 1,
+          warnAt: null,
+          pauseAt: null,
+          approval: APPROVAL,
+        },
+      }),
+    ).toBe("Only a change to the company's cap cites an approval");
+    expect(await appendChecked(test, companyCap(90_000, APPROVAL))).toBeUndefined();
+    await appendChecked(test, {
+      type: EVENT_TYPES.approvalExecuted,
+      actor: cfo,
+      payload: { approval: APPROVAL, ok: true, error: null },
+    });
+    expect(await appendChecked(test, companyCap(90_000, APPROVAL))).toBe(
+      'The approval was already executed',
+    );
+    expect((await test.model()).governance.budget.caps).toMatchObject({
+      company: { tokens: 90_000 },
+      'department:eng': { tokens: 5000 },
+    });
+  });
+
+  it('tells the CFO of each crossing once, until a wake shows it', async () => {
+    const { test, cfo, dev } = await finance();
+    await appendChecked(test, cap(`agent:${dev}`, 1000));
+    await test.ledger.append([woke(dev), called(dev, 900), slept(dev)]);
+    const [warn] = await test.ledger.append(
+      dueCrossings((await test.model()).governance.budget, test.clock.now()),
+    );
+    // The same crossing from another office leaves no second notice.
+    await test.ledger.append({ ...(warn as EventDraft), payload: warn?.payload ?? {} });
+    const model = await test.model();
+    expect(model.rejected).toEqual([]);
+    expect(model.governance.notices[cfo]).toEqual([
+      { entry: warn?.id, item: warn?.id, reason: 'budget_crossed', by: 'system', at: warn?.ts },
+    ]);
+    expect(crossingOf(model.governance.budget, warn?.id as string)).toEqual({
+      scope: `agent:${dev}`,
+      period: '2026-01',
+      level: 'warn',
+      cap: 1000,
+    });
+
+    await test.ledger.append([
+      woke(cfo),
+      {
+        ...slept(cfo),
+        payload: { ...(slept(cfo).payload as object), governance: [warn?.id as string] },
+      },
+    ]);
+    expect((await test.model()).governance.notices[cfo]).toBeUndefined();
   });
 });

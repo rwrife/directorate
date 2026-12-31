@@ -887,6 +887,59 @@ describe('budgets', () => {
     const reopened = await api<EventsPage>(again, '/v1/companies/acme/events');
     expect(reopened.body.data).toHaveLength(FOUNDING_EVENTS + 1);
   });
+
+  it("writes the CFO's approved change to the company's cap back to company.yaml", async () => {
+    const infos: unknown[][] = [];
+    const logger = { ...silentLogger, info: (...args: unknown[]) => infos.push(args) };
+    const first = await start({ logger });
+    await createCompany(first, { name: 'Acme' });
+    const company = first.companies.require('acme');
+    await company.runner.idle();
+    const cfo = company.runner.state.org.handles.cfo as `agt_${string}`;
+    const approval = newId('apr');
+    await company.ledger.append({
+      type: EVENT_TYPES.approvalRequested,
+      actor: cfo,
+      payload: {
+        approval,
+        tool: 'budget.manage',
+        arguments: { scope: 'company', tokens: 7_000_000 },
+        class: 'raise',
+        summary: 'Cap the company at 7,000,000 tokens a month',
+        reason: '',
+        reviewers: ['board'],
+        rule: 'class:raise',
+      },
+    });
+    await company.runner.idle();
+    const decided = await api(first, `/v1/companies/acme/approvals/${approval}/decide`, {
+      method: 'POST',
+      body: { verdict: 'approved' },
+    });
+    expect(decided.status).toBe(200);
+    await company.scheduler.idle();
+    await vi.waitFor(() =>
+      expect(infos.filter(([m]) => m === "Wrote the company's new cap to company.yaml")).toEqual([
+        [
+          "Wrote the company's new cap to company.yaml",
+          { slug: 'acme', by: 'cfo', tokensPerMonth: 7_000_000 },
+        ],
+      ]),
+    );
+    expect((await budget(first)).scopes[0]).toMatchObject({ cap: 7_000_000 });
+    const path = join(homePaths(home).companiesDir, 'acme', 'company.yaml');
+    expect(await readFile(path, 'utf8')).toContain('tokens_per_month: 7000000');
+    const events = async (daemon: RunningDaemon) =>
+      (await api<EventsPage>(daemon, `/v1/companies/acme/events?limit=${EVENTS_PAGE_MAX}`)).body
+        .data;
+    const before = (await events(first)).length;
+
+    // Opened again, the file agrees with the ledger: nothing is recorded as the Board's edit.
+    await stop(first);
+    const again = await start();
+    expect((await budget(again)).scopes[0]).toMatchObject({ cap: 7_000_000 });
+    expect(await events(again)).toHaveLength(before);
+  });
 });
 
 describe('messaging', () => {

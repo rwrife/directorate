@@ -106,6 +106,7 @@ export async function runApproval(options: ApprovalRunOptions, id: string): Prom
       correlationId: base.correlationId,
       search,
       question: null,
+      approval: approval.id,
     });
     if ('error' in plan) return options.ledger.append(outcome(plan.error));
     return options.ledger.append([...plan.drafts.map((d) => ({ ...base, ...d })), outcome(null)]);

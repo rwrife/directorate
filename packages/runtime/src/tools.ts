@@ -8,7 +8,7 @@ import type { Tool } from './tool-types.js';
 import { WORK_TOOLS } from './work-tools.js';
 
 export { KNOWLEDGE_REJECT, WIKI_REVIEW } from './curation-tools.js';
-export { APPROVAL_REQUEST } from './governance-tools.js';
+export { APPROVAL_REQUEST, BUDGET_MANAGE } from './governance-tools.js';
 export { KNOWLEDGE_SEARCH, WIKI_READ, WIKI_WRITE } from './knowledge-tools.js';
 export { MESSAGE_SEND } from './message-tool.js';
 export { KNOWLEDGE_ANSWER, KNOWLEDGE_ASK } from './question-tools.js';

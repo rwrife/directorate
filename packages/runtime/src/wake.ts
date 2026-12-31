@@ -294,6 +294,7 @@ class Wake {
       knowledge: excerpts,
       tools,
       budget: this.#options.limits.contextTokens,
+      now: this.#options.clock.now(),
     });
     const conversation: ChatMessage[] = [...context.messages];
 
