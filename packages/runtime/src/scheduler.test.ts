@@ -1,10 +1,13 @@
 import {
+  MemoryEventStore,
   type ModelProvider,
   ModelProviderError,
   type ModelProviderErrorKind,
   type ModelRequest,
   type ModelResponse,
+  openCompany,
   type ToolCall,
+  VirtualClock,
 } from '@directorate/core';
 import {
   appendChecked,
@@ -26,6 +29,7 @@ import {
   EVENT_TYPES,
   type EventDraft,
   type JsonValue,
+  MESH_PROTOCOL,
   newId,
   type RuntimeLimits,
 } from '@directorate/shared';
@@ -1415,6 +1419,69 @@ describe('the scheduler and home offices', () => {
     await scheduler.idle();
     expect((await wokeFor(test, ids.dev)).at(-1)).toEqual({ kind: 'message', message: two.id });
     expect((await test.model()).wakes.agents[ids.dev]?.lastOutcome).toBe('completed');
+  });
+
+  it('follows a home that changes with no move of its own, as when a late entry rewinds one', async () => {
+    const { test, ids, provider, scheduler } = await setup();
+    const desk = test.keys.officeId;
+    const laptop = testOfficeKeys(2);
+    const advertise = (office: string, protocol: number): EventDraft => ({
+      type: EVENT_TYPES.officeAdvertised,
+      actor: 'system',
+      subject: office,
+      payload: { office, addresses: [], protocol },
+    });
+    await appendChecked(test, {
+      type: EVENT_TYPES.officeEnrolled,
+      actor: 'board',
+      subject: laptop.officeId,
+      payload: { office: laptop.officeId, publicKey: laptop.publicKey, name: 'Laptop' },
+    });
+    await appendChecked(test, advertise(desk, MESH_PROTOCOL));
+    // The laptop's clock is behind the desk's.
+    const opened = await openCompany({
+      keys: laptop,
+      store: new MemoryEventStore(),
+      clock: new VirtualClock(test.clock.now() - 60_000),
+      company: test.company,
+      bootstrap: [{ office: desk, publicKey: test.keys.publicKey }],
+    });
+    const fromDesk = async () => opened.ledger.ingest(await test.store.readOrdered(null, 10_000));
+    await fromDesk();
+    await test.ledger.ingest(await opened.ledger.append(advertise(laptop.officeId, MESH_PROTOCOL)));
+    await appendChecked(test, {
+      type: EVENT_TYPES.protocolRaised,
+      actor: 'board',
+      payload: { floor: MESH_PROTOCOL },
+    });
+    await scheduler.start();
+    await scheduler.idle();
+
+    // The laptop goes back to an older protocol, before the desk hears of it, and the CEO moves dev
+    // there.
+    await fromDesk();
+    const older = await opened.ledger.append(advertise(laptop.officeId, MESH_PROTOCOL - 1));
+    test.clock.advance(1000);
+    expect(
+      await appendChecked(test, {
+        type: EVENT_TYPES.agentRehomed,
+        actor: ids.ceo as Actor,
+        subject: ids.dev,
+        payload: { agent: ids.dev, office: laptop.officeId, from: desk },
+      }),
+    ).toBeUndefined();
+    await scheduler.idle();
+    const away = await boardPost(test, '@dev', 'Are you there?');
+    await scheduler.idle();
+    expect(provider.requests).toHaveLength(0);
+
+    // The older advertisement sorts before the move, which no longer counts: dev is home again.
+    await test.ledger.ingest(older);
+    await scheduler.idle();
+    const model = await test.model();
+    expect(model.rejected.map((r) => r.reason)).toEqual(['Laptop is below the protocol floor']);
+    expect(model.org.agents[ids.dev]?.homeOffice).toBe(desk);
+    expect(await wokeFor(test, ids.dev)).toEqual([{ kind: 'message', message: away.id }]);
   });
 });
 

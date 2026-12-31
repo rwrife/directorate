@@ -95,6 +95,7 @@ describe('foundCompany', () => {
         protocol: null,
         capabilities: null,
         boardKey: null,
+        awayReports: [],
       },
     });
     expect(current.rejected).toEqual([]);

@@ -33,6 +33,7 @@ function office(id: string, name: string, more: Partial<OfficeRecord> = {}): Off
     protocol: MESH_PROTOCOL,
     boardKey: null,
     capabilities: LINUX,
+    awayReports: [],
     ...more,
   };
 }

@@ -17,6 +17,7 @@ export const EVENT_TYPES = {
   officeRevoked: 'office.revoked',
   officeRetired: 'office.retired',
   officeAdvertised: 'office.advertised',
+  officeAway: 'office.away',
   boardEnrolled: 'board.enrolled',
   boardRevoked: 'board.revoked',
   protocolRaised: 'protocol.raised',
@@ -163,6 +164,22 @@ export const officeRemovedPayloadSchema = z.strictObject({
   reason: z.string().trim().min(1).max(500),
 });
 export type OfficeRemovedPayload = z.infer<typeof officeRemovedPayloadSchema>;
+
+/** Why the Overseer reports an office (ADR-0031). */
+export const OFFICE_AWAY_REASONS = ['away', 'below_floor'] as const;
+export type OfficeAwayReason = (typeof OFFICE_AWAY_REASONS)[number];
+
+/**
+ * The Overseer reports that an office with agents homed there is away, or below the protocol floor
+ * and so read-only (ADR-0031). It is the evidence the Overseer's moves of those agents cite.
+ */
+export const officeAwayPayloadSchema = z.strictObject({
+  office: officeId,
+  /** When the reporting office last heard from it, in ms since the epoch; null if it never had. */
+  lastHeard: z.number().int().min(0).nullable(),
+  reason: z.enum(OFFICE_AWAY_REASONS),
+});
+export type OfficeAwayPayload = z.infer<typeof officeAwayPayloadSchema>;
 
 /** How to reach an office, which only that office records (ADR-0029). */
 export const officeAdvertisedPayloadSchema = z.strictObject({

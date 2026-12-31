@@ -9,8 +9,10 @@ import {
   type IdSource,
   type JsonValue,
   newId,
+  type OfficeAwayReason,
   type OfficeCapabilities,
   officeAdvertisedPayloadSchema,
+  officeAwayPayloadSchema,
   officeEnrolledPayloadSchema,
   officeRemovedPayloadSchema,
   parsePayload,
@@ -44,6 +46,19 @@ export interface OfficeRecord {
   readonly boardKey: string | null;
   /** What it can do, as it last advertised; null until it does (ADR-0031). */
   readonly capabilities: OfficeCapabilities | null;
+  /** The Overseer's reports that it was away or below the floor, oldest first (ADR-0031). */
+  readonly awayReports: readonly OfficeAwayReport[];
+}
+
+/** An `office.away` entry about an office (ADR-0031). */
+export interface OfficeAwayReport {
+  readonly entry: string;
+  readonly reason: OfficeAwayReason;
+  /** When the reporting office last heard from it; null if it never had. */
+  readonly lastHeard: number | null;
+  /** The office that reported it. */
+  readonly by: string;
+  readonly at: number;
 }
 
 export interface CompanyProfile {
@@ -125,6 +140,17 @@ export function enrolledOffices(state: CompanyState): OfficeRecord[] {
   return Object.values(state.offices).filter((office) => office.status === 'enrolled');
 }
 
+/**
+ * Whether an office is below the company's protocol floor, or has not said which protocol it
+ * speaks under one, which leaves it read-only (ADR-0030).
+ */
+export function belowFloor(state: CompanyState, office: string): boolean {
+  const floor = state.company?.floor ?? null;
+  if (floor === null) return false;
+  const protocol = state.offices[office]?.protocol ?? null;
+  return protocol === null || protocol < floor;
+}
+
 /** Board keys that can currently act for the Board. */
 export function enrolledBoards(state: CompanyState): BoardRecord[] {
   return Object.values(state.boards).filter((board) => board.status === 'enrolled');
@@ -187,6 +213,7 @@ function applyCompanyEvent(state: CompanyState, event: SignedEvent): CompanyStat
           protocol: null,
           boardKey: boardKey ?? null,
           capabilities: null,
+          awayReports: [],
         },
       },
     };
@@ -232,6 +259,7 @@ function applyCompanyEvent(state: CompanyState, event: SignedEvent): CompanyStat
             protocol: null,
             boardKey: null,
             capabilities: null,
+            awayReports: [],
           },
         },
       };
@@ -254,6 +282,31 @@ function applyCompanyEvent(state: CompanyState, event: SignedEvent): CompanyStat
             boardKey: boardKey ?? author.boardKey,
             capabilities: capabilities ?? author.capabilities,
           },
+        },
+      };
+    }
+
+    case EVENT_TYPES.officeAway: {
+      const parsed = parsePayload(officeAwayPayloadSchema, event.payload);
+      if (!parsed.ok) return reject(parsed.reason);
+      const { office, lastHeard, reason } = parsed.value;
+      if (event.actor !== 'overseer') return reject('Only the Overseer reports an office away');
+      if (office === event.office) return reject('An office does not report itself away');
+      const target = state.offices[office];
+      if (!target) return reject('Office is not enrolled');
+      if (target.status !== 'enrolled') return reject(`Office is ${target.status}`);
+      const report: OfficeAwayReport = {
+        entry: event.id,
+        reason,
+        lastHeard,
+        by: event.office,
+        at: event.ts,
+      };
+      return {
+        ...state,
+        offices: {
+          ...state.offices,
+          [office]: { ...target, awayReports: [...target.awayReports, report] },
         },
       };
     }

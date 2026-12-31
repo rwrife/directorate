@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { HANDLE_REGEX, MODEL_REF_REGEX, TOOL_NAME_REGEX } from './company-files.js';
+import { EVENT_ID_REGEX } from './events.js';
 import { AGENT_ID_REGEX, OFFICE_ID_REGEX } from './ids.js';
 
 /** Payloads of org events: departments and agents recorded in the ledger (ADR-0023). */
@@ -26,6 +27,7 @@ export const HIRE_TOOLS_MAX = 64;
 export const HIRE_SKILLS_MAX = 32;
 export const STATUS_REASON_MAX = 2000;
 export const HANDOFF_MAX = 10_000;
+export const MOVE_REASON_MAX = 2000;
 
 /**
  * What an agent hired at runtime is, recorded with the hire (ADR-0027): the daemon writes its file
@@ -147,12 +149,18 @@ export const agentOffboardedPayloadSchema = z.strictObject({
 export type AgentOffboardedPayload = z.infer<typeof agentOffboardedPayloadSchema>;
 
 /**
- * The Board moves an agent to another enrolled office, which wakes it and writes its entries from
- * then on (ADR-0029).
+ * The Board, the CEO or the Overseer moves an agent to another enrolled office, which wakes it and
+ * writes its entries from then on (ADR-0029, ADR-0031).
  */
 export const agentRehomedPayloadSchema = z.strictObject({
   agent: agentId,
   office: z.string().regex(OFFICE_ID_REGEX, 'Expected an office id'),
+  /** The office the mover expects the agent to work from: the move is stale if it does not. */
+  from: z.string().regex(OFFICE_ID_REGEX, 'Expected an office id').optional(),
+  /** Why the agent moved. */
+  reason: z.string().trim().max(MOVE_REASON_MAX).optional(),
+  /** The `office.away` about `from` that the Overseer's move relies on. */
+  away: z.string().regex(EVENT_ID_REGEX, 'Expected an event id').optional(),
 });
 export type AgentRehomedPayload = z.infer<typeof agentRehomedPayloadSchema>;
 

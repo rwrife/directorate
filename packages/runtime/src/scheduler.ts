@@ -175,6 +175,8 @@ export class Scheduler {
   readonly #queue: string[] = [];
   /** Agents with unread triggers that a budget holds back. */
   readonly #held = new Set<string>();
+  /** Each agent's home office, as the projection had it when the scheduler last looked. */
+  #homes = new Map<string, string>();
   /** Agents whose last wakes failed for their provider. */
   readonly #retries = new Map<string, Retry>();
   readonly #runs = new Set<Promise<void>>();
@@ -198,6 +200,7 @@ export class Scheduler {
     if (this.#started) throw new Error('The scheduler has already started');
     this.#started = true;
     await this.#recoverInterrupted();
+    this.#homes = homesOf(await this.#options.state());
     this.#unsubscribe = this.#options.ledger.subscribe((events) => {
       this.#serially(() => this.#onEntries(events));
     });
@@ -415,8 +418,7 @@ export class Scheduler {
       await this.#retryHeld();
     }
     if (events.some((e) => e.type === EVENT_TYPES.approvalDecided)) await this.#runApproved();
-    const moved = events.filter((e) => e.type === EVENT_TYPES.agentRehomed);
-    if (moved.length > 0) await this.#followMoves(moved);
+    await this.#followHomes();
     if (!this.automatic) return;
     const resumed = events.filter((e) => e.type === EVENT_TYPES.agentResumed);
     if (resumed.length > 0) await this.#wakeResumed(resumed);
@@ -484,20 +486,29 @@ export class Scheduler {
   }
 
   /**
-   * Follows agents' homes as the projection has them, which may differ from what an entry says once
-   * other offices' moves are merged (ADR-0029). An agent whose home is elsewhere is let go: its
-   * queued wake is dropped and its running wake interrupted. One whose home is here is woken for
-   * what it has not read.
+   * Follows agents' homes as the projection has them (ADR-0029, ADR-0031), whatever changed them: a
+   * move, a late entry that rewound one, or one voided by trust. An agent whose home is no longer
+   * here is let go: its queued wake is dropped and its running wake interrupted. One that moved
+   * here is woken for what it has not read.
    */
-  async #followMoves(events: readonly SignedEvent[]): Promise<void> {
+  async #followHomes(): Promise<void> {
     const model = await this.#options.state();
-    const agents = new Set(events.map((e) => (e.payload as { agent?: string }).agent ?? ''));
-    for (const agent of agents) {
-      if (model.org.agents[agent]?.homeOffice !== this.#options.office) {
+    const homes = homesOf(model);
+    const here = this.#options.office;
+    const arrived: string[] = [];
+    for (const [agent, before] of this.#homes) {
+      const after = homes.get(agent);
+      if (before === here && after !== here)
         this.#release(agent, 'The agent moved to another office');
-        continue;
-      }
-      if (!this.automatic || !this.#wakeable(model, agent)) continue;
+    }
+    for (const [agent, after] of homes) {
+      const before = this.#homes.get(agent);
+      if (before !== undefined && before !== here && after === here) arrived.push(agent);
+    }
+    this.#homes = homes;
+    if (!this.automatic) return;
+    for (const agent of arrived) {
+      if (!this.#wakeable(model, agent)) continue;
       const trigger = nextTrigger(model, agent, this.#options.limits().maxHops);
       if (trigger) this.#enqueue(agent, trigger, model);
     }
@@ -936,4 +947,8 @@ function droppedDraft(
     correlationId: message.correlationId ?? message.id,
     payload: { agent, trigger: { kind, message: message.id }, reason },
   };
+}
+
+function homesOf(model: CompanyModel): Map<string, string> {
+  return new Map(Object.values(model.org.agents).map((agent) => [agent.id, agent.homeOffice]));
 }

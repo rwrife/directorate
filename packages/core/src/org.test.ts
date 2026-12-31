@@ -209,16 +209,16 @@ describe('home offices', () => {
 
   it('lets the Board move an agent to another enrolled office', async () => {
     const { desk, dev } = await twoOffices();
-    const ceo = (await desk.model()).org.handles.ceo as Actor;
+    const head = (await desk.model()).org.handles['eng-head'] as Actor;
     await desk.ledger.append([
-      move(dev, laptopKeys.officeId, ceo),
+      move(dev, laptopKeys.officeId, head),
       move(dev, testOfficeKeys(3).officeId),
       move(dev, desk.keys.officeId),
       move(dev, laptopKeys.officeId),
     ]);
     const model = await desk.model();
     expect(model.rejected.map((r) => r.reason)).toEqual([
-      'Only the Board moves agents',
+      'Only the Board, the CEO or the Overseer moves agents',
       'The office is not enrolled',
       '@dev already works from that office',
     ]);

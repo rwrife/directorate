@@ -20,6 +20,8 @@ import type { SimulatedNetwork } from './network.js';
  *    an unsigned one may, if it is in the adoption's causal past and not excluded (ADR-0030).
  * 9. No entry takes effect with a floor raise in its causal past above the protocol its author
  *    last advertised before it; `office.advertised` is exempt (ADR-0030).
+ * 10. Every move by the Overseer takes an agent from the office it worked from at that point in
+ *    fold order, and that office was reported away before it, or was revoked or retired (ADR-0031).
  *
  * The others join as the features they guard land (ADR-0029, ADR-0030).
  */
@@ -93,6 +95,34 @@ export async function meshViolations(network: SimulatedNetwork): Promise<string[
           break;
         }
       }
+    }
+
+    const homes = new Map<string, unknown>();
+    const reported = new Set<unknown>();
+    for (const event of events) {
+      if (rejected.has(event.id)) continue;
+      const payload = (event.payload ?? {}) as {
+        agent?: unknown;
+        office?: unknown;
+        homeOffice?: unknown;
+      };
+      if (event.type === EVENT_TYPES.agentHired)
+        homes.set(String(payload.agent), payload.homeOffice);
+      if (
+        event.type === EVENT_TYPES.officeAway ||
+        event.type === EVENT_TYPES.officeRevoked ||
+        event.type === EVENT_TYPES.officeRetired
+      ) {
+        reported.add(payload.office);
+      }
+      if (event.type !== EVENT_TYPES.agentRehomed) continue;
+      const from = homes.get(String(payload.agent));
+      if (event.actor === 'overseer' && (from === undefined || !reported.has(from))) {
+        violations.push(
+          `${where(event)} took an agent from an office that was not reported away, revoked or retired`,
+        );
+      }
+      homes.set(String(payload.agent), payload.office);
     }
 
     if (!state.company?.boardSince) continue;

@@ -13,6 +13,67 @@ const noted = (n: number): EventDraft => ({ type: 'test.noted', actor: 'system',
 
 const CHARTER_LINES = 6;
 
+const AGENTS = [
+  'agt_01ARYZ6S41TSV4RRFFQ69G5FA1',
+  'agt_01ARYZ6S41TSV4RRFFQ69G5FA2',
+  'agt_01ARYZ6S41TSV4RRFFQ69G5FA3',
+];
+
+/** Directors, one homed at each office. */
+function hires(network: SimulatedNetwork): EventDraft[] {
+  return AGENTS.map((agent, i) => ({
+    type: EVENT_TYPES.agentHired,
+    actor: 'board',
+    subject: agent,
+    payload: {
+      agent,
+      handle: `director-${i + 1}`,
+      name: `Director ${i + 1}`,
+      role: 'director',
+      tier: 1,
+      department: null,
+      reportsTo: 'board',
+      homeOffice: network.office(i).keys.officeId,
+      source: 'template',
+    },
+  }));
+}
+
+/**
+ * An office's Overseer reports another office away and moves an agent homed there to itself, or
+ * the Board moves an agent, so moves race, go stale and rewind (ADR-0031).
+ */
+async function moveAgent(network: SimulatedNetwork, index: number): Promise<void> {
+  const random = network.random;
+  const office = network.office(index);
+  const agent = AGENTS[Math.floor(random() * AGENTS.length)] as string;
+  const home = office.runner.state.org.agents[agent]?.homeOffice;
+  const self = office.keys.officeId;
+  office.clock.advance(Math.floor(random() * 40));
+  if (home && home !== self && random() < 0.7) {
+    const [report] = await network.append(index, {
+      type: EVENT_TYPES.officeAway,
+      actor: 'overseer',
+      subject: home,
+      payload: { office: home, lastHeard: null, reason: 'away' },
+    });
+    await network.append(index, {
+      type: EVENT_TYPES.agentRehomed,
+      actor: 'overseer',
+      subject: agent,
+      payload: { agent, office: self, from: home, away: report?.id ?? '' },
+    });
+    return;
+  }
+  const target = network.office(Math.floor(random() * 3)).keys.officeId;
+  await network.append(index, {
+    type: EVENT_TYPES.agentRehomed,
+    actor: 'board',
+    subject: agent,
+    payload: { agent, office: target },
+  });
+}
+
 /**
  * The Board at one office edits a line of the charter, as that office sees it, so offices that
  * have not synced make concurrent changes that merge or conflict. Sometimes it settles the
@@ -79,11 +140,15 @@ describe('mesh convergence (simulated)', () => {
   let voidedByForks = 0;
   let boardRevocations = 0;
   let voidedByBoards = 0;
+  let failovers = 0;
+  let staleMoves = 0;
 
   it.each(Array.from({ length: 24 }, (_, i) => i + 1))(
-    'seed %i: any delivery order, loss, duplication, interruption, partition, skew, revocation, Board key and fork converges',
+    'seed %i: any delivery order, loss, duplication, interruption, partition, skew, revocation, Board key, fork and move converges',
     async (seed) => {
       const network = await SimulatedNetwork.create({ offices: 3, seed, skewMs: [0, 1500, -2000] });
+      await network.append(0, hires(network));
+      await network.syncAll();
       const random = network.random;
       const backups = new Map<number, SignedEvent[]>();
       for (let step = 0; step < 80; step++) {
@@ -141,6 +206,8 @@ describe('mesh convergence (simulated)', () => {
           } else {
             backups.set(index % 3, await network.backup(index % 3));
           }
+        } else if (roll < 0.64) {
+          await moveAgent(network, index);
         } else {
           const report = await network.gossip({
             dropRate: 0.2,
@@ -177,6 +244,13 @@ describe('mesh convergence (simulated)', () => {
       voidedByForks += rejected.filter((r) => r.reason.endsWith('after it forked')).length;
       voidedByBoards += rejected.filter((r) => r.reason.includes('Board key')).length;
       forks += (await network.office(0).ledger.forks()).size;
+      failovers += events.filter(
+        (e) =>
+          e.type === EVENT_TYPES.agentRehomed &&
+          e.actor === 'overseer' &&
+          !rejected.some((r) => r.id === e.id),
+      ).length;
+      staleMoves += rejected.filter((r) => r.reason.includes('no longer works from')).length;
     },
   );
 
@@ -188,6 +262,8 @@ describe('mesh convergence (simulated)', () => {
     expect(voidedByForks).toBeGreaterThan(0);
     expect(boardRevocations).toBeGreaterThan(0);
     expect(voidedByBoards).toBeGreaterThan(0);
+    expect(failovers).toBeGreaterThan(0);
+    expect(staleMoves).toBeGreaterThan(0);
     expect(duplicates).toBeGreaterThan(0);
     expect(interruptions).toBeGreaterThan(0);
   });

@@ -249,10 +249,11 @@ export function headedDepartment(org: OrgState, agent: string): string | null {
 const isActive = (org: OrgState, agent: string | null): agent is string =>
   agent !== null && org.agents[agent]?.status === 'active';
 
-/** `@handle` for an agent, or a name for the Board and the system. */
+/** `@handle` for an agent, or a name for the Board, the system and the Overseer. */
 export function actorName(org: OrgState, actor: string): string {
   if (actor === 'board') return 'the Board';
   if (actor === 'system') return 'the system';
+  if (actor === 'overseer') return 'the Overseer';
   const agent = org.agents[actor];
   return agent ? `@${agent.handle}` : actor;
 }
