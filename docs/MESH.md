@@ -400,6 +400,8 @@ Most data never conflicts: messages and events are a set union. Real conflicts c
 
 Resolved conflicts feed the CKO as lessons. Open conflicts show in the conflict queue ([section 14](#14-clients-and-observability)).
 
+**First steps** ([ADR-0032](adr/0032-roaming-part-4-conflicts-and-the-resolution-ladder.md)). The ladder starts with company files and wiki pages. A conflict is found by the fold rather than written as `conflict.opened`, so every office holding the same entries has the same conflicts, keyed by the entry that lost. Page revisions name the snapshot they read and merge like files when only their bodies differ. The owner, worked out from the org, is woken and resolves with `conflict.resolved`, bound to what it saw, choosing a whole side or, for pages, writing merged text; the Board resolves anything, and sees what its owner hands it or leaves for `conflicts.escalate_minutes`. Other entries that the state makes invalid are still rejected.
+
 ## 11. Versioning and skew
 
 Machines will not upgrade at the same time.

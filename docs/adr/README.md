@@ -48,3 +48,4 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by ADR-N
 | [0029](0029-roaming-part-1-sync-pairing-company-files-and-home-offices.md) | Roaming, part 1: sync, pairing, company files and home offices | Accepted |
 | [0030](0030-roaming-part-2-trust-between-offices.md) | Roaming, part 2: trust between offices | Accepted |
 | [0031](0031-roaming-part-3-the-overseer-presence-and-placement.md) | Roaming, part 3: the Overseer, presence and placement | Accepted |
+| [0032](0032-roaming-part-4-conflicts-and-the-resolution-ladder.md) | Roaming, part 4: conflicts and the resolution ladder | Accepted |
