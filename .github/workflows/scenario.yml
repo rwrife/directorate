@@ -1,0 +1,83 @@
+name: Scenario
+
+# Runs the v0.1 scenario (ADR-0028) on a real model through GitHub Models, started by hand. It
+# reaches GitHub Models with this run's own token, so no secret is needed, and sends the model only
+# the scenario's synthetic company.
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: A GitHub Models model, as publisher/name
+        required: true
+        default: openai/gpt-4.1-mini
+      requests_per_minute:
+        description: Requests a minute the model's rate limit allows
+        required: true
+        default: "15"
+      step_timeout:
+        description: Most seconds a step may take
+        required: true
+        default: "900"
+
+permissions:
+  contents: read
+  models: read
+
+concurrency:
+  group: scenario
+  cancel-in-progress: false
+
+jobs:
+  scenario:
+    name: scenario / ${{ inputs.model }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Declare GitHub Models as a provider
+        env:
+          RPM: ${{ inputs.requests_per_minute }}
+        run: |
+          cat > "$RUNNER_TEMP/config.yaml" <<EOF
+          schema: 1
+          providers:
+            github:
+              kind: openai-compatible
+              base_url: https://models.github.ai/inference
+              api_key_env: GITHUB_TOKEN
+              requests_per_minute: $RPM
+          EOF
+      - name: Run the scenario
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MODEL: ${{ inputs.model }}
+          STEP_TIMEOUT: ${{ inputs.step_timeout }}
+        run: |
+          pnpm scenario --model "github/$MODEL" --config "$RUNNER_TEMP/config.yaml" \
+            --home "$RUNNER_TEMP/scenario" --step-timeout "$STEP_TIMEOUT" | tee "$RUNNER_TEMP/scenario.txt"
+      - name: Summarize
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/scenario.txt" ]; then
+            { echo '```text'; cat "$RUNNER_TEMP/scenario.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      # Not the office folder: it holds the throwaway office's private keys.
+      - name: Upload the report, the log and the company
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: scenario-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/scenario/report.json
+            ${{ runner.temp }}/scenario/daemon.log
+            ${{ runner.temp }}/scenario/companies/
+          include-hidden-files: true
+          if-no-files-found: ignore
