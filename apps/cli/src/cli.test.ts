@@ -346,7 +346,7 @@ describe('company commands', () => {
 
     const list = await cli(['company', 'list']);
     expect(list.stdout.split('\n')[0]).toMatch(/^SLUG\s+NAME\s+AUTONOMY\s+OFFICES\s+EVENTS$/);
-    expect(list.stdout).toMatch(/acme-studio\s+Acme Studio\s+balanced\s+1\s+20$/m);
+    expect(list.stdout).toMatch(/acme-studio\s+Acme Studio\s+balanced\s+1\s+46$/m);
 
     const show = await cli(['company', 'show', 'acme-studio']);
     expect(show.stdout).toContain('Acme Studio (acme-studio)');
@@ -1239,20 +1239,22 @@ describe('events', () => {
     await cli(['company', 'autonomy', 'acme', 'autonomous']);
     const all = await cli(['events', 'acme']);
     const lines = all.stdout.trimEnd().split('\n');
-    // company.created, 6 departments, 12 hires and the budget, then the autonomy change.
-    expect(lines).toHaveLength(21);
+    // company.created, 6 departments, 12 hires, the budget and 26 company files, then the autonomy
+    // change.
+    expect(lines).toHaveLength(47);
     expect(lines[0]).toMatch(
       /^\s+1 {2}\d{4}-\d\d-\d\dT.+Z {2}company\.created\s+board\s+\{"name":"Acme"/,
     );
     expect(lines[1]).toMatch(/department\.config_loaded\s+board\s+\{"department":/);
     expect(lines[19]).toMatch(/budget\.set\s+board\s+\{"scope":"company"/);
-    expect(lines[20]).toMatch(/autonomy\.changed\s+board\s+\{"autonomy":"autonomous"\}/);
+    expect(lines[20]).toMatch(/file\.written\s+system\s+\{"path":"agents\//);
+    expect(lines[46]).toMatch(/autonomy\.changed\s+board\s+\{"autonomy":"autonomous"\}/);
 
     expect((await cli(['events', 'acme', '--limit', '1'])).stdout).toContain('(more: --after 1)');
     const page = JSON.parse(
-      (await cli(['events', 'acme', '--after', '20', '--json'])).stdout,
+      (await cli(['events', 'acme', '--after', '46', '--json'])).stdout,
     ) as EventsPage;
-    expect(page.data.map((r) => r.seq)).toEqual([21]);
+    expect(page.data.map((r) => r.seq)).toEqual([47]);
     expect((await cli(['events', 'acme', '--after', 'x'])).code).toBe(2);
   });
 

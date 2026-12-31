@@ -141,6 +141,9 @@ Each company is a directory. Human-readable artifacts are git-versioned; runtime
       .directorate/           ← gitignored runtime state
         state.db              SQLite: event log, projections
         embeddings.db         cached embeddings for semantic search (optional; ADR-0026)
+        file-exports.json     what this office last wrote or recorded of each company file (ADR-0029)
+        definition.json       the company files of the last definition that loaded
+        file-conflicts/       this office's file changes that lost to another office's
         sandboxes/  cache/
 ```
 
@@ -148,6 +151,7 @@ Each company is a directory. Human-readable artifacts are git-versioned; runtime
 - **Agent definitions are markdown** with frontmatter (id, role, tier, department, reports_to, model, tools, skills, budget, autonomy override). The database holds a derived, queryable index of them.
 - **Where agents put their deliverables** (code repositories, documents, datasets) is an open question; a separate per-company `workspaces/` area is **(proposed)**.
 - The daemon commits changes to the company repo automatically, authored as the acting agent, with the originating event id in the commit trailer. Only curated, human-meaningful content is committed; raw chatter lives in the event log.
+- **The company's definition is also in the ledger** ([ADR-0029](adr/0029-roaming-part-1-sync-pairing-company-files-and-home-offices.md)): `company.yaml`, the charter, department files and agent files are recorded as `file.written` and `file.removed`, so every office of a company holds the same files. Edits made by hand are recorded when the daemon next scans them, concurrent edits are merged line by line, and a conflict keeps the current text and saves the other. Autonomy and the company's budget stay with their own events: the recorded `company.yaml` holds `ledger` in their place, each office writes in its own values, and an edit to them by hand is recorded as that event. If the merged files do not load, the company runs on its last valid definition until they are fixed.
 
 ## 6. Event store and projections
 

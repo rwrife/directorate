@@ -41,6 +41,7 @@ import {
   type CompanyConfig,
   type CompanyDetail,
   type CompanySummary,
+  companyFilePathProblem,
   EVENT_TYPES,
   type HireRequest,
   insertYamlKeys,
@@ -57,6 +58,7 @@ import {
 import { SqliteEventStore, SqliteTextIndex, SqliteVectorStore } from '@directorate/storage-sqlite';
 import { approvalsWaiting } from './approvals.js';
 import { ApiError } from './errors.js';
+import { FilesMirror } from './files-mirror.js';
 import { actorIdentity, BOARD_IDENTITY, type GitIdentity, type GitVersioning } from './git.js';
 import type { Logger } from './logger.js';
 import type { Office } from './office.js';
@@ -83,7 +85,12 @@ export interface HostedCompany {
   readonly embedder: SearchEmbedder;
   /** Mirrors pages into the repo's `wiki/` folder and records edits made there (ADR-0026). */
   readonly wiki: WikiMirror;
+  /** Records the company's files in the ledger and writes the changes other offices make (ADR-0029). */
+  readonly files: FilesMirror;
+  /** The last definition that loaded; the company keeps running on it while its files are invalid. */
   definition: CompanyDefinition;
+  /** Why the company's files do not load, while they do not. */
+  definitionProblem: string | null;
   /** The company repo's current commit; null if it is not versioned or has no commits. */
   head: string | null;
 }
@@ -105,6 +112,8 @@ export interface CompanyServiceOptions {
 }
 
 const STATE_DIRS = new Set(['.directorate', '.git']);
+/** The files of the last definition that loaded, in the state folder. */
+const DEFINITION_SNAPSHOT = 'definition.json';
 const GITIGNORE = '# Runtime state: the ledger replica, caches and sandboxes.\n.directorate/\n';
 
 export class CompanyService {
@@ -225,11 +234,17 @@ export class CompanyService {
           ...(budget ? [budget] : []),
         ]);
         const company = await this.#host(slug, paths.dir, store, founded, instance.value.company);
+        await saveDefinition(paths.stateDir, instance.value.files);
         await this.#commit(
           company,
           `Create ${request.name} from the ${instance.value.template.id} template`,
           founded.genesis.id,
         );
+        const recorded: SignedEvent[] = [];
+        await this.#queueFiles(company, async () => {
+          recorded.push(...(await company.files.run('system', founded.genesis.id)));
+        });
+        company.files.start();
         company.wiki.start();
         await company.wiki.reconcile();
         this.#options.logger.info('Company created', {
@@ -239,11 +254,12 @@ export class CompanyService {
         });
         await company.scheduler.start();
         company.embedder.start();
-        return { company, events: [founded.genesis, ...seed] };
+        return { company, events: [founded.genesis, ...seed, ...recorded] };
       } catch (error) {
         const hosted = this.#companies.get(slug);
         if (hosted) {
           await hosted.scheduler.stop();
+          hosted.files.close();
           await hosted.wiki.close();
           hosted.unfollow();
           await hosted.embedder.stop();
@@ -324,6 +340,7 @@ export class CompanyService {
           BOARD_IDENTITY,
           [file.path],
         );
+        await company.files.run();
       };
     } else {
       const models = company.definition.config.models;
@@ -332,7 +349,7 @@ export class CompanyService {
         : { default: request.model };
       if (JSON.stringify(next) === JSON.stringify(models)) return { company, changed: false };
       write = () =>
-        this.writeConfig(
+        this.#writeConfigNow(
           company,
           { models: next },
           request.tier
@@ -430,10 +447,28 @@ export class CompanyService {
   }
 
   /**
-   * Mirrors a Board decision already in the ledger into `company.yaml` and commits it. `entries`
-   * are top-level keys of the file, which replace the ones there.
+   * Mirrors a Board decision already in the ledger into `company.yaml`, commits it and records the
+   * file, after the company's other file writes. `entries` are top-level keys of the file, which
+   * replace the ones there.
    */
   async writeConfig(
+    company: HostedCompany,
+    entries: Partial<CompanyConfig>,
+    message: string,
+    event?: string,
+    author: GitIdentity = BOARD_IDENTITY,
+  ): Promise<void> {
+    let failure: unknown;
+    await this.#queueFiles(company, () =>
+      this.#writeConfigNow(company, entries, message, event, author).catch((error: unknown) => {
+        failure = error;
+      }),
+    );
+    if (failure) throw failure;
+  }
+
+  /** {@link writeConfig}, from a task already on the company's file queue. */
+  async #writeConfigNow(
     company: HostedCompany,
     entries: Partial<CompanyConfig>,
     message: string,
@@ -447,6 +482,7 @@ export class CompanyService {
       config: { ...company.definition.config, ...entries },
     };
     await this.#commit(company, message, event, author);
+    await company.files.run();
   }
 
   /** Runs a write to a company's files after those before it, once its projection is current. */
@@ -504,6 +540,7 @@ export class CompanyService {
         path,
       });
     }
+    await company.files.run('system');
   }
 
   /**
@@ -540,18 +577,27 @@ export class CompanyService {
         path: to,
       });
     }
+    await company.files.run('system');
   }
 
+  /**
+   * Loads the company's definition from its files. If they do not load, the company keeps its
+   * last valid definition and the problem is kept for its status.
+   */
   async #reloadDefinition(company: HostedCompany, problem: string): Promise<void> {
-    const loaded = loadCompany(await readCompanyRepo(company.dir));
+    const files = await readCompanyRepo(company.dir);
+    const loaded = loadCompany(files);
     if (loaded.ok) {
       company.definition = loaded.value;
+      company.definitionProblem = null;
+      await saveDefinition(companyPaths(this.#options.companiesDir, company.slug).stateDir, files);
       return;
     }
     const first = loaded.problems[0];
+    company.definitionProblem = `${first?.path}: ${first?.message}`;
     this.#options.logger.error(problem, {
       slug: company.slug,
-      problem: `${first?.path}: ${first?.message}`,
+      problem: company.definitionProblem,
     });
   }
 
@@ -574,7 +620,7 @@ export class CompanyService {
     }
     const agent = state.org.agents[event.actor];
     try {
-      await this.writeConfig(
+      await this.#writeConfigNow(
         company,
         {
           budget: {
@@ -638,6 +684,7 @@ export class CompanyService {
   async close(): Promise<void> {
     for (const company of this.#companies.values()) {
       await company.scheduler.stop();
+      company.files.close();
       await company.wiki.close();
       company.unfollow();
       await company.runner.idle();
@@ -654,10 +701,22 @@ export class CompanyService {
     const paths = companyPaths(this.#options.companiesDir, slug);
     if (!(await exists(paths.database)))
       throw new Error('It has no ledger (.directorate/state.db)');
-    const definition = loadCompany(await readCompanyRepo(paths.dir));
-    if (!definition.ok) {
+    const files = await readCompanyRepo(paths.dir);
+    let definition = loadCompany(files);
+    let problem: string | null = null;
+    if (definition.ok) {
+      await saveDefinition(paths.stateDir, files);
+    } else {
       const first = definition.problems[0];
-      throw new Error(`Its files are invalid: ${first?.path}: ${first?.message}`);
+      problem = `${first?.path}: ${first?.message}`;
+      const saved = await readDefinition(paths.stateDir);
+      const fallback = saved ? loadCompany(saved) : null;
+      if (!fallback?.ok) throw new Error(`Its files are invalid: ${problem}`);
+      definition = fallback;
+      this.#options.logger.warn('The company files are invalid; using the last valid definition', {
+        slug,
+        problem,
+      });
     }
     const store = SqliteEventStore.open(paths.database);
     let company: HostedCompany | undefined;
@@ -668,11 +727,17 @@ export class CompanyService {
         clock: this.#options.clock,
       });
       company = await this.#host(slug, paths.dir, store, opened, definition.value);
+      company.definitionProblem = problem;
       await this.#seedOrg(company);
-      await this.#reconcileBudget(company);
       const hosted = company;
+      // Record edits made while the daemon was down, including to the budget and autonomy, and
+      // write what other offices changed (ADR-0029).
+      await this.#queueFiles(hosted, async () => {
+        await hosted.files.run();
+      });
       await this.#queueFiles(hosted, () => this.#archiveFiles(hosted));
       await this.#queueFiles(hosted, () => this.#writeHires(hosted));
+      company.files.start();
       company.wiki.start();
       await company.wiki.reconcile();
       await company.scheduler.start();
@@ -680,6 +745,7 @@ export class CompanyService {
     } catch (error) {
       if (company) {
         await company.scheduler.stop();
+        company.files.close();
         await company.wiki.close();
         company.unfollow();
         await company.runner.idle();
@@ -722,24 +788,6 @@ export class CompanyService {
       slug: company.slug,
       events: events.length,
     });
-  }
-
-  /**
-   * Records the company's cap from `company.yaml` if the ledger has none, as for a company created
-   * before budgets, or as the Board's change if someone edited the file (ADR-0027).
-   */
-  async #reconcileBudget(company: HostedCompany): Promise<void> {
-    const budget = company.runner.state.governance.budget;
-    const draft = companyBudgetDraft(budget, company.definition.config);
-    if (!draft) return;
-    await company.ledger.append(draft);
-    await company.runner.idle();
-    this.#options.logger.info(
-      budget.caps.company
-        ? 'Recorded the budget edited in company.yaml'
-        : 'Recorded the budget of a company created before budgets',
-      { slug: company.slug, tokensPerMonth: company.definition.config.budget.tokens_per_month },
-    );
   }
 
   async #host(
@@ -831,9 +879,11 @@ export class CompanyService {
         logger.error('Scheduling agents failed', { slug, error: (error as Error).message }),
     });
     // Approvals that reach the Board, and approved actions as they run, are logged as they arrive,
-    // from any office. A company cap an agent changed is written back to company.yaml, and agents
-    // hired at runtime get their files.
-    const unwatch = opened.ledger.subscribe((events) => {
+    // from any office. A company cap an agent changed here is written back to company.yaml, and
+    // agents hired or offboarded here get their files; other offices record theirs as file events,
+    // which the files mirror writes (ADR-0029).
+    const unwatch = opened.ledger.subscribe((events, origin) => {
+      const local = origin === 'local';
       const capped = events.filter(
         (e) =>
           e.type === EVENT_TYPES.budgetSet &&
@@ -841,12 +891,12 @@ export class CompanyService {
           (e.payload as { scope?: string }).scope === 'company',
       );
       const last = capped.at(-1);
-      if (last) void this.#queueFiles(company, () => this.#writeBudgetBack(company, last));
+      if (local && last) void this.#queueFiles(company, () => this.#writeBudgetBack(company, last));
       // An offboarded agent's file moves out first, so a new hire can take its handle.
-      if (events.some((e) => e.type === EVENT_TYPES.agentOffboarded)) {
+      if (local && events.some((e) => e.type === EVENT_TYPES.agentOffboarded)) {
         void this.#queueFiles(company, () => this.#archiveFiles(company));
       }
-      if (events.some((e) => e.type === EVENT_TYPES.agentHired)) {
+      if (local && events.some((e) => e.type === EVENT_TYPES.agentHired)) {
         void this.#queueFiles(company, () => this.#writeHires(company));
       }
       for (const event of events) {
@@ -893,6 +943,24 @@ export class CompanyService {
           }
         : {}),
     });
+    const files = new FilesMirror({
+      slug,
+      company: opened.company,
+      dir,
+      stateDir: companyPaths(this.#options.companiesDir, slug).stateDir,
+      ledger: opened.ledger,
+      runner,
+      logger,
+      definition: () => company.definition,
+      queue: (task) => this.#queueFiles(company, task),
+      reload: () => this.#reloadDefinition(company, 'The company files are invalid'),
+      ...(git
+        ? {
+            commit: (paths, message, author, event) =>
+              this.#commit(company, message, event, author, paths),
+          }
+        : {}),
+    });
     const company: HostedCompany = {
       id: opened.company,
       slug,
@@ -909,7 +977,9 @@ export class CompanyService {
       search,
       embedder: new SearchEmbedder({ slug, search, runner, ledger: opened.ledger, logger }),
       wiki,
+      files,
       definition,
+      definitionProblem: null,
       head: (await git?.head(dir)) ?? null,
     };
     this.#companies.set(slug, company);
@@ -955,6 +1025,8 @@ export function describe(company: HostedCompany): CompanyDetail {
     rejected: state.rejected.length,
     repo: { path: company.dir, head: company.head },
     approvalsWaiting: approvalsWaiting(company),
+    definitionProblem: company.definitionProblem,
+    fileConflicts: state.files.conflicts.length,
   };
 }
 
@@ -1078,5 +1150,25 @@ async function exists(path: string): Promise<boolean> {
     return true;
   } catch {
     return false;
+  }
+}
+
+/** Saves the company files a definition loaded from, so the company can open on them later. */
+async function saveDefinition(stateDir: string, files: ReadonlyMap<string, string>): Promise<void> {
+  const covered = [...files].filter(([path]) => companyFilePathProblem(path) === null);
+  const path = join(stateDir, DEFINITION_SNAPSHOT);
+  await mkdir(stateDir, { recursive: true });
+  await writeFile(`${path}.tmp`, JSON.stringify({ schema: 1, files: Object.fromEntries(covered) }));
+  await rename(`${path}.tmp`, path);
+}
+
+async function readDefinition(stateDir: string): Promise<Map<string, string> | null> {
+  try {
+    const saved = JSON.parse(await readFile(join(stateDir, DEFINITION_SNAPSHOT), 'utf8')) as {
+      files?: Record<string, string>;
+    };
+    return new Map(Object.entries(saved.files ?? {}));
+  } catch {
+    return null;
   }
 }

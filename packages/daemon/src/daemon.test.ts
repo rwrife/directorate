@@ -67,8 +67,10 @@ import { parsePageFile } from './wiki-mirror.js';
 
 let home: string;
 const daemons: RunningDaemon[] = [];
-/** Entries a new software-studio company starts with: genesis, 6 departments, 12 hires and its budget. */
-const FOUNDING_EVENTS = 20;
+/** The software-studio template's files, each recorded when a company is created (ADR-0029). */
+const COMPANY_FILES = 26;
+/** company.created, 6 departments, 12 hires, the budget and the company's files. */
+const FOUNDING_EVENTS = 20 + COMPANY_FILES;
 
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), 'directorate-daemon-'));
@@ -368,6 +370,7 @@ describe('HTTP API', () => {
       ...Array(6).fill('department.config_loaded'),
       ...Array(12).fill('agent.hired'),
       'budget.set',
+      ...Array(COMPANY_FILES).fill('file.written'),
     ]);
     const genesis = created.body.events[0]?.id;
     expect(created.body.events.slice(1).every((e) => e.causationId === genesis)).toBe(true);
